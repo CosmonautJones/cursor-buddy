@@ -9,42 +9,71 @@ function feed(chunks) {
   out.push(...p.end());
   return out;
 }
+const seg = (text, point = null, marks = []) => ({ text, point, marks });
 
-test('parseTag reads coords, label and screen', () => {
-  assert.deepStrictEqual(parseTag('[POINT:812,44:Share button:screen2]'), { x: 812, y: 44, label: 'Share button', screen: 2 });
-  assert.deepStrictEqual(parseTag('[POINT:10,20]'), { x: 10, y: 20, label: '', screen: 1 });
+test('parseTag reads point coords, label and screen', () => {
+  assert.deepStrictEqual(parseTag('[POINT:812,44:Share button:screen2]'), { kind: 'point', x: 812, y: 44, label: 'Share button', screen: 2 });
+  assert.deepStrictEqual(parseTag('[POINT:10,20]'), { kind: 'point', x: 10, y: 20, label: '', screen: 1 });
   assert.strictEqual(parseTag('[nope]'), null);
+  assert.strictEqual(parseTag('[POINT:abc]'), null);
+});
+
+test('parseTag reads annotation shapes', () => {
+  assert.deepStrictEqual(parseTag('[CIRCLE:100,120,30:Save:screen1]'), { kind: 'circle', x: 100, y: 120, r: 30, label: 'Save', screen: 1 });
+  assert.deepStrictEqual(parseTag('[ARROW:1,2,3,4:drag here:screen2]'), { kind: 'arrow', x1: 1, y1: 2, x2: 3, y2: 4, label: 'drag here', screen: 2 });
+  assert.deepStrictEqual(parseTag('[HIGHLIGHT:10,20,300,40:screen1]'), { kind: 'highlight', x1: 10, y1: 20, x2: 300, y2: 40, label: '', screen: 1 });
+  assert.strictEqual(parseTag('[BOX:1,2,3]'), null);
+});
+
+test('parseTag reads sketches', () => {
+  assert.deepStrictEqual(parseTag('[SKETCH:OAuth|App->Auth server:redirect|Auth server->App:code|Token]'), {
+    kind: 'sketch', title: 'OAuth', nodes: ['App', 'Auth server', 'Token'],
+    edges: [{ from: 'App', to: 'Auth server', label: 'redirect' }, { from: 'Auth server', to: 'App', label: 'code' }],
+  });
 });
 
 test('splits sentences as they stream', () => {
   const p = new StreamParser();
-  assert.deepStrictEqual(p.push('Hey there! How'), [{ text: 'Hey there!', point: null }]);
+  assert.deepStrictEqual(p.push('Hey there! How'), [seg('Hey there!')]);
   assert.deepStrictEqual(p.push(' are you'), []);
-  assert.deepStrictEqual(p.end(), [{ text: 'How are you', point: null }]);
+  assert.deepStrictEqual(p.end(), [seg('How are you')]);
 });
 
 test('tag split across deltas attaches to the following sentence', () => {
   const out = feed(['Sure. [POI', 'NT:100,200:File menu:scr', 'een1] Click File first. Then Save.']);
   assert.deepStrictEqual(out, [
-    { text: 'Sure.', point: null },
-    { text: 'Click File first.', point: { x: 100, y: 200, label: 'File menu', screen: 1 } },
-    { text: 'Then Save.', point: null },
+    seg('Sure.'),
+    seg('Click File first.', { x: 100, y: 200, label: 'File menu', screen: 1 }),
+    seg('Then Save.'),
   ]);
+});
+
+test('annotations and a point ride on the same sentence', () => {
+  const out = feed(['Okay. [CIRCLE:5,6,20:here:screen1][POINT:5,6:here:screen1] This one. [SKETCH:A->B] Like so.']);
+  assert.strictEqual(out[1].text, 'This one.');
+  assert.deepStrictEqual(out[1].point, { x: 5, y: 6, label: 'here', screen: 1 });
+  assert.strictEqual(out[1].marks[0].kind, 'circle');
+  assert.strictEqual(out[2].marks[0].kind, 'sketch');
 });
 
 test('trailing tag still fires', () => {
   const out = feed(['That is the button. [POINT:5,6:it:screen1]']);
   assert.strictEqual(out.length, 2);
-  assert.deepStrictEqual(out[1], { text: '', point: { x: 5, y: 6, label: 'it', screen: 1 } });
+  assert.deepStrictEqual(out[1], seg('', { x: 5, y: 6, label: 'it', screen: 1 }));
 });
 
 test('non-tag brackets are dropped, not stuck', () => {
-  const out = feed(['Use [brackets] wisely.']);
-  assert.deepStrictEqual(out, [{ text: 'Use brackets wisely.', point: null }]);
+  assert.deepStrictEqual(feed(['Use [brackets] wisely.']), [seg('Use brackets wisely.')]);
 });
 
-test('cleanSpeech strips markdown', () => {
-  assert.strictEqual(cleanSpeech('**Bold** and `code` # head'), 'Bold and code head');
+test('first chunk breaks early at a clause', () => {
+  const p = new StreamParser();
+  assert.deepStrictEqual(p.push('Okay so that button up top, '), [seg('Okay so that button up top,')]);
+  assert.deepStrictEqual(p.push('is Share, and this one'), []);
+});
+
+test('cleanSpeech strips markdown and tags', () => {
+  assert.strictEqual(cleanSpeech('**Bold** and `code` # head [BOX:1,2,3,4]'), 'Bold and code head');
 });
 
 test('buildUserText includes history and screens', () => {
@@ -52,10 +81,4 @@ test('buildUserText includes history and screens', () => {
   assert.match(t, /User: hi/);
   assert.match(t, /screen1: 1280x720 px, the user's cursor is here at about \(5, 6\)/);
   assert.match(t, /"what is this"/);
-});
-
-test('first chunk breaks early at a clause', () => {
-  const p = new StreamParser();
-  assert.deepStrictEqual(p.push('Okay so that button up top, '), [{ text: 'Okay so that button up top,', point: null }]);
-  assert.deepStrictEqual(p.push('is Share, and this one'), []);
 });

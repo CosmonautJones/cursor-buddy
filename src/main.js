@@ -135,6 +135,26 @@ function mapPoint(point, screens) {
   return { displayId: shot.display.id, x, y, label: point.label };
 }
 
+// Converts an annotation from screenshot pixels to overlay-local DIPs.
+function mapMark(mark, screens) {
+  if (mark.kind === 'sketch') {
+    const shot = screens.find(s => s.hasCursor) || screens[0];
+    if (!shot) return null;
+    const b = shot.display.bounds;
+    return { ...mark, displayId: shot.display.id, anchorX: shot.cursorX * b.width / shot.width, anchorY: shot.cursorY * b.height / shot.height };
+  }
+  const shot = screens[(mark.screen || 1) - 1] || screens[0];
+  if (!shot) return null;
+  const b = shot.display.bounds, kx = b.width / shot.width, ky = b.height / shot.height;
+  const out = { ...mark, displayId: shot.display.id };
+  if ('x' in mark) { out.x = mark.x * kx; out.y = mark.y * ky; out.r = mark.r * (kx + ky) / 2; }
+  else { out.x1 = mark.x1 * kx; out.y1 = mark.y1 * ky; out.x2 = mark.x2 * kx; out.y2 = mark.y2 * ky; }
+  return out;
+}
+
+let clearMarksTimer = null;
+function clearMarks() { clearTimeout(clearMarksTimer); toOverlays('marks-clear'); }
+
 // ---------- push to talk ----------
 const held = new Set();
 const CTRL = [UiohookKey.Ctrl, UiohookKey.CtrlRight], ALT = [UiohookKey.Alt, UiohookKey.AltRight];
@@ -154,7 +174,7 @@ function onKeyUp(e) {
 async function beginListening() {
   listening = true; cancelled = false; listenStartedAt = Date.now();
   turnSeq++;
-  toEngine('stop-speech'); clearPoint();
+  toEngine('stop-speech'); clearPoint(); clearMarks();
   brain.interrupt().catch(() => {});
   brain.start().catch(() => {});
   setMode('listening');
@@ -191,7 +211,7 @@ async function runTurn(text, screens, turn) {
     for (const s of segs) {
       if (turn !== turnSeq) return;
       if (first && s.text) { first = false; log(`first speakable chunk after ${Date.now() - t0}ms`); }
-      toEngine('speak', { text: s.text, point: s.point ? mapPoint(s.point, screens) : null, turn });
+      toEngine('speak', { text: s.text, point: s.point ? mapPoint(s.point, screens) : null, marks: s.marks.map(m => mapMark(m, screens)).filter(Boolean), turn });
     }
   };
   try {
@@ -219,12 +239,18 @@ ipcMain.on('seg-start', (_e, seg) => {
     for (const [id, { win }] of overlays) if (id !== seg.point.displayId) win.webContents.send('point-clear');
     o?.win.webContents.send('point', { x: seg.point.x, y: seg.point.y, label: seg.point.label });
   }
+  if (seg.marks?.length) {
+    clearTimeout(clearMarksTimer);
+    for (const m of seg.marks) overlays.get(m.displayId)?.win.webContents.send('mark', m);
+  }
 });
 ipcMain.on('speech-done', () => {
   if (mode !== 'speaking') return;
   setMode('idle');
   clearTimeout(clearPointTimer);
   if (pointingDisplay) clearPointTimer = setTimeout(clearPoint, 2500);
+  clearTimeout(clearMarksTimer);
+  clearMarksTimer = setTimeout(clearMarks, 9000);
 });
 ipcMain.on('level', (_e, v) => toOverlays('level', v));
 ipcMain.on('log', (_e, m) => log(`[engine] ${m}`));
@@ -276,12 +302,12 @@ async function maybeSelftest() {
   result.screens = screens.map(s => ({ width: s.width, height: s.height, hasCursor: s.hasCursor, bytes: s.url.length }));
   const parser = new StreamParser(); const segs = []; const t1 = Date.now(); let firstChunkMs = null;
   const r = await brain.ask({
-    text: buildUserText('In one short sentence, what app is in front of me? Point at its title.', [], screens),
+    text: buildUserText(process.env.BUDDY_SELFTEST_Q || 'In one short sentence, what app is in front of me? Point at its title.', [], screens),
     images: screens.map(s => s.url),
     onDelta: d => { for (const s of parser.push(d)) { if (firstChunkMs == null) firstChunkMs = Date.now() - t1; segs.push(s); } },
   });
   segs.push(...parser.end());
-  Object.assign(result, { model: brain.model, serviceTier: brain.serviceTier, firstTokenMs: r.firstDeltaMs, firstSpeakableMs: firstChunkMs, totalMs: r.totalMs, segments: segs.map(s => ({ ...s, mapped: s.point ? mapPoint(s.point, screens) : null })) });
+  Object.assign(result, { model: brain.model, serviceTier: brain.serviceTier, firstTokenMs: r.firstDeltaMs, firstSpeakableMs: firstChunkMs, totalMs: r.totalMs, segments: segs.map(s => ({ ...s, mapped: s.point ? mapPoint(s.point, screens) : null, mappedMarks: s.marks.map(m => mapMark(m, screens)) })) });
   const out = path.join(ROOT, 'test-results', 'selftest.json');
   fs.mkdirSync(path.dirname(out), { recursive: true });
   fs.writeFileSync(out, JSON.stringify(result, null, 2));

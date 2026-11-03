@@ -21,6 +21,26 @@ The brain is **your existing Codex / ChatGPT plan**, reached through the officia
      sentence N+1 synthesizes while N plays    to the target and shows a label
 ```
 
+## Drawing on your screen
+
+Besides pointing, Buddy annotates and illustrates while it talks. Each mark draws itself in, hand-drawn style, the moment Buddy starts the sentence it belongs to.
+
+| Tag the model emits | What you see |
+|---|---|
+| `[POINT:x,y:label:screenN]` | the buddy flies over and points, with a label |
+| `[CIRCLE:x,y,r:label:screenN]` | a hand-drawn circle around something |
+| `[ARROW:x1,y1,x2,y2:label:screenN]` | a curved arrow ("drag this here", "this feeds that") |
+| `[BOX:x1,y1,x2,y2:label:screenN]` | an outlined region |
+| `[HIGHLIGHT:x1,y1,x2,y2:screenN]` | a yellow marker over text or rows |
+| `[UNDERLINE:x1,y1,x2,y2:screenN]` | a wavy underline |
+| `[SKETCH:Title\|A->B:label\|B->C\|D]` | a whiteboard card next to your cursor with boxes and arrows, for concepts that aren't on screen |
+
+Marks clear when you ask the next question, or about 9 s after Buddy stops talking.
+
+![annotation preview](test-results/marks-preview.png)
+
+`npx electron scripts/preview/main.js` re-renders that preview. `node scripts/draw-probe.mjs` checks with real Codex calls that the model emits the tags.
+
 ## Why it feels fast
 
 - **Speech starts before the answer is finished.** Tokens are streamed and cut into speakable chunks. The first chunk may break at a comma, and each chunk is synthesized while the previous one plays. The model is also told to open with a short sentence.
@@ -70,13 +90,14 @@ npm run probe     # Codex streaming latency on a synthetic screenshot
 | `src/codex.js` | `codex app-server` JSON-RPC client: ChatGPT-auth only, tools disabled, warm standby threads, streaming deltas, interrupt |
 | `src/prompt.js` | System prompt, per-turn context (recent history + screen sizes + cursor position), streaming chunk/point parser |
 | `src/engine/*` | Hidden window: mic via AudioWorklet @16 kHz, Whisper + Kokoro in Web Workers on WebGPU, gapless queued playback |
-| `src/overlay/*` | Canvas buddy: spring-follows cursor, waveform/spinner states, bezier-arc flight with label bubble |
+| `src/overlay/overlay.js` | Canvas buddy: spring-follows cursor, waveform/spinner states, bezier-arc flight with label bubble |
+| `src/overlay/marks.js` | Animated annotations and the auto-laid-out whiteboard sketch card |
 
 ## Privacy and limits
 
 - Screenshots are taken **only when you release the hotkey**, and go only to Codex under your ChatGPT account. Each question uses a fresh ephemeral thread, and only short text history is carried over. The overlay is excluded from captures.
 - The mic opens on your first press and closes after 2 minutes of no use.
-- Codex runs with tools, shell, MCP, web search and history disabled. Buddy can only see and point; it never clicks or types.
+- Codex runs with tools, shell, MCP, web search and history disabled. Buddy can only see, point and draw; it never clicks or types.
 - Ctrl+Alt+<other key> is treated as a normal shortcut and cancels listening. Holds under 250 ms are ignored.
 - Windows only for now. The design is portable, but the hotkey and capture paths were only tested on Windows.
 

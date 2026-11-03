@@ -1,0 +1,13 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>
+html,body{margin:0;height:100%;overflow:hidden;background:#fff url(../../test/fixtures/synthetic-screen.png) no-repeat 0 0/1000px 650px}
+canvas{position:fixed;inset:0;width:100vw;height:100vh}
+</style></head><body><canvas id="c"></canvas>
+<script>
+const handlers = {};
+window.buddy = { on: (c, f) => (handlers[c] ||= []).push(f), send() {} };
+window.fire = (c, d) => (handlers[c] || []).forEach(f => f(d));
+</script>
+<script src="../../src/overlay/marks.js"></script>
+<script src="../../src/overlay/overlay.js"></script>
+</body></html>

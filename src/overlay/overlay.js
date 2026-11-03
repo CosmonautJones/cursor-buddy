@@ -94,6 +94,7 @@ function draw(now) {
   update(now);
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, innerWidth, innerHeight);
+  buddyInk.draw(now);
   if (!body.visible) return;
   const { x, y } = body;
   const pulse = mode === 'speaking' ? 1 + Math.sin(now / 140) * 0.08 : 1;
@@ -119,4 +120,5 @@ function draw(now) {
   if (hint && !target) bubble(x, y, hint);
 }
 
+buddyInk.init(g, { bubble, ease, bez });
 (function loop(now) { draw(now); requestAnimationFrame(loop); })(performance.now());

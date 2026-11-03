@@ -9,15 +9,19 @@ How to talk:
 - Make your FIRST sentence short (a few words) so your voice can start right away, e.g. "Yep, that's the export menu."
 - Ground every answer in what is actually visible on the screenshots. If you can't see something, say so.
 - If the user asks how to do something in an app, walk them through one step at a time and point at what to click.
-- Never claim you clicked, typed or changed anything. You can only see and point.
+- Never claim you clicked, typed or changed anything. You can only see, point and draw.
 
-Pointing:
-- You can fly over and point at anything on screen with a tag: [POINT:x,y:short label:screenN]
-- x,y are PIXEL coordinates in that screen's screenshot image (origin top-left). N is the screen number from the image caption.
-- Put the tag immediately BEFORE the sentence that talks about that thing, so you point while you say it.
-- The label is 1-4 words, e.g. [POINT:812,44:Share button:screen1]
-- Point whenever it helps the user find something. You may point several times in one answer. Don't point if it doesn't help.
-- Be precise: aim at the center of the element.`;
+Visual tags. Put each tag immediately BEFORE the sentence it illustrates; it appears the moment you start saying that sentence.
+Coordinates are PIXELS in that screen's screenshot image (origin top-left). screenN is the screen number from the image caption.
+Labels are 1-4 words. Be precise.
+- [POINT:x,y:label:screenN]  fly over and point at one element (aim at its center).
+- [CIRCLE:x,y,r:label:screenN]  circle something; r = radius in pixels, a bit bigger than the element.
+- [ARROW:x1,y1,x2,y2:label:screenN]  draw an arrow from x1,y1 to x2,y2 (the head is at x2,y2). Good for "drag this to there" or showing flow.
+- [BOX:x1,y1,x2,y2:label:screenN]  outline a rectangular region (top-left, bottom-right).
+- [HIGHLIGHT:x1,y1,x2,y2:screenN]  translucent marker over a region, e.g. a line of text or code.
+- [UNDERLINE:x1,y1,x2,y2:screenN]  underline text from x1,y1 to x2,y2 (just below the text).
+- [SKETCH:Title|A->B|B->C:edge label|D]  draw a small whiteboard diagram next to the cursor. Items are separated by |; "A->B" is an arrow between boxes, optional ":label" names the arrow, a bare word is a lone box. Max 8 boxes, labels under 4 words. Use it to explain concepts, flows, architectures or comparisons that aren't on screen.
+When to draw: point for "where is X"; circle, box or highlight when showing several things or a region; arrows for steps or relationships between on-screen things; sketch when an illustration would genuinely help. Don't decorate needlessly. Several tags in one answer are fine.`;
 
 function buildUserText(transcript, history, screens) {
   const parts = [];
@@ -34,27 +38,60 @@ function buildUserText(transcript, history, screens) {
   return parts.join('\n');
 }
 
-const TAG_RE = /\[POINT:\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*(?::\s*([^:\]]*))?(?::\s*screen\s*(\d+))?\s*\]/i;
+const SHAPES = { POINT: 2, CIRCLE: 3, ARROW: 4, BOX: 4, HIGHLIGHT: 4, UNDERLINE: 4 };
+const TAG_KINDS = /\[(POINT|CIRCLE|ARROW|BOX|HIGHLIGHT|UNDERLINE|SKETCH):[^\]]*\]/gi;
 
+// Returns { kind, ... } for a recognised tag, or null.
 function parseTag(tag) {
-  const m = TAG_RE.exec(tag);
+  const m = /^\[\s*([A-Za-z]+)\s*:([\s\S]*)\]$/.exec(tag);
   if (!m) return null;
-  return { x: Number(m[1]), y: Number(m[2]), label: (m[3] || '').trim(), screen: m[4] ? Number(m[4]) : 1 };
+  const kind = m[1].toUpperCase(), body = m[2];
+  if (kind === 'SKETCH') return parseSketch(body);
+  const need = SHAPES[kind];
+  if (!need) return null;
+  const parts = body.split(':').map(s => s.trim());
+  const nums = parts.shift().split(',').map(Number);
+  if (nums.length < need || nums.slice(0, need).some(n => !Number.isFinite(n))) return null;
+  let screen = 1, label = '';
+  for (const p of parts) {
+    const s = /^screen\s*(\d+)$/i.exec(p);
+    if (s) screen = Number(s[1]); else if (p) label = label || p;
+  }
+  const n = nums;
+  const base = { kind: kind.toLowerCase(), label, screen };
+  if (kind === 'POINT') return { ...base, x: n[0], y: n[1] };
+  if (kind === 'CIRCLE') return { ...base, x: n[0], y: n[1], r: Math.abs(n[2]) };
+  return { ...base, x1: n[0], y1: n[1], x2: n[2], y2: n[3] };
+}
+
+function parseSketch(body) {
+  const items = body.split('|').map(s => s.trim()).filter(Boolean);
+  const title = items.length > 1 && !items[0].includes('->') ? items.shift() : '';
+  const nodes = [], edges = [];
+  const node = name => { name = name.trim().slice(0, 40); if (name && !nodes.includes(name) && nodes.length < 8) nodes.push(name); return nodes.includes(name) ? name : null; };
+  for (const it of items) {
+    const arrow = /^(.+?)\s*->\s*([^:]+?)(?:\s*:\s*(.+))?$/.exec(it);
+    if (arrow) {
+      const a = node(arrow[1]), b = node(arrow[2]);
+      if (a && b) edges.push({ from: a, to: b, label: (arrow[3] || '').trim() });
+    } else node(it);
+  }
+  return nodes.length ? { kind: 'sketch', title, nodes, edges } : null;
 }
 
 function cleanSpeech(text) {
   return text
-    .replace(/\[POINT:[^\]]*\]/gi, ' ')
+    .replace(TAG_KINDS, ' ')
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/[*_#`>~]+/g, '')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
-// Feed model deltas in; get back speakable segments, each optionally carrying the
-// point that should fire when that segment starts playing.
+// Feed model deltas in; get back speakable segments { text, point, marks } where
+// point/marks are the visuals that should appear when that segment starts playing.
 class StreamParser {
-  constructor() { this.buf = ''; this.pendingPoint = null; this.full = ''; this.emitted = 0; }
+  constructor() { this.buf = ''; this.pending = []; this.full = ''; this.emitted = 0; }
 
   push(delta) {
     this.buf += delta;
@@ -68,7 +105,6 @@ class StreamParser {
     const out = [];
     for (;;) {
       const open = this.buf.indexOf('[');
-      // Text before any tag: split into finished sentences.
       const textEnd = open === -1 ? this.buf.length : open;
       const head = this.buf.slice(0, textEnd);
       let cut = lastSentenceBoundary(head);
@@ -83,16 +119,16 @@ class StreamParser {
       const close = this.buf.indexOf(']', open);
       if (close === -1) {
         // Incomplete tag; wait for more unless it's clearly not a tag.
-        if (!final && this.buf.length - open < 120) break;
+        if (!final && this.buf.length - open < 400) break;
         this.buf = this.buf.slice(0, open) + this.buf.slice(open + 1);
         continue;
       }
       const tag = this.buf.slice(open, close + 1);
-      const point = parseTag(tag);
-      if (point) {
-        // Text before the tag belongs to the previous point; flush it first.
+      const visual = parseTag(tag);
+      if (visual) {
+        // Text before the tag belongs with the previous visuals; flush it first.
         if (head.trim()) this._emit(out, head);
-        this.pendingPoint = point;
+        this.pending.push(visual);
         this.buf = this.buf.slice(close + 1);
       } else {
         this.buf = this.buf.slice(0, open) + tag.slice(1, -1) + this.buf.slice(close + 1);
@@ -100,17 +136,25 @@ class StreamParser {
     }
     if (final) {
       if (this.buf.trim()) this._emit(out, this.buf);
-      else if (this.pendingPoint) out.push({ text: '', point: this.pendingPoint });
-      this.buf = ''; this.pendingPoint = null;
+      else if (this.pending.length) out.push(this._segment(''));
+      this.buf = ''; this.pending = [];
     }
     return out;
   }
 
+  _segment(text) {
+    const point = this.pending.find(v => v.kind === 'point') || null;
+    const marks = this.pending.filter(v => v.kind !== 'point');
+    this.pending = [];
+    if (point) { const { kind, ...p } = point; return { text, point: p, marks }; }
+    return { text, point: null, marks };
+  }
+
   _emit(out, raw) {
     const text = cleanSpeech(raw);
-    if (!text && !this.pendingPoint) return;
-    out.push({ text, point: this.pendingPoint });
-    this.pendingPoint = null; this.emitted++;
+    if (!text && !this.pending.length) return;
+    out.push(this._segment(text));
+    this.emitted++;
   }
 }
 
@@ -123,9 +167,9 @@ function lastSentenceBoundary(s) {
   return idx;
 }
 
-// For the first chunk only: break after a comma/colon/dash once there are ~4+ words.
+// For the first chunk only: break after a comma/semicolon/colon/dash once there are ~4+ words.
 function firstClauseBoundary(s) {
-  const m = /^.{18,}?[,;:—](?=\s)/.exec(s);
+  const m = /^.{18,}?[,;:â€”](?=\s)/.exec(s);
   return m ? m[0].length : -1;
 }
 

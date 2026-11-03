@@ -127,7 +127,7 @@ function schedule() {
     const item = queue.shift();
     const startAt = Math.max(out.currentTime + 0.02, nextStart);
     const myGen = gen;
-    const fireStart = () => { if (myGen === gen) buddy.send('seg-start', { point: item.point, text: item.text, turn: item.turn }); };
+    const fireStart = () => { if (myGen === gen) buddy.send('seg-start', { point: item.point, marks: item.marks, text: item.text, turn: item.turn }); };
     if (!item.pcm.length) {
       setTimeout(fireStart, Math.max(0, (startAt - out.currentTime) * 1000));
       continue;
