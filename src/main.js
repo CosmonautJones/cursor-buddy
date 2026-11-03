@@ -1,12 +1,14 @@
 // Cursor Buddy main process: overlays, push-to-talk hotkey, screen capture and
 // the voice -> vision model -> voice + pointing loop.
-const { app, BrowserWindow, screen, desktopCapturer, ipcMain, protocol, net, session, Tray, Menu, nativeImage } = require('electron');
+const { app, BrowserWindow, screen, desktopCapturer, ipcMain, protocol, net, session, Tray, Menu, nativeImage, shell } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const { pathToFileURL } = require('node:url');
-const { uIOhook, UiohookKey } = require('uiohook-napi');
+const { uIOhook } = require('uiohook-napi');
 const { CodexBrain } = require('./codex');
 const { SYSTEM_PROMPT, buildUserText, StreamParser } = require('./prompt');
+const { createStore, createHistory } = require('./settings');
+const { createHotkey } = require('./hotkey');
 
 const ROOT = path.join(__dirname, '..');
 const SELFTEST = process.argv.includes('--selftest');
@@ -17,20 +19,17 @@ function log(msg) {
   try { fs.appendFileSync(logFile, line + '\n'); } catch {}
 }
 
-// ---------- settings ----------
-const settingsFile = path.join(app.getPath('userData'), 'settings.json');
-const DEFAULTS = { model: 'gpt-6-luna', fast: true, voice: 'af_heart', speed: 1.05, sttModel: 'onnx-community/whisper-small.en' };
-let settings = { ...DEFAULTS };
-try { settings = { ...DEFAULTS, ...JSON.parse(fs.readFileSync(settingsFile, 'utf8')) }; } catch {}
-const saveSettings = () => { try { fs.writeFileSync(settingsFile, JSON.stringify(settings, null, 2)); } catch {} };
+// A second instance quits before booting anything; the first one hears about it.
+const primary = SELFTEST || app.requestSingleInstanceLock();
+if (!primary) app.quit();
+else {
+  protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
+  app.commandLine.appendSwitch('enable-unsafe-webgpu');
+  app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+  app.on('second-instance', () => log('second instance -> panel'));
+}
 
-protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
-app.commandLine.appendSwitch('enable-unsafe-webgpu');
-app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
-
-if (!SELFTEST && !app.requestSingleInstanceLock()) app.quit();
-
-let engine, tray, brain;
+let engine, tray, brain, store, history, ptt;
 const overlays = new Map(); // displayId -> { win, display }
 const status = { codex: 'starting', stt: 'loading', tts: 'loading' };
 
@@ -71,6 +70,8 @@ function createOverlays() {
 
 const toOverlays = (channel, data) => { for (const { win } of overlays.values()) if (!win.isDestroyed()) win.webContents.send(channel, data); };
 const toEngine = (channel, data) => engine && !engine.isDestroyed() && engine.webContents.send(channel, data);
+const broadcast = (channel, data) => { for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send(channel, data); };
+function statusChanged() { refreshTray(); broadcast('status', { ...status }); }
 
 // ---------- cursor tracking ----------
 let pointingDisplay = null, lastCursorKey = '';
@@ -89,7 +90,7 @@ function trackCursor() {
 }
 
 // ---------- state ----------
-let mode = 'idle', turnSeq = 0, history = [], currentScreens = [], clearPointTimer = null;
+let mode = 'idle', turnSeq = 0, currentScreens = [], clearPointTimer = null;
 function setMode(m, hint = '') { mode = m; toOverlays('state', { mode: m, hint }); }
 
 function showHint(text, ms = 2500) {
@@ -156,20 +157,8 @@ let clearMarksTimer = null;
 function clearMarks() { clearTimeout(clearMarksTimer); toOverlays('marks-clear'); }
 
 // ---------- push to talk ----------
-const held = new Set();
-const CTRL = [UiohookKey.Ctrl, UiohookKey.CtrlRight], ALT = [UiohookKey.Alt, UiohookKey.AltRight];
+const HOTKEY_LABELS = { 'ctrl-alt': 'Ctrl+Alt', 'right-alt': 'Right Alt', 'ctrl-space': 'Ctrl+Space' };
 let listening = false, listenStartedAt = 0, capturePromise = null, cancelled = false;
-
-function onKeyDown(e) {
-  held.add(e.keycode);
-  const ctrl = CTRL.some(k => held.has(k)), alt = ALT.some(k => held.has(k));
-  if (!listening && ctrl && alt && held.size === 2) beginListening();
-  else if (listening && ![...CTRL, ...ALT].includes(e.keycode)) { cancelled = true; endListening(); } // Ctrl+Alt+<key> shortcut, not us
-}
-function onKeyUp(e) {
-  held.delete(e.keycode);
-  if (listening && (CTRL.includes(e.keycode) || ALT.includes(e.keycode))) endListening();
-}
 
 async function beginListening() {
   listening = true; cancelled = false; listenStartedAt = Date.now();
@@ -215,14 +204,13 @@ async function runTurn(text, screens, turn) {
     }
   };
   try {
-    const prompt = buildUserText(text, history.slice(-4), screens);
+    const prompt = buildUserText(text, history.recent(10), screens);
     const r = await brain.ask({ text: prompt, images: screens.map(s => s.url), onDelta: d => emit(parser.push(d)) });
     if (turn !== turnSeq) return;
     emit(parser.end());
     toEngine('speak-end');
     log(`answer (${r.status}, first token ${r.firstDeltaMs}ms, total ${r.totalMs}ms): ${r.text}`);
-    history.push({ user: text, assistant: (r.text || '').replace(/\[POINT:[^\]]*\]/gi, '').trim() });
-    history = history.slice(-8);
+    history.add({ user: text, assistant: (r.text || '').replace(/\[POINT:[^\]]*\]/gi, '').trim(), at: new Date().toISOString() });
   } catch (err) {
     log(`turn failed: ${err.message}`);
     if (turn === turnSeq) { toEngine('stop-speech'); showHint('Codex error, see tray > Open log'); }
@@ -254,35 +242,58 @@ ipcMain.on('speech-done', () => {
 });
 ipcMain.on('level', (_e, v) => toOverlays('level', v));
 ipcMain.on('log', (_e, m) => log(`[engine] ${m}`));
-ipcMain.on('engine-hello', e => e.sender.send('init', settings));
+ipcMain.on('engine-hello', e => e.sender.send('init', store.get()));
 const progress = {};
 ipcMain.on('engine-progress', (_e, { name, file, pct }) => {
   progress[`${name}:${file}`] = pct;
   const vals = Object.entries(progress).filter(([k]) => k.startsWith(name)).map(([, v]) => v);
   status[name] = `downloading ${Math.round(vals.reduce((a, b) => a + b, 0) / vals.length)}%`;
-  refreshTray();
+  statusChanged();
 });
-ipcMain.on('engine-ready', (_e, { name, device }) => { status[name] = `ready (${device})`; refreshTray(); maybeSelftest(); });
+ipcMain.on('engine-ready', (_e, { name, device }) => { status[name] = `ready (${device})`; statusChanged(); maybeSelftest(); });
+
+// ---------- ipc for panel / onboarding ----------
+ipcMain.handle('settings:get', () => store.get());
+ipcMain.handle('settings:set', (_e, patch) => store.set(patch));
+ipcMain.handle('status:get', () => ({ ...status }));
+ipcMain.handle('history:get', () => history.list());
+ipcMain.handle('history:clear', () => { history.clear(); return []; });
+ipcMain.handle('open-log', () => shell.openPath(logFile));
+
+// Every setting applies live.
+function onSettingsChange(keys, s) {
+  const has = k => keys.includes(k);
+  if (has('model')) brain.setModel(s.model);
+  if (has('fast')) brain.serviceTier = s.fast ? 'priority' : null;
+  if (has('voice') || has('speed')) toEngine('settings', { voice: s.voice, speed: s.speed });
+  if (has('hotkey')) ptt.setCombo(s.hotkey);
+  if (has('captions') || has('alwaysShow')) toOverlays('settings', { captions: s.captions, alwaysShow: s.alwaysShow });
+  if (has('launchAtLogin')) app.setLoginItemSettings({ openAtLogin: s.launchAtLogin, path: process.execPath, args: app.isPackaged ? [] : [ROOT] });
+  log(`settings changed: ${keys.join(', ')}`);
+  broadcast('settings', s);
+  refreshTray();
+}
 
 // ---------- tray ----------
 function refreshTray() {
   if (!tray) return;
+  const settings = store.get(), keyLabel = HOTKEY_LABELS[settings.hotkey];
   const allReady = /^ready/.test(status.codex) && /^ready/.test(status.stt) && /^ready/.test(status.tts);
-  tray.setToolTip(allReady ? 'Cursor Buddy: hold Ctrl+Alt and talk' : `Cursor Buddy: Codex ${status.codex}, ears ${status.stt}, voice ${status.tts}`);
+  tray.setToolTip(allReady ? `Cursor Buddy: hold ${keyLabel} and talk` : `Cursor Buddy: Codex ${status.codex}, ears ${status.stt}, voice ${status.tts}`);
   const models = brain?.models?.length ? brain.models : [settings.model];
   const voices = [['af_heart', 'Heart (US F)'], ['af_bella', 'Bella (US F)'], ['am_michael', 'Michael (US M)'], ['am_fenrir', 'Fenrir (US M)'], ['bf_emma', 'Emma (UK F)'], ['bm_george', 'George (UK M)']];
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: allReady ? 'Hold Ctrl+Alt and talk' : 'Warming up…', enabled: false },
+    { label: allReady ? `Hold ${keyLabel} and talk` : 'Warming up…', enabled: false },
     { label: `Codex: ${status.codex}`, enabled: false },
     { label: `Speech-to-text: ${status.stt}`, enabled: false },
     { label: `Voice: ${status.tts}`, enabled: false },
     { type: 'separator' },
-    { label: 'Model', submenu: models.map(m => ({ label: m, type: 'radio', checked: m === settings.model, click: () => { settings.model = m; saveSettings(); brain.setModel(m); } })) },
-    { label: 'Fast tier (uses more allowance)', type: 'checkbox', checked: settings.fast, click: i => { settings.fast = i.checked; brain.serviceTier = i.checked ? 'priority' : null; saveSettings(); } },
-    { label: 'Voice', submenu: voices.map(([id, name]) => ({ label: name, type: 'radio', checked: id === settings.voice, click: () => { settings.voice = id; saveSettings(); toEngine('settings', { voice: id }); } })) },
-    { label: 'Forget conversation', click: () => { history = []; } },
+    { label: 'Model', submenu: models.map(m => ({ label: m, type: 'radio', checked: m === settings.model, click: () => store.set({ model: m }) })) },
+    { label: 'Fast tier (uses more allowance)', type: 'checkbox', checked: settings.fast, click: i => store.set({ fast: i.checked }) },
+    { label: 'Voice', submenu: voices.map(([id, name]) => ({ label: name, type: 'radio', checked: id === settings.voice, click: () => store.set({ voice: id }) })) },
+    { label: 'Forget conversation', click: () => history.clear() },
     { type: 'separator' },
-    { label: 'Open log', click: () => require('electron').shell.openPath(logFile) },
+    { label: 'Open log', click: () => shell.openPath(logFile) },
     { label: 'Quit', click: () => app.quit() },
   ]));
 }
@@ -316,7 +327,10 @@ async function maybeSelftest() {
 }
 
 // ---------- boot ----------
-app.whenReady().then(async () => {
+if (primary) app.whenReady().then(async () => {
+  store = createStore(app.getPath('userData'));
+  history = createHistory(app.getPath('userData'));
+  const settings = store.get();
   protocol.handle('app', req => {
     const { pathname } = new URL(req.url);
     const file = path.normalize(path.join(ROOT, decodeURIComponent(pathname)));
@@ -327,8 +341,10 @@ app.whenReady().then(async () => {
   session.defaultSession.setPermissionCheckHandler((_wc, perm) => perm === 'media');
 
   brain = new CodexBrain({ systemPrompt: SYSTEM_PROMPT, model: settings.model, serviceTier: settings.fast ? 'priority' : null, log });
-  brain.start().then(() => { status.codex = `ready (${brain.model})`; refreshTray(); maybeSelftest(); })
-    .catch(err => { status.codex = `error: ${err.message}`; log(status.codex); refreshTray(); });
+  brain.start().then(() => { status.codex = `ready (${brain.model})`; statusChanged(); maybeSelftest(); })
+    .catch(err => { status.codex = `error: ${err.message}`; log(status.codex); statusChanged(); });
+  ptt = createHotkey(settings.hotkey, { onBegin: beginListening, onEnd: endListening, onCancel: () => { cancelled = true; endListening(); } });
+  store.on('change', onSettingsChange);
 
   createEngine();
   if (!SELFTEST) {
@@ -339,8 +355,8 @@ app.whenReady().then(async () => {
     setInterval(trackCursor, 16);
     tray = new Tray(nativeImage.createFromPath(path.join(ROOT, 'assets', 'icon.png')));
     refreshTray();
-    uIOhook.on('keydown', onKeyDown);
-    uIOhook.on('keyup', onKeyUp);
+    uIOhook.on('keydown', e => ptt.keydown(e.keycode));
+    uIOhook.on('keyup', e => ptt.keyup(e.keycode));
     uIOhook.start();
   }
   log('Cursor Buddy started');

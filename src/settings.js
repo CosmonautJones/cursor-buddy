@@ -1,0 +1,59 @@
+// Persisted settings (settings.json) and conversation history (history.json).
+const path = require('node:path');
+const fs = require('node:fs');
+const { EventEmitter } = require('node:events');
+
+const DEFAULTS = {
+  model: 'gpt-6-luna', fast: true, voice: 'af_heart', speed: 1.05, sttModel: 'onnx-community/whisper-small.en',
+  hotkey: 'ctrl-alt', captions: true, alwaysShow: true, launchAtLogin: false, onboardingDone: false,
+};
+const HOTKEYS = ['ctrl-alt', 'right-alt', 'ctrl-space'];
+const BOOLS = ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'onboardingDone'];
+
+function normalize(obj) {
+  const src = obj && typeof obj === 'object' ? obj : {};
+  const out = { ...DEFAULTS };
+  for (const k of Object.keys(DEFAULTS)) if (k in src) out[k] = src[k];
+  for (const k of BOOLS) out[k] = !!out[k];
+  for (const k of ['model', 'voice', 'sttModel']) if (typeof out[k] !== 'string' || !out[k]) out[k] = DEFAULTS[k];
+  const speed = Number(out.speed);
+  out.speed = Number.isFinite(speed) ? Math.max(0.8, Math.min(1.4, speed)) : DEFAULTS.speed;
+  if (!HOTKEYS.includes(out.hotkey)) out.hotkey = DEFAULTS.hotkey;
+  return out;
+}
+
+const readJson = file => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
+const writeJson = (file, data) => { try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(data, null, 2)); } catch {} };
+
+function createStore(dir) {
+  const file = path.join(dir, 'settings.json');
+  const store = new EventEmitter();
+  let current = normalize(readJson(file));
+  writeJson(file, current); // fills in new keys on disk
+  store.get = () => ({ ...current });
+  store.set = patch => {
+    const next = normalize({ ...current, ...patch });
+    const changed = Object.keys(next).filter(k => next[k] !== current[k]);
+    current = next;
+    writeJson(file, current);
+    if (changed.length) store.emit('change', changed, store.get());
+    return store.get();
+  };
+  store.normalize = normalize;
+  return store;
+}
+
+function createHistory(dir, max = 50) {
+  const file = path.join(dir, 'history.json');
+  let items = readJson(file);
+  if (!Array.isArray(items)) items = [];
+  const save = () => writeJson(file, items);
+  return {
+    list: () => items.slice(),
+    add: ({ user, assistant, at = new Date().toISOString() }) => { items.push({ user, assistant, at }); items = items.slice(-max); save(); },
+    recent: (n = 10) => items.slice(-n),
+    clear: () => { items = []; save(); },
+  };
+}
+
+module.exports = { createStore, createHistory, normalize, DEFAULTS, HOTKEYS };
