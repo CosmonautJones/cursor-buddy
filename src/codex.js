@@ -1,0 +1,184 @@
+// Codex app-server client. Uses the user's existing `codex login` (ChatGPT plan),
+// never an API key. Keeps one warm process and one pre-created "standby" thread so
+// a question only pays for generation, not startup.
+const { spawn } = require('node:child_process');
+const { existsSync, mkdtempSync, rmSync } = require('node:fs');
+const { join } = require('node:path');
+const { tmpdir } = require('node:os');
+const { createInterface } = require('node:readline');
+const { EventEmitter } = require('node:events');
+
+function findCodex(env = process.env) {
+  if (env.BUDDY_CODEX_EXE && existsSync(env.BUDDY_CODEX_EXE)) return env.BUDDY_CODEX_EXE;
+  const dirs = (env.PATH || env.Path || '').split(';');
+  if (env.APPDATA) dirs.push(join(env.APPDATA, 'npm'));
+  for (const dir of dirs) {
+    const vendor = join(dir, 'node_modules', '@openai', 'codex', 'node_modules', '@openai', 'codex-win32-x64', 'vendor', 'x86_64-pc-windows-msvc', 'bin', 'codex.exe');
+    if (existsSync(vendor)) return vendor;
+    const direct = join(dir, 'codex.exe');
+    if (existsSync(direct)) return direct;
+  }
+  throw new Error('Codex CLI not found. Install it (npm i -g @openai/codex), run `codex login`, or set BUDDY_CODEX_EXE.');
+}
+
+// Per-process overrides: no tools, no MCP, no history. Pure vision chat.
+const CODEX_CONFIG = {
+  forced_login_method: 'chatgpt', model_provider: 'openai',
+  approval_policy: 'never', sandbox_mode: 'read-only', web_search: 'disabled',
+  'features.shell_tool': false, 'features.unified_exec': false,
+  'features.apply_patch_freeform': false, 'features.code_mode': false,
+  'features.multi_agent': false, 'features.multi_agent_v2': false,
+  'features.apps': false, 'features.hooks': false, 'features.memory_tool': false,
+  'features.skip_host_skill_discovery': true,
+  'agents.enabled': false, 'apps._default.enabled': false,
+  'plugins._default.enabled': false, mcp_servers: {},
+  'skills.include_instructions': false, project_doc_max_bytes: 0,
+  'history.persistence': 'none', 'analytics.enabled': false,
+};
+
+class CodexBrain extends EventEmitter {
+  constructor({ systemPrompt, model = 'gpt-6-luna', effort = 'low', serviceTier = 'priority', log = () => {} }) {
+    super();
+    Object.assign(this, { systemPrompt, model, effort, serviceTier, log });
+    this.child = null; this.pending = new Map(); this.nextId = 1;
+    this.ready = null; this.standby = null; this.active = null; this.models = [];
+  }
+
+  start() {
+    if (!this.ready) this.ready = this._boot().catch(err => { this.ready = null; throw err; });
+    return this.ready;
+  }
+
+  async _boot() {
+    const t0 = Date.now();
+    this.workDir = mkdtempSync(join(tmpdir(), 'cursor-buddy-'));
+    const args = ['app-server', '--stdio'];
+    for (const [k, v] of Object.entries(CODEX_CONFIG)) args.push('-c', `${k}=${JSON.stringify(v)}`);
+    args.push('-c', `sqlite_home=${JSON.stringify(this.workDir)}`);
+    const env = { ...process.env };
+    for (const k of Object.keys(env)) if (/^(OPENAI_API_KEY|CODEX_API_KEY|OPENAI_BASE_URL)$/i.test(k)) delete env[k];
+    this.child = spawn(findCodex(), args, { cwd: this.workDir, env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    this.child.stderr.on('data', () => {});
+    this.child.stdin.on('error', () => {});
+    this.child.on('exit', () => this._dead(new Error('Codex app-server exited.')));
+    this.child.on('error', err => this._dead(err));
+    createInterface({ input: this.child.stdout }).on('line', line => this._onLine(line));
+
+    await this.request('initialize', { clientInfo: { name: 'cursor_buddy', title: 'Cursor Buddy', version: '0.1.0' }, capabilities: { experimentalApi: true } }, 90_000);
+    this.send({ method: 'initialized' });
+    const acct = await this.request('account/read', { refreshToken: false });
+    if (acct.account?.type !== 'chatgpt') throw new Error('Codex is not signed in with ChatGPT. Run `codex login` and pick "Sign in with ChatGPT".');
+    const list = await this.request('model/list', { limit: 100 });
+    this.models = list.data.filter(m => !m.hidden && (m.inputModalities || ['image']).includes('image')).map(m => m.model || m.id);
+    if (!this.models.includes(this.model)) this.model = list.data.find(m => m.isDefault)?.model || this.models[0];
+    this.log(`codex ready in ${Date.now() - t0}ms, model=${this.model}`);
+    this._prepareStandby();
+  }
+
+  _dead(err) {
+    if (!this.child) return;
+    this.child = null; this.ready = null; this.standby = null;
+    for (const p of this.pending.values()) { clearTimeout(p.timer); p.reject(err); }
+    this.pending.clear();
+    if (this.active) { this.active.reject(err); this.active = null; }
+    this.log(`codex died: ${err.message}`);
+  }
+
+  send(msg) { this.child?.stdin.write(JSON.stringify(msg) + '\n'); }
+
+  request(method, params, timeoutMs = 30_000) {
+    if (!this.child) return Promise.reject(new Error('Codex not running'));
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`${method} timed out`)); }, timeoutMs);
+      this.pending.set(id, { resolve, reject, timer });
+      this.send({ id, method, params });
+    });
+  }
+
+  _onLine(line) {
+    let msg; try { msg = JSON.parse(line); } catch { return; }
+    if (msg.id != null && msg.method) { // server asking us for approval/tool: always refuse
+      this.send({ id: msg.id, error: { code: -32601, message: 'Cursor Buddy does not run tools.' } });
+      return;
+    }
+    if (msg.id != null && this.pending.has(msg.id)) {
+      const p = this.pending.get(msg.id); this.pending.delete(msg.id); clearTimeout(p.timer);
+      msg.error ? p.reject(new Error(msg.error.message || 'Codex error')) : p.resolve(msg.result);
+      return;
+    }
+    const a = this.active;
+    if (!a || msg.params?.threadId !== a.threadId) return;
+    if (msg.method === 'item/agentMessage/delta') {
+      if (!a.firstDeltaAt) a.firstDeltaAt = Date.now();
+      a.onDelta(msg.params.delta);
+    } else if (msg.method === 'item/completed' && msg.params.item?.type === 'agentMessage') {
+      a.text = msg.params.item.text;
+    } else if (msg.method === 'turn/completed') {
+      this.active = null;
+      const status = msg.params.turn?.status;
+      status === 'completed' || status === 'interrupted' ? a.resolve({ text: a.text, status, firstDeltaMs: a.firstDeltaAt ? a.firstDeltaAt - a.startedAt : null, totalMs: Date.now() - a.startedAt })
+        : a.reject(new Error(msg.params.turn?.error?.message || `Turn ${status}`));
+      this._release(a.threadId);
+    }
+  }
+
+  _prepareStandby() {
+    if (this.standby || !this.child) return;
+    const p = this.request('thread/start', {
+      cwd: this.workDir, model: this.model, modelProvider: 'openai', ephemeral: true,
+      approvalPolicy: 'never', sandbox: 'read-only', baseInstructions: this.systemPrompt,
+      config: CODEX_CONFIG, selectedCapabilityRoots: [], environments: [],
+    }).then(r => r.thread.id);
+    p.catch(err => { if (this.standby === p) this.standby = null; this.log(`standby failed: ${err.message}`); });
+    this.standby = p;
+  }
+
+  async _takeThread() {
+    await this.start();
+    if (!this.standby) this._prepareStandby();
+    const p = this.standby; this.standby = null;
+    const id = await p;
+    this._prepareStandby(); // next question's thread warms up in the background
+    return id;
+  }
+
+  _release(threadId) { this.request('thread/unsubscribe', { threadId }).catch(() => {}); }
+
+  // Streams a reply. onDelta(text) is called for each chunk.
+  async ask({ text, images, onDelta }) {
+    if (this.active) await this.interrupt();
+    const threadId = await this._takeThread();
+    const startedAt = Date.now();
+    const done = new Promise((resolve, reject) => {
+      this.active = { threadId, onDelta, resolve, reject, startedAt, text: '', firstDeltaAt: 0, turnId: null };
+    });
+    const active = this.active;
+    const input = [{ type: 'text', text }, ...images.map(url => ({ type: 'image', url }))];
+    const res = await this.request('turn/start', {
+      threadId, input, model: this.model, effort: this.effort,
+      ...(this.serviceTier ? { serviceTier: this.serviceTier } : {}),
+    });
+    active.turnId = res?.turn?.id;
+    return done;
+  }
+
+  async interrupt() {
+    const a = this.active;
+    if (!a) return;
+    this.active = null;
+    a.resolve({ text: a.text, status: 'interrupted' });
+    if (a.turnId) await this.request('turn/interrupt', { threadId: a.threadId, turnId: a.turnId }, 5000).catch(() => {});
+    this._release(a.threadId);
+  }
+
+  setModel(model) { this.model = model; this.standby = null; if (this.child) this._prepareStandby(); }
+
+  stop() {
+    const child = this.child; this._dead(new Error('stopped'));
+    child?.kill();
+    if (this.workDir) setTimeout(() => { try { rmSync(this.workDir, { recursive: true, force: true }); } catch {} }, 1000);
+  }
+}
+
+module.exports = { CodexBrain, findCodex };

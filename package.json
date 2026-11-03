@@ -1,0 +1,19 @@
+{
+  "name": "cursor-buddy",
+  "version": "0.1.0",
+  "description": "A voice + vision AI buddy that lives next to your cursor on Windows. Hold Ctrl+Alt, ask, and it talks back and points at things on your screen. Powered by your Codex / ChatGPT sign-in.",
+  "main": "src/main.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test",
+    "probe": "node scripts/latency-probe.mjs"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@huggingface/transformers": "^3.8.1",
+    "electron": "^45.2.1",
+    "kokoro-js": "^1.2.1",
+    "uiohook-napi": "^1.5.5"
+  }
+}

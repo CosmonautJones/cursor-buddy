@@ -1,0 +1,175 @@
+// Hidden engine window: microphone, local STT/TTS workers and gapless audio playback.
+const buddy = window.buddy;
+const log = (...a) => buddy.send('log', a.join(' '));
+
+const stt = new Worker(new URL('./stt-worker.js', import.meta.url), { type: 'module' });
+const tts = new Worker(new URL('./tts-worker.js', import.meta.url), { type: 'module' });
+let settings = { voice: 'af_heart', speed: 1.05 };
+const readiness = { stt: false, tts: false };
+
+function workerStatus(name, w, model) {
+  w.onerror = e => log(`${name} worker crashed: ${e.message}`);
+  w.postMessage({ type: 'load', model });
+  return new Promise(resolve => {
+    w.addEventListener('message', ({ data }) => {
+      if (data.type === 'progress') buddy.send('engine-progress', { name, file: data.file, pct: data.pct });
+      if (data.type === 'ready') { readiness[name] = true; log(`${name} ready on ${data.device}`); buddy.send('engine-ready', { name, device: data.device }); resolve(); }
+      if (data.type === 'error' && !readiness[name]) log(`${name} load error: ${data.message}`);
+    });
+  });
+}
+
+// ---------- microphone ----------
+let ctx, stream, node, recording = false, chunks = [], closeTimer, levelAt = 0;
+
+async function ensureMic() {
+  clearTimeout(closeTimer);
+  if (stream) return;
+  ctx = new AudioContext({ sampleRate: 16000 });
+  await ctx.audioWorklet.addModule(new URL('./recorder-worklet.js', import.meta.url));
+  stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  const src = ctx.createMediaStreamSource(stream);
+  node = new AudioWorkletNode(ctx, 'recorder');
+  node.port.onmessage = ({ data }) => {
+    if (!recording) return;
+    chunks.push(data);
+    const now = performance.now();
+    if (now - levelAt > 33) {
+      levelAt = now;
+      let sum = 0; for (let i = 0; i < data.length; i++) sum += data[i] * data[i];
+      buddy.send('level', Math.min(1, Math.sqrt(sum / data.length) * 8));
+    }
+  };
+  src.connect(node);
+}
+
+function scheduleMicClose() {
+  clearTimeout(closeTimer);
+  closeTimer = setTimeout(() => { stream?.getTracks().forEach(t => t.stop()); ctx?.close(); stream = ctx = node = null; }, 120_000);
+}
+
+buddy.on('rec-start', async () => {
+  chunks = []; recording = true;
+  try { await ensureMic(); if (ctx.state === 'suspended') await ctx.resume(); }
+  catch (err) { recording = false; buddy.send('transcript', { text: '', error: `Microphone unavailable: ${err.message}` }); }
+});
+
+let sttId = 0;
+const sttWaiters = new Map();
+stt.addEventListener('message', ({ data }) => {
+  if ((data.type === 'result' || data.type === 'error') && sttWaiters.has(data.id)) {
+    sttWaiters.get(data.id)(data); sttWaiters.delete(data.id);
+  }
+});
+function transcribe(audio) {
+  const id = ++sttId;
+  return new Promise(resolve => { sttWaiters.set(id, resolve); stt.postMessage({ type: 'transcribe', id, audio }, [audio.buffer]); });
+}
+
+buddy.on('rec-stop', async ({ cancel } = {}) => {
+  if (!recording) return;
+  recording = false; scheduleMicClose();
+  const len = chunks.reduce((n, c) => n + c.length, 0);
+  if (cancel || len < 16000 * 0.3) { buddy.send('transcript', { text: '' }); return; }
+  const audio = new Float32Array(len); let o = 0;
+  for (const c of chunks) { audio.set(c, o); o += c.length; }
+  chunks = [];
+  if (!readiness.stt) { buddy.send('transcript', { text: '', error: 'Speech model is still loading.' }); return; }
+  const r = await transcribe(audio);
+  buddy.send('transcript', { text: cleanTranscript(r.text || ''), ms: r.ms, error: r.message });
+});
+
+// Whisper hallucinates these on silence.
+function cleanTranscript(t) {
+  const s = t.replace(/\[[^\]]*\]|\([^)]*\)/g, '').trim();
+  return /^(you|thank you\.?|thanks for watching!?|\.)$/i.test(s) ? '' : s;
+}
+
+// ---------- speech output ----------
+const out = new AudioContext();
+let gen = 0, queue = [], nextStart = 0, synthBusy = false, sources = new Set(), turnEnded = false, segId = 0, playing = 0;
+
+buddy.on('speak', item => {
+  queue.push({ ...item, id: ++segId, pcm: null, gen });
+  pump();
+});
+buddy.on('speak-end', () => { turnEnded = true; maybeDone(); });
+buddy.on('stop-speech', () => {
+  gen++; queue = []; turnEnded = false; playing = 0;
+  for (const s of sources) { try { s.stop(); } catch {} }
+  sources.clear(); nextStart = 0;
+});
+buddy.on('settings', s => { settings = { ...settings, ...s }; });
+
+tts.addEventListener('message', ({ data }) => {
+  if (data.type !== 'audio' && data.type !== 'error') return;
+  synthBusy = false;
+  const item = queue.find(q => q.id === data.id);
+  if (data.gen !== gen || !item) { pump(); return; }
+  if (data.type === 'error') { log(`tts error: ${data.message}`); item.pcm = new Float32Array(0); item.rate = 24000; }
+  else { item.pcm = data.pcm; item.rate = data.rate; }
+  schedule();
+  pump();
+});
+
+function pump() {
+  if (synthBusy || !readiness.tts) return;
+  const next = queue.find(q => q.pcm === null && !q.sent);
+  if (!next) return;
+  if (!next.text) { next.pcm = new Float32Array(0); next.rate = 24000; schedule(); return pump(); }
+  next.sent = true; synthBusy = true;
+  tts.postMessage({ type: 'speak', id: next.id, gen, text: next.text, voice: settings.voice, speed: settings.speed });
+}
+
+// Play ready items strictly in order, back to back.
+function schedule() {
+  while (queue.length && queue[0].pcm) {
+    const item = queue.shift();
+    const startAt = Math.max(out.currentTime + 0.02, nextStart);
+    const myGen = gen;
+    const fireStart = () => { if (myGen === gen) buddy.send('seg-start', { point: item.point, text: item.text, turn: item.turn }); };
+    if (!item.pcm.length) {
+      setTimeout(fireStart, Math.max(0, (startAt - out.currentTime) * 1000));
+      continue;
+    }
+    const buf = out.createBuffer(1, item.pcm.length, item.rate);
+    buf.copyToChannel(item.pcm, 0);
+    const src = out.createBufferSource();
+    src.buffer = buf; src.connect(out.destination);
+    src.start(startAt);
+    nextStart = startAt + buf.duration;
+    sources.add(src); playing++;
+    setTimeout(fireStart, Math.max(0, (startAt - out.currentTime) * 1000));
+    src.onended = () => { sources.delete(src); if (myGen !== gen) return; playing--; maybeDone(); };
+  }
+}
+
+function maybeDone() {
+  if (turnEnded && playing === 0 && queue.length === 0) { turnEnded = false; buddy.send('speech-done'); }
+}
+
+// ---------- self test (no mic, no speakers needed) ----------
+buddy.on('selftest', async () => {
+  const phrase = 'Hey buddy, where is the save button on this screen?';
+  const t0 = performance.now();
+  const audio = await new Promise(resolve => {
+    const h = ({ data }) => { if (data.id === -1) { tts.removeEventListener('message', h); resolve(data); } };
+    tts.addEventListener('message', h);
+    tts.postMessage({ type: 'speak', id: -1, gen: -1, text: phrase, voice: settings.voice });
+  });
+  const ttsMs = Math.round(performance.now() - t0);
+  // Resample 24k -> 16k for Whisper.
+  const ratio = audio.rate / 16000, n = Math.floor(audio.pcm.length / ratio), pcm16 = new Float32Array(n);
+  for (let i = 0; i < n; i++) pcm16[i] = audio.pcm[Math.floor(i * ratio)];
+  const r = await transcribe(pcm16);
+  buddy.send('selftest-result', { phrase, ttsMs, audioSeconds: +(audio.pcm.length / audio.rate).toFixed(2), sttMs: r.ms, transcript: r.text });
+});
+
+(async () => {
+  settings = { ...settings, ...(await new Promise(r => { buddy.on('init', r); buddy.send('engine-hello'); })) };
+  await Promise.all([
+    workerStatus('stt', stt, settings.sttModel || 'onnx-community/whisper-small.en'),
+    workerStatus('tts', tts, 'onnx-community/Kokoro-82M-v1.0-ONNX'),
+  ]);
+  pump();
+})();

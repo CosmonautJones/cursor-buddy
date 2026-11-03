@@ -1,0 +1,122 @@
+// Draws the buddy: a glowing blue triangle that rides next to the cursor, shows a
+// waveform while listening, a spinner while thinking, and flies off to point at things.
+const canvas = document.getElementById('c');
+const g = canvas.getContext('2d');
+const BLUE = '#3b82f6', BLUE_LIGHT = '#93c5fd';
+const OFFSET = { x: 22, y: 18 };
+
+let dpr = 1, cursor = null, mode = 'idle', level = 0, levels = new Array(5).fill(0), hint = '';
+// Buddy body position/rotation; animates between "follow cursor" and "at target".
+const body = { x: -100, y: -100, angle: -0.35, scale: 1, visible: false };
+let flight = null;   // {from, to, ctrl, t0, dur, back}
+let target = null;   // {x, y, label}
+
+function resize() {
+  dpr = window.devicePixelRatio || 1;
+  canvas.width = innerWidth * dpr; canvas.height = innerHeight * dpr;
+}
+addEventListener('resize', resize); resize();
+
+buddy.on('cursor', c => { cursor = c; });
+buddy.on('state', s => { mode = s.mode; hint = s.hint || ''; });
+buddy.on('level', v => { level = v; });
+buddy.on('point', p => {
+  const from = { x: body.visible ? body.x : (cursor ? cursor.x + OFFSET.x : p.x), y: body.visible ? body.y : (cursor ? cursor.y + OFFSET.y : p.y) };
+  target = p; startFlight(from, { x: p.x, y: p.y }, false);
+});
+buddy.on('point-clear', () => {
+  if (!target) return;
+  target = null;
+  if (cursor) startFlight({ x: body.x, y: body.y }, { x: cursor.x + OFFSET.x, y: cursor.y + OFFSET.y }, true);
+  else { flight = null; }
+});
+
+function startFlight(from, to, back) {
+  const dx = to.x - from.x, dy = to.y - from.y, dist = Math.hypot(dx, dy);
+  // Arc control point: perpendicular lift proportional to distance.
+  const lift = Math.min(220, dist * 0.35);
+  const ctrl = { x: (from.x + to.x) / 2 - (dy / (dist || 1)) * lift, y: (from.y + to.y) / 2 + (dx / (dist || 1)) * lift * -1 };
+  if (ctrl.y > Math.max(from.y, to.y)) ctrl.y = Math.min(from.y, to.y) - lift; // prefer arcing upward
+  flight = { from, to, ctrl, t0: performance.now(), dur: Math.max(380, Math.min(950, dist * 0.9)), back };
+}
+
+const ease = t => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+const bez = (a, c, b, t) => (1 - t) * (1 - t) * a + 2 * (1 - t) * t * c + t * t * b;
+
+function update(now) {
+  if (flight) {
+    const raw = Math.min(1, (now - flight.t0) / flight.dur), t = ease(raw);
+    const { from, ctrl, to } = flight;
+    const x = bez(from.x, ctrl.x, to.x, t), y = bez(from.y, ctrl.y, to.y, t);
+    const t2 = Math.min(1, t + 0.02);
+    const nx = bez(from.x, ctrl.x, to.x, t2), ny = bez(from.y, ctrl.y, to.y, t2);
+    if (raw < 0.98) body.angle = Math.atan2(ny - y, nx - x) - Math.PI * 0.75 + Math.PI / 2;
+    body.x = x; body.y = y; body.scale = 1 + Math.sin(raw * Math.PI) * 0.45; body.visible = true;
+    if (raw >= 1) { flight.back ? (flight = null) : (flight.done = true); }
+    if (flight?.done) { body.angle = -0.35; body.scale = 1; }
+    return;
+  }
+  if (target) { body.x = target.x; body.y = target.y; body.visible = true; return; }
+  if (cursor) {
+    const tx = cursor.x + OFFSET.x, ty = cursor.y + OFFSET.y;
+    if (!body.visible) { body.x = tx; body.y = ty; }
+    // Springy follow so it feels alive but never lags far behind.
+    body.x += (tx - body.x) * 0.45; body.y += (ty - body.y) * 0.45;
+    body.angle += (-0.35 - body.angle) * 0.2; body.scale += (1 - body.scale) * 0.2;
+    body.visible = true;
+  } else body.visible = false;
+}
+
+function triangle(x, y, size, angle, alpha) {
+  g.save(); g.translate(x, y); g.rotate(angle); g.globalAlpha = alpha;
+  g.shadowColor = BLUE; g.shadowBlur = 16;
+  g.beginPath(); g.moveTo(0, -size); g.lineTo(size * 0.78, size * 0.7); g.lineTo(-size * 0.78, size * 0.7); g.closePath();
+  const grad = g.createLinearGradient(0, -size, 0, size);
+  grad.addColorStop(0, BLUE_LIGHT); grad.addColorStop(1, BLUE);
+  g.fillStyle = grad; g.fill();
+  g.restore();
+}
+
+function bubble(x, y, text) {
+  g.save();
+  g.font = '600 13px "Segoe UI", system-ui, sans-serif';
+  const w = g.measureText(text).width + 20, h = 26;
+  let bx = x + 16, by = y - h - 10;
+  if (bx + w > innerWidth - 8) bx = x - w - 16;
+  if (by < 8) by = y + 18;
+  g.shadowColor = 'rgba(0,0,0,0.35)'; g.shadowBlur = 10;
+  g.fillStyle = BLUE; g.beginPath(); g.roundRect(bx, by, w, h, 13); g.fill();
+  g.shadowBlur = 0; g.fillStyle = '#fff'; g.textBaseline = 'middle'; g.fillText(text, bx + 10, by + h / 2 + 1);
+  g.restore();
+}
+
+function draw(now) {
+  update(now);
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, innerWidth, innerHeight);
+  if (!body.visible) return;
+  const { x, y } = body;
+  const pulse = mode === 'speaking' ? 1 + Math.sin(now / 140) * 0.08 : 1;
+
+  if (mode === 'listening' && !target) {
+    // Live waveform bars in place of the triangle.
+    levels.shift(); levels.push(level);
+    g.save(); g.shadowColor = BLUE; g.shadowBlur = 12; g.fillStyle = BLUE;
+    levels.forEach((v, i) => {
+      const h = 5 + v * 26 * (0.6 + 0.4 * Math.sin(now / 90 + i * 1.3) ** 2);
+      g.beginPath(); g.roundRect(x - 13 + i * 6, y - h / 2, 4, h, 2); g.fill();
+    });
+    g.restore();
+    return;
+  }
+  triangle(x, y, 9 * body.scale * pulse, body.angle, 1);
+  if (mode === 'thinking' && !flight && !target) {
+    g.save(); g.strokeStyle = BLUE_LIGHT; g.lineWidth = 2.2; g.lineCap = 'round'; g.shadowColor = BLUE; g.shadowBlur = 8;
+    const a = now / 180;
+    g.beginPath(); g.arc(x, y + 1, 16, a, a + Math.PI * 1.2); g.stroke(); g.restore();
+  }
+  if (target && (!flight || flight.done) && target.label) bubble(x, y, target.label);
+  if (hint && !target) bubble(x, y, hint);
+}
+
+(function loop(now) { draw(now); requestAnimationFrame(loop); })(performance.now());
