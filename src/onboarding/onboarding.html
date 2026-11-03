@@ -1,0 +1,90 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Welcome to Cursor Buddy</title>
+<link rel="stylesheet" href="../panel/panel.css">
+<style>
+  [hidden] { display: none !important; }
+  body { padding: 20px 24px; user-select: text; font-size: 13px; }
+  header { -webkit-app-region: no-drag; margin-bottom: 4px; }
+  h1 { font-size: 20px; }
+  .lead { margin: 0 0 14px; }
+  .step { display: flex; gap: 12px; padding: 10px 12px; margin-bottom: 10px; }
+  .step h3 { margin: 0 0 4px; font-size: 13px; font-weight: 600; }
+  .step .body { flex: 1; min-width: 0; }
+  .step .detail { color: #cbd5e1; }
+  .step .actions { margin-top: 6px; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  .icon { flex: none; width: 22px; height: 22px; border-radius: 50%; border: 2px solid #475569; margin-top: 1px; display: grid; place-items: center; font-size: 13px; font-weight: 700; }
+  .icon.working { border-color: #334155; border-top-color: #3b82f6; animation: spin .8s linear infinite; }
+  .icon.done { border-color: #22c55e; background: #22c55e; color: #0f172a; }
+  .icon.done::after { content: '\2713'; }
+  .icon.problem { border-color: #f87171; color: #f87171; }
+  .icon.problem::after { content: '!'; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  code { background: #0f172a; border: 1px solid #334155; border-radius: 4px; padding: 2px 6px; font: 12px Consolas, monospace; }
+  .bar { height: 6px; background: #0f172a; border-radius: 3px; overflow: hidden; flex: 1; }
+  .bar > div { height: 100%; width: 0; background: #3b82f6; transition: width .2s; }
+  .bars .row { gap: 10px; }
+  .bars .row span:first-child { width: 120px; flex: none; }
+  .bars .pct { width: 40px; text-align: right; flex: none; }
+  .meter { width: 100%; height: 8px; }
+  .warn { color: #fbbf24; margin-top: 4px; }
+  .heard { color: #93c5fd; margin-top: 4px; }
+  button.primary { background: #3b82f6; border-color: #3b82f6; color: white; }
+  footer { margin-top: auto; justify-content: flex-end; }
+  footer button { flex: none; padding: 6px 18px; }
+</style></head>
+<body>
+<header>
+  <svg width="30" height="30" viewBox="0 0 22 22"><path d="M3 2 L19 10 L11 12 L8 20 Z" fill="#3b82f6" stroke="#bfdbfe" stroke-width="1.2" stroke-linejoin="round"/></svg>
+  <h1>Hi, I'm Buddy</h1>
+</header>
+<p class="lead muted">Hold <b id="hk-lead">Ctrl+Alt</b>, ask me anything about your screen, and watch me point at the answer.</p>
+
+<section class="card step" id="step-codex">
+  <div class="icon"></div>
+  <div class="body">
+    <h3>1. Codex + ChatGPT</h3>
+    <div class="detail" id="codex-detail">Connecting…</div>
+    <div class="actions" id="codex-install" hidden><code>npm i -g @openai/codex</code><button id="copy">Copy</button><button id="install">Install for me</button></div>
+    <div class="actions">
+      <button id="login" class="primary" hidden>Sign in with ChatGPT</button>
+      <button id="recheck">Recheck</button>
+    </div>
+  </div>
+</section>
+
+<section class="card step" id="step-mic">
+  <div class="icon"></div>
+  <div class="body">
+    <h3>2. Microphone</h3>
+    <div class="detail" id="mic-detail">Say something so I can hear you.</div>
+    <div class="actions"><canvas id="meter" class="meter" width="400" height="8"></canvas></div>
+    <div class="actions"><button id="mic-start" hidden>Test microphone</button><button id="mic-settings" hidden>Open microphone privacy settings</button></div>
+  </div>
+</section>
+
+<section class="card step" id="step-models">
+  <div class="icon"></div>
+  <div class="body">
+    <h3>3. Speech models</h3>
+    <div class="bars">
+      <div class="row"><span>Ears (Whisper)</span><div class="bar"><div id="bar-stt"></div></div><span class="pct" id="pct-stt"></span></div>
+      <div class="row"><span>Voice (Kokoro)</span><div class="bar"><div id="bar-tts"></div></div><span class="pct" id="pct-tts"></span></div>
+    </div>
+    <div class="detail" id="models-detail"></div>
+    <div class="warn" id="cpu-warn" hidden>Running on CPU (no WebGPU): replies will be slower.</div>
+  </div>
+</section>
+
+<section class="card step" id="step-try">
+  <div class="icon"></div>
+  <div class="body">
+    <h3>4. Try it</h3>
+    <div class="detail">Hold <b id="hk-try">Ctrl+Alt</b> and say hi.</div>
+    <div class="heard" id="heard" hidden></div>
+  </div>
+</section>
+
+<footer><button id="done" class="primary">Skip for now</button></footer>
+<script src="steps.js"></script>
+<script src="onboarding.js"></script>
+</body></html>

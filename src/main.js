@@ -4,6 +4,7 @@ const { app, BrowserWindow, screen, desktopCapturer, ipcMain, protocol, net, ses
 const path = require('node:path');
 const fs = require('node:fs');
 const { pathToFileURL } = require('node:url');
+const { spawn } = require('node:child_process');
 const { uIOhook } = require('uiohook-napi');
 const { CodexBrain, backoffMs } = require('./codex');
 const { hintFor, micHint, turnFailureHint, usageLine, panelBounds } = require('./status');
@@ -32,7 +33,6 @@ else {
 }
 
 let engine, tray, brain, store, history, ptt, panel, panelLoaded, quitting = false;
-let openOnboarding = null; // set by the onboarding window (T5)
 const overlays = new Map(); // displayId -> { win, display }
 const status = { codex: 'starting', codexDetail: '', stt: 'loading', tts: 'loading', sttPct: 0, ttsPct: 0, device: '', models: [], voices: [], usage: '' };
 
@@ -85,6 +85,35 @@ function createPanel() {
   panel.on('blur', () => { if (!SNAPSHOT) { panel.hide(); panelHiddenAt = Date.now(); } });
   panel.on('close', e => { if (!quitting) { e.preventDefault(); panel.hide(); } });
 }
+// Onboarding: first-run checklist. Normal window; closing destroys it.
+let onboarding = null, onboardingShownForCodex = false, loginPoll = null;
+function openOnboarding() {
+  if (onboarding && !onboarding.isDestroyed()) { onboarding.show(); onboarding.focus(); return onboarding; }
+  onboarding = new BrowserWindow({
+    width: 560, height: 640, center: true, title: 'Welcome to Cursor Buddy', resizable: false, autoHideMenuBar: true,
+    show: false, backgroundColor: '#0f172a', icon: path.join(ROOT, 'assets', 'icon.png'),
+    webPreferences: { preload: path.join(__dirname, 'preload.js') },
+  });
+  onboarding.loaded = new Promise(r => onboarding.webContents.once('did-finish-load', r));
+  onboarding.loadURL('app://buddy/src/onboarding/onboarding.html');
+  logConsole(onboarding, 'onboarding');
+  onboarding.once('ready-to-show', () => onboarding?.show());
+  onboarding.on('closed', () => { onboarding = null; clearInterval(loginPoll); loginPoll = null; });
+  // While signed out, keep rechecking so a sign-in from any terminal is picked up.
+  loginPoll = setInterval(() => { if (status.codex === 'signed-out') recheckCodex(); }, 5000);
+  log('onboarding shown');
+  return onboarding;
+}
+// Runs a command in a visible console window and resolves when that window closes.
+function runInTerminal(title, command) {
+  return new Promise(resolve => {
+    log(`terminal: ${command}`);
+    const child = spawn('cmd.exe', ['/c', 'start', `"${title}"`, '/wait', 'cmd', '/c', command], { detached: false, windowsHide: false, windowsVerbatimArguments: true });
+    child.on('error', err => { log(`terminal failed: ${err.message}`); resolve(); });
+    child.on('exit', () => resolve());
+  }).then(() => recheckCodex());
+}
+
 function showPanel() {
   const tb = tray && !tray.isDestroyed() ? tray.getBounds() : null;
   const area = screen.getDisplayNearestPoint(tb && tb.width ? { x: tb.x, y: tb.y } : screen.getCursorScreenPoint()).workArea;
@@ -126,6 +155,7 @@ function trackCursor() {
 }
 
 // ---------- state ----------
+let firstTurnDone = false;
 let mode = 'idle', turnSeq = 0, currentScreens = [], clearPointTimer = null;
 function setMode(m, hint = '') { mode = m; toOverlays('state', { mode: m, hint }); }
 function caption(role, text, append = false) { if (text && store.get().captions) toOverlays('caption', { role, text, append }); }
@@ -249,6 +279,7 @@ async function runTurn(text, screens, turn) {
     const r = await brain.ask({ text: prompt, images: screens.map(s => s.url), onDelta: d => emit(parser.push(d)) });
     if (turn !== turnSeq) return;
     emit(parser.end());
+    if (!firstTurnDone && r.text?.trim()) { firstTurnDone = true; broadcast('first-turn', { text }); }
     toEngine('speak-end');
     log(`answer (${r.status}, first token ${r.firstDeltaMs}ms, total ${r.totalMs}ms): ${r.text}`);
     history.add({ user: text, assistant: (r.text || '').replace(/\[POINT:[^\]]*\]/gi, '').trim(), at: new Date().toISOString() });
@@ -311,6 +342,7 @@ function setCodex(state, detail = '') {
   status.codex = state; status.codexDetail = detail;
   if (state !== 'ready') log(`codex ${state}${detail ? `: ${detail}` : ''} (hotkey hint: ${hintFor(status, store.get())})`);
   statusChanged();
+  if ((state === 'not-installed' || state === 'signed-out') && !SELFTEST && !SNAPSHOT && !onboardingShownForCodex) { onboardingShownForCodex = true; openOnboarding(); }
 }
 function startCodex() {
   clearTimeout(codexRetryTimer); codexRetryTimer = null;
@@ -349,7 +381,11 @@ ipcMain.handle('voice:preview', () => new Promise(resolve => {
   ipcMain.once('preview-done', done);
   toEngine('preview', { text: "Hi, I'm Buddy." });
 }));
-ipcMain.handle('onboarding:open', () => { openOnboarding?.(); });
+ipcMain.handle('onboarding:open', () => { openOnboarding(); });
+ipcMain.handle('onboarding:done', () => { store.set({ onboardingDone: true }); onboarding?.close(); });
+ipcMain.handle('codex:login', () => runInTerminal('Codex login', 'codex login'));
+ipcMain.handle('codex:install', () => runInTerminal('Install Codex', 'npm i -g @openai/codex && pause'));
+ipcMain.handle('open-mic-settings', () => shell.openExternal('ms-settings:privacy-microphone'));
 ipcMain.handle('app:quit', () => app.quit());
 
 // Every setting applies live.
@@ -374,7 +410,7 @@ function refreshTray() {
   tray.setToolTip(allReady ? `Cursor Buddy: hold ${keyLabel} and talk` : `Cursor Buddy: ${hint}`);
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Settings…', click: showPanel },
-    { label: 'Setup…', click: () => openOnboarding?.() },
+    { label: 'Setup…', click: () => openOnboarding() },
     { label: 'Open log', click: () => shell.openPath(logFile) },
     { label: 'Quit', click: () => app.quit() },
   ]));
@@ -411,8 +447,13 @@ async function maybeSelftest() {
 // ---------- snapshot ----------
 // --snapshot: boot without hotkey or overlays, render each window with real status to
 // test-results/<name>.png, then quit. BUDDY_SNAPSHOT_SET (JSON) goes through the panel's settings:set
-// first and BUDDY_SNAPSHOT_PREVIEW=1 plays the voice preview. Onboarding adds itself to SNAPSHOTS.
-const SNAPSHOTS = [['panel.png', async () => {
+// first and BUDDY_SNAPSHOT_PREVIEW=1 plays the voice preview.
+const SNAPSHOTS = [['onboarding.png', async () => {
+  const win = openOnboarding();
+  await win.loaded;
+  log(`snapshot onboarding codex step: ${await win.webContents.executeJavaScript("document.querySelector('#step-codex .icon').className + ' | ' + document.getElementById('codex-detail').textContent")}`);
+  return win;
+}], ['panel.png', async () => {
   await panelLoaded;
   await refreshUsage().catch(() => {});
   showPanel();
@@ -477,6 +518,7 @@ if (primary) app.whenReady().then(async () => {
     refreshTray();
     tray.on('click', togglePanel);
     createPanel();
+    if (!settings.onboardingDone) { onboardingShownForCodex = true; openOnboarding(); }
     uIOhook.on('keydown', e => ptt.keydown(e.keycode));
     uIOhook.on('keyup', e => ptt.keyup(e.keycode));
     uIOhook.start();

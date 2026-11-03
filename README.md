@@ -73,7 +73,11 @@ Left-click the tray icon to open it (right-click for Settings…, Setup…, Open
 
 ![control panel](test-results/panel.png)
 
-`npx electron . --snapshot` boots without the hotkey or overlays, waits for everything to warm up and writes `test-results/panel.png`. `BUDDY_SNAPSHOT_SET='{"speed":1.2}'` sends that patch through the panel's `settings:set` first (it is saved to `settings.json`), and `BUDDY_SNAPSHOT_PREVIEW=1` plays the voice preview.
+On first run (or whenever Codex is missing or signed out) a **Welcome** window walks through four live steps: Codex + ChatGPT (Sign in with ChatGPT opens a terminal running `codex login`; if Codex is missing it shows `npm i -g @openai/codex` with Copy and Install for me), the microphone with a level meter, the speech-model downloads, and a first try. Reopen it from tray > Setup… or Run setup again.
+
+![onboarding](test-results/onboarding.png)
+
+`npx electron . --snapshot` boots without the hotkey or overlays, waits for everything to warm up and writes `test-results/onboarding.png` and `test-results/panel.png`. `BUDDY_SNAPSHOT_SET='{"speed":1.2}'` sends that patch through the panel's `settings:set` first (it is saved to `settings.json`), and `BUDDY_SNAPSHOT_PREVIEW=1` plays the voice preview.
 
 ### Self-test
 ```powershell

@@ -1,0 +1,105 @@
+// First-run onboarding: live checklist for Codex, mic, speech models and a first turn.
+const $ = id => document.getElementById(id);
+const { codexStep, modelsStep, createLevelGate, doneLabel } = OnboardingSteps;
+const HOTKEYS = { 'ctrl-alt': 'Ctrl+Alt', 'right-alt': 'Right Alt', 'ctrl-space': 'Ctrl+Space' };
+const states = { codex: 'working', mic: 'pending', models: 'working', try: 'pending' };
+let status = {}, settings = {};
+
+function setStep(name, state) {
+  states[name] = state;
+  $(`step-${name}`).querySelector('.icon').className = `icon ${state}`;
+  $('done').textContent = doneLabel(Object.values(states));
+}
+
+function renderStatus() {
+  const c = status.codex;
+  setStep('codex', codexStep(status));
+  $('codex-detail').textContent =
+    c === 'ready' ? `Signed in with ChatGPT. Model: ${status.codexDetail}` :
+    c === 'signed-out' ? 'Codex is installed but not signed in.' :
+    c === 'not-installed' ? 'The Codex CLI is not installed. Install it with:' :
+    c === 'error' ? `Codex error: ${status.codexDetail}` : 'Connecting to Codex…';
+  $('login').hidden = c !== 'signed-out';
+  $('codex-install').hidden = c !== 'not-installed';
+
+  setStep('models', modelsStep(status));
+  for (const n of ['stt', 'tts']) {
+    const pct = status[n] === 'ready' ? 100 : status[`${n}Pct`] || 0;
+    $(`bar-${n}`).style.width = `${pct}%`;
+    $(`pct-${n}`).textContent = status[n] === 'error' ? 'failed' : `${pct}%`;
+  }
+  $('models-detail').textContent = status.device ? `Device: ${status.device === 'webgpu' ? 'WebGPU' : status.device === 'wasm' ? 'CPU (wasm)' : status.device}` : '';
+  $('cpu-warn').hidden = status.device !== 'wasm';
+}
+
+function renderSettings() {
+  const label = HOTKEYS[settings.hotkey] || 'Ctrl+Alt';
+  $('hk-lead').textContent = label; $('hk-try').textContent = label;
+}
+
+// ---------- codex actions ----------
+const busy = (btn, text, p) => { const old = btn.textContent; btn.disabled = true; btn.textContent = text; return p.finally(() => { btn.disabled = false; btn.textContent = old; }); };
+$('login').onclick = () => busy($('login'), 'Waiting for sign-in…', buddy.invoke('codex:login'));
+$('install').onclick = () => busy($('install'), 'Installing…', buddy.invoke('codex:install'));
+$('recheck').onclick = () => busy($('recheck'), 'Checking…', buddy.invoke('codex:recheck').then(s => { status = s; renderStatus(); }));
+$('copy').onclick = () => navigator.clipboard.writeText('npm i -g @openai/codex').then(() => { $('copy').textContent = 'Copied'; setTimeout(() => { $('copy').textContent = 'Copy'; }, 1500); });
+
+// ---------- microphone ----------
+let micStream = null, micCtx = null, micRaf = 0;
+function stopMic() {
+  cancelAnimationFrame(micRaf);
+  micStream?.getTracks().forEach(t => t.stop()); micStream = null;
+  micCtx?.close().catch(() => {}); micCtx = null;
+}
+async function startMic() {
+  stopMic();
+  $('mic-start').hidden = true; $('mic-settings').hidden = true;
+  setStep('mic', 'working');
+  $('mic-detail').textContent = 'Say something so I can hear you.';
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (err) {
+    setStep('mic', 'problem');
+    $('mic-detail').textContent = err.name === 'NotAllowedError' ? 'Microphone access is blocked by Windows.' : err.name === 'NotFoundError' ? 'No microphone found.' : `Microphone error: ${err.message}`;
+    $('mic-settings').hidden = err.name !== 'NotAllowedError';
+    $('mic-start').hidden = false; $('mic-start').textContent = 'Try again';
+    return;
+  }
+  micCtx = new AudioContext();
+  const analyser = micCtx.createAnalyser();
+  analyser.fftSize = 1024;
+  micCtx.createMediaStreamSource(micStream).connect(analyser);
+  const buf = new Float32Array(analyser.fftSize), gate = createLevelGate(0.02, 300);
+  const g = $('meter').getContext('2d'), W = $('meter').width, H = $('meter').height;
+  const draw = () => {
+    analyser.getFloatTimeDomainData(buf);
+    let sum = 0; for (const v of buf) sum += v * v;
+    const rms = Math.sqrt(sum / buf.length);
+    g.fillStyle = '#0f172a'; g.fillRect(0, 0, W, H);
+    g.fillStyle = rms >= 0.02 ? '#22c55e' : '#3b82f6'; g.fillRect(0, 0, Math.min(1, rms * 8) * W, H);
+    if (gate.feed(rms, performance.now())) {
+      setStep('mic', 'done'); $('mic-detail').textContent = 'Heard you!';
+      g.fillStyle = '#22c55e'; g.fillRect(0, 0, W, H);
+      return stopMic();
+    }
+    micRaf = requestAnimationFrame(draw);
+  };
+  draw();
+}
+$('mic-start').onclick = startMic;
+$('mic-settings').onclick = () => buddy.invoke('open-mic-settings');
+window.addEventListener('beforeunload', stopMic);
+
+// ---------- try it ----------
+buddy.on('first-turn', ({ text }) => {
+  setStep('try', 'done');
+  $('heard').hidden = false; $('heard').textContent = `You said: "${text}"`;
+});
+
+$('done').onclick = () => { stopMic(); buddy.invoke('onboarding:done'); };
+buddy.on('status', s => { status = s; renderStatus(); });
+buddy.on('settings', s => { settings = s; renderSettings(); });
+Promise.all([buddy.invoke('settings:get'), buddy.invoke('status:get')]).then(([s, st]) => {
+  settings = s; status = st; renderSettings(); renderStatus();
+});
+startMic();
