@@ -1,4 +1,4 @@
 node_modules/
-test-results/selftest.json
+test-results/
 *.log
 dist/

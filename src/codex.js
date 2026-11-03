@@ -2,7 +2,7 @@
 // never an API key. Keeps one warm process and one pre-created "standby" thread so
 // a question only pays for generation, not startup.
 const { spawn } = require('node:child_process');
-const { existsSync, mkdtempSync, rmSync } = require('node:fs');
+const { existsSync, mkdirSync, readdirSync, rmSync } = require('node:fs');
 const { join } = require('node:path');
 const { tmpdir } = require('node:os');
 const { createInterface } = require('node:readline');
@@ -46,9 +46,10 @@ const CODEX_CONFIG = {
 };
 
 class CodexBrain extends EventEmitter {
-  constructor({ systemPrompt, model = 'gpt-6-luna', effort = 'low', serviceTier = 'priority', log = () => {} }) {
+  // stateDir: Codex's sqlite_home and cwd. It must persist: a fresh one makes `initialize` take ~17 s.
+  constructor({ systemPrompt, model = 'gpt-6-luna', effort = 'low', serviceTier = 'priority', stateDir = join(tmpdir(), 'cursor-buddy-codex'), turnTimeoutMs = 60_000, log = () => {} }) {
     super();
-    Object.assign(this, { systemPrompt, model, effort, serviceTier, log });
+    Object.assign(this, { systemPrompt, model, effort, serviceTier, stateDir, turnTimeoutMs, log });
     this.child = null; this.pending = new Map(); this.nextId = 1;
     this.ready = null; this.standby = null; this.active = null; this.models = [];
   }
@@ -61,7 +62,9 @@ class CodexBrain extends EventEmitter {
   async _boot() {
     const t0 = Date.now();
     const exe = findCodex();
-    this.workDir = mkdtempSync(join(tmpdir(), 'cursor-buddy-'));
+    this.workDir = this.stateDir;
+    mkdirSync(this.workDir, { recursive: true });
+    sweepOldTempDirs();
     const args = ['app-server', '--stdio'];
     for (const [k, v] of Object.entries(CODEX_CONFIG)) args.push('-c', `${k}=${JSON.stringify(v)}`);
     args.push('-c', `sqlite_home=${JSON.stringify(this.workDir)}`);
@@ -167,6 +170,13 @@ class CodexBrain extends EventEmitter {
       this.active = { threadId, onDelta, resolve, reject, startedAt, text: '', firstDeltaAt: 0, turnId: null };
     });
     const active = this.active;
+    // No delta for turnTimeoutMs: give up on the turn instead of thinking forever.
+    let timer;
+    const arm = () => { clearTimeout(timer); timer = setTimeout(() => { if (this.active !== active) return; active.reject(codexError('TIMEOUT', 'Codex turn timed out')); this.interrupt(); }, this.turnTimeoutMs); };
+    const onDeltaArmed = active.onDelta;
+    active.onDelta = d => { arm(); onDeltaArmed(d); };
+    arm();
+    done.then(() => clearTimeout(timer), () => clearTimeout(timer));
     const input = [{ type: 'text', text }, ...images.map(url => ({ type: 'image', url }))];
     const res = await this.request('turn/start', {
       threadId, input, model: this.model, effort: this.effort,
@@ -188,13 +198,26 @@ class CodexBrain extends EventEmitter {
   // Plan usage snapshot (account/rateLimits/read), or null if unavailable.
   rateLimits() { return this.request('account/rateLimits/read', { excludeResetCreditDetails: true }).catch(() => null); }
 
-  setModel(model) { this.model = model; this.standby = null; if (this.child) this._prepareStandby(); }
+  setModel(model) {
+    const old = this.standby;
+    this.model = model; this.standby = null;
+    old?.then(id => this._release(id), () => {});
+    if (this.child) this._prepareStandby();
+  }
 
   stop() {
-    const child = this.child, dir = this.workDir; this._dead(new Error('stopped'));
+    const child = this.child; this._dead(new Error('stopped'));
     child?.kill();
-    if (dir) setTimeout(() => { try { rmSync(dir, { recursive: true, force: true }); } catch {} }, 1000);
   }
+}
+
+// Older versions made a %TEMP%\cursor-buddy-XXXX folder per launch and often leaked it.
+function sweepOldTempDirs() {
+  try {
+    for (const name of readdirSync(tmpdir())) {
+      if (/^cursor-buddy-(?!codex$)[A-Za-z0-9]{6}$/.test(name)) try { rmSync(join(tmpdir(), name), { recursive: true, force: true }); } catch {}
+    }
+  } catch {}
 }
 
 module.exports = { CodexBrain, findCodex, backoffMs };

@@ -90,7 +90,7 @@ Cursor Buddy is a Clicky-style companion for Windows. You hold a hotkey and talk
   - "sign in to Codex: tray > Setup"
   - "Codex isn't installed: tray > Setup"
   - "warming up ears 42%"
-  - "reconnecting to Codex…"
+  - "starting Codex…" (cold start) and "reconnecting to Codex…" (restart after a crash)
 - A blocked or missing mic shows "mic blocked: Windows Settings > Privacy > Microphone". `NotAllowedError` and `NotFoundError` are told apart.
 - A turn failure shows a one-line reason.
 - AC: a unit-tested `hintFor(status)` pure function, and the log shows the hint text on a timed launch with Codex signed out (`BUDDY_CODEX_EXE` set to a missing path simulates not-installed).
@@ -126,18 +126,19 @@ Cursor Buddy is a Clicky-style companion for Windows. You hold a hotkey and talk
   2. **Microphone.** The window requests the mic and draws a live level meter. The step completes when the level passes a threshold. If the mic is blocked, a button opens `ms-settings:privacy-microphone`.
   3. **Speech models.** Shows Whisper and Kokoro download progress bars and the device (WebGPU or CPU). A warning appears on CPU.
   4. **Try it.** "Hold <hotkey> and say hi." Completes on the first successful turn and shows what was heard.
-- **Done** sets `onboardingDone` and closes the window.
+- The footer button reads **Skip setup** until every step is done, then **Finish**. Either one sets `onboardingDone` (permanently; tray > Setup… reopens it) and closes the window. Closing with X does not set it, so the window comes back on the next launch.
 - AC: `--snapshot` writes `test-results/onboarding.png`. A timed launch with a fresh `onboardingDone:false` logs `onboarding shown`. With `BUDDY_CODEX_EXE` set to a bogus path, the Codex step snapshot shows not-installed.
 
 ### F9. Single instance and launch at login
 - The second instance quits before booting anything. The first instance gets a `second-instance` event and opens the panel.
 - Launch at login uses `app.setLoginItemSettings`. In dev it passes the app path as an argument; packaged, it uses the exe itself.
-- AC: launching twice leaves one electron process tree and logs `second instance -> panel`. `app.getLoginItemSettings().openAtLogin` matches the setting, and a probe logs it.
+- AC: launching twice leaves one electron process tree and logs `second instance -> panel`. `app.getLoginItemSettings().openAtLogin` matches the setting: every change logs `launch at login: <true|false>` read back from it.
 
 ### F10. Dead-simple setup and packaging
 - `Start-Buddy.cmd` at the repo root does the following, in order:
   1. checks that Node 22+ is present, and if not prints the winget or nodejs.org instructions and pauses
   2. runs `npm install` if `node_modules` is missing or older than `package-lock.json`
+  2b. downloads the Electron binary (`node node_modules\electron\install.js`) when `dist\electron.exe` is missing; Electron's npm package no longer fetches it on install
   3. checks for the Codex CLI and offers `npm i -g @openai/codex`
   4. checks `codex login status` contains "ChatGPT", and offers to run `codex login`
   5. launches `node_modules\electron\dist\electron.exe .` detached, with no console left behind
@@ -145,7 +146,7 @@ Cursor Buddy is a Clicky-style companion for Windows. You hold a hotkey and talk
 - `npm run dist` runs electron-builder (devDependency) to build a Windows **portable** exe in `dist/`, with `uiohook-napi` unpacked from asar.
 - When packaged, `userData` is pinned to `%APPDATA%\cursor-buddy`, and selftest output goes to `userData`.
 - README setup collapses to "double-click Start-Buddy.cmd" or "run the exe".
-- AC: `cmd /c Start-Buddy.cmd --check` exits 0 on this machine. `npm run dist` produces the exe. Running `dist\*.exe --selftest` writes `%APPDATA%\cursor-buddy\selftest.json` with a successful voice loop.
+- AC: `cmd /c Start-Buddy.cmd --check` exits 0 on this machine. `npm run dist` produces the exe. Running `dist\*.exe --selftest` writes `%APPDATA%\cursor-buddy\test-results\selftest.json` with a successful voice loop. A `--selftest` that can't get Codex, Whisper and Kokoro ready (or waits past 180 s) writes `{ok:false, reason}` and exits 1 instead of hanging.
 
 ## 5. Architecture changes
 

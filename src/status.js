@@ -7,7 +7,8 @@ function hintFor(status, _settings) {
   const c = status.codex;
   if (c === 'not-installed') return "Codex isn't installed: tray > Setup";
   if (c === 'signed-out') return 'sign in to Codex: tray > Setup';
-  if (c === 'starting' || c === 'restarting') return 'reconnecting to Codex…';
+  if (c === 'starting') return 'starting Codex…';
+  if (c === 'restarting') return 'reconnecting to Codex…';
   if (c === 'error') return 'Codex error: tray > Open log';
   if (status.stt === 'error' || status.tts === 'error') return 'speech model failed: tray > Open log';
   if (status.stt !== 'ready') return `warming up ears ${status.sttPct || 0}%`;

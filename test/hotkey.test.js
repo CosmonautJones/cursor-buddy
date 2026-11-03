@@ -51,3 +51,26 @@ test('unknown combo falls back to ctrl-alt; reset clears state', () => {
   assert.strictEqual(r.hk.listening, false);
   assert.deepStrictEqual(r.run(['+Ctrl', '+Alt']), ['begin', 'begin']);
 });
+
+test('modifier flags drop keys whose keyup was never seen (lock screen, Ctrl+Alt+Del)', () => {
+  const events = [];
+  const hk = createHotkey('ctrl-alt', { onBegin: () => events.push('begin'), onEnd: () => events.push('end'), onCancel: () => events.push('cancel') }, K);
+  const down = (k, f) => hk.keydown(K[k], { ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, ...f });
+  // Ctrl+Alt+Del: none of the three keyups arrive.
+  down('Ctrl', { ctrlKey: true }); down('Alt', { ctrlKey: true, altKey: true }); hk.keydown(83, { ctrlKey: true, altKey: true, shiftKey: false, metaKey: false });
+  events.length = 0;
+  hk.reset(); // what unlock-screen does; then flags alone must also recover a stale Alt:
+  down('Alt', { altKey: true });
+  down('Ctrl', { ctrlKey: true, altKey: true }); hk.keyup(K.Ctrl); hk.keyup(K.Alt);
+  assert.deepStrictEqual(events, ['begin', 'end']);
+  events.length = 0;
+  // Stale Alt (keyup lost), then plain Ctrl: flags say Alt is up, so no begin.
+  down('Alt', { altKey: true });
+  down('Ctrl', { ctrlKey: true });
+  assert.deepStrictEqual(events, []);
+  hk.keyup(K.Ctrl);
+  // Stale Delete (keyup lost), then Ctrl+Alt still begins.
+  hk.keydown(83, { ctrlKey: false, altKey: false, shiftKey: false, metaKey: false });
+  down('Ctrl', { ctrlKey: true }); down('Alt', { ctrlKey: true, altKey: true });
+  assert.deepStrictEqual(events, ['begin']);
+});

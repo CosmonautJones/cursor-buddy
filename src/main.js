@@ -1,6 +1,6 @@
 // Cursor Buddy main process: overlays, push-to-talk hotkey, screen capture and
 // the voice -> vision model -> voice + pointing loop.
-const { app, BrowserWindow, screen, desktopCapturer, ipcMain, protocol, net, session, Tray, Menu, nativeImage, shell } = require('electron');
+const { app, BrowserWindow, screen, desktopCapturer, ipcMain, protocol, net, session, Tray, Menu, nativeImage, shell, powerMonitor } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const { pathToFileURL } = require('node:url');
@@ -8,7 +8,7 @@ const { spawn } = require('node:child_process');
 const { uIOhook } = require('uiohook-napi');
 const { CodexBrain, backoffMs } = require('./codex');
 const { hintFor, micHint, turnFailureHint, usageLine, panelBounds } = require('./status');
-const { SYSTEM_PROMPT, buildUserText, StreamParser } = require('./prompt');
+const { SYSTEM_PROMPT, buildUserText, StreamParser, cleanSpeech } = require('./prompt');
 const { createStore, createHistory } = require('./settings');
 const { createHotkey } = require('./hotkey');
 
@@ -69,9 +69,18 @@ function createOverlays() {
     win.setContentProtection(true); // keep the buddy out of its own screenshots
     win.loadURL('app://buddy/src/overlay/overlay.html');
     logConsole(win, 'overlay');
-    win.webContents.on('did-finish-load', () => { const s = store.get(); win.webContents.send('settings', { captions: s.captions, alwaysShow: s.alwaysShow }); });
+    win.webContents.on('did-finish-load', () => { const s = store.get(); win.webContents.send('settings', { captions: s.captions, alwaysShow: s.alwaysShow }); win.webContents.send('state', { mode, hint: '' }); });
     win.once('ready-to-show', () => { win.setBounds(display.bounds); win.showInactive(); });
     overlays.set(display.id, { win, display });
+  }
+}
+
+// Scale, work-area or rotation changes: move the existing windows so a turn keeps its pointer and marks.
+function updateOverlayBounds() {
+  for (const display of screen.getAllDisplays()) {
+    const o = overlays.get(display.id);
+    if (!o || o.win.isDestroyed()) return createOverlays();
+    o.display = display; o.win.setBounds(display.bounds);
   }
 }
 
@@ -139,7 +148,7 @@ function refreshUsage() {
 const toOverlays = (channel, data) => { for (const { win } of overlays.values()) if (!win.isDestroyed()) win.webContents.send(channel, data); };
 const toEngine = (channel, data) => engine && !engine.isDestroyed() && engine.webContents.send(channel, data);
 const broadcast = (channel, data) => { for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send(channel, data); };
-function statusChanged() { refreshTray(); broadcast('status', { ...status }); maybeSnapshot(); }
+function statusChanged() { refreshTray(); broadcast('status', { ...status }); maybeSnapshot(); maybeSelftest(); }
 
 // ---------- cursor tracking ----------
 let pointingDisplay = null, lastCursorKey = '';
@@ -228,39 +237,61 @@ function clearMarks() { clearTimeout(clearMarksTimer); toOverlays('marks-clear')
 
 // ---------- push to talk ----------
 const HOTKEY_LABELS = { 'ctrl-alt': 'Ctrl+Alt', 'right-alt': 'Right Alt', 'ctrl-space': 'Ctrl+Space' };
-let listening = false, listenStartedAt = 0, capturePromise = null, cancelled = false;
+// The mic starts on press, but the current answer is only cut off once the press is a real
+// push-to-talk (held 250 ms with no other key), so Ctrl+Alt+<key> shortcuts and AltGr leave it alone.
+const CONFIRM_MS = 250, THINKING_LIMIT_MS = 90_000;
+let listening = false, listenStartedAt = 0, capture = null, cancelled = false, tookOver = false, resumeMode = 'idle';
+let takeOverTimer = null, thinkingTimer = null;
 
 async function beginListening() {
   const hint = hintFor(status, store.get());
   if (hint) { log(`not ready: ${hint}`); showHint(hint); return; }
-  listening = true; cancelled = false; listenStartedAt = Date.now();
-  turnSeq++;
-  toEngine('stop-speech'); clearPoint(); clearMarks(); toOverlays('caption-clear');
-  brain.interrupt().catch(() => {});
+  listening = true; cancelled = false; tookOver = false; listenStartedAt = Date.now();
+  resumeMode = mode;
   brain.start().catch(() => {});
   setMode('listening');
   toEngine('rec-start');
+  clearTimeout(takeOverTimer); takeOverTimer = setTimeout(takeOver, CONFIRM_MS);
+}
+
+// Confirmed press: a new turn begins and the previous answer stops.
+function takeOver() {
+  if (!listening || tookOver) return;
+  tookOver = true;
+  turnSeq++;
+  toEngine('stop-speech'); clearPoint(); clearMarks(); toOverlays('caption-clear');
+  brain.interrupt().catch(() => {});
 }
 
 function endListening() {
   if (!listening) return;
   listening = false;
-  const tooShort = Date.now() - listenStartedAt < 250;
-  toEngine('rec-stop', { cancel: cancelled || tooShort });
-  if (cancelled || tooShort) { setMode('idle'); return; }
+  clearTimeout(takeOverTimer);
+  const tooShort = Date.now() - listenStartedAt < CONFIRM_MS;
+  if (cancelled || tooShort) { toEngine('rec-stop', { cancel: true }); setMode(tookOver ? 'idle' : resumeMode); return; }
+  takeOver();
+  const turn = turnSeq;
+  toEngine('rec-stop', { cancel: false, turn });
   setMode('thinking');
-  capturePromise = captureScreens().catch(err => { log(`capture failed: ${err.message}`); return []; });
+  capture = { turn, promise: captureScreens().catch(err => { log(`capture failed: ${err.message}`); return []; }) };
+  clearTimeout(thinkingTimer);
+  thinkingTimer = setTimeout(() => {
+    if (turn !== turnSeq || mode !== 'thinking') return;
+    log('turn watchdog: no answer in time');
+    turnSeq++; // drop whatever this turn produces later
+    brain.interrupt().catch(() => {});
+    showHint('that took too long, try again');
+  }, THINKING_LIMIT_MS);
 }
 
-ipcMain.on('transcript', async (_e, { text, ms, error, micError }) => {
-  const turn = turnSeq;
+ipcMain.on('transcript', async (_e, { text, ms, error, micError, turn }) => {
   if (error) log(`stt: ${error}`);
-  if (micError) { listening = false; capturePromise = null; return showHint(micHint(micError) || 'mic unavailable: tray > Open log'); }
-  if (!text) { capturePromise = null; return mode === 'thinking' ? showHint(error ? 'mic or speech model not ready' : "didn't catch that") : null; }
+  if (micError) { listening = false; clearTimeout(takeOverTimer); return showHint(micHint(micError) || 'mic unavailable: tray > Open log'); }
+  if (turn !== turnSeq) return; // a recording from before the latest press
+  if (!text) return mode === 'thinking' ? showHint(error ? 'mic or speech model not ready' : "didn't catch that") : null;
   log(`heard (${ms}ms): ${text}`);
   caption('user', text);
-  const screens = (await capturePromise) || [];
-  capturePromise = null;
+  const screens = capture?.turn === turn ? await capture.promise : [];
   if (turn !== turnSeq) return;
   await runTurn(text, screens, turn);
 });
@@ -283,9 +314,9 @@ async function runTurn(text, screens, turn) {
     if (turn !== turnSeq) return;
     emit(parser.end());
     if (!firstTurnDone && r.text?.trim()) { firstTurnDone = true; broadcast('first-turn', { text }); }
-    toEngine('speak-end');
+    toEngine('speak-end', { turn });
     log(`answer (${r.status}, first token ${r.firstDeltaMs}ms, total ${r.totalMs}ms): ${r.text}`);
-    history.add({ user: text, assistant: (r.text || '').replace(/\[POINT:[^\]]*\]/gi, '').trim(), at: new Date().toISOString() });
+    history.add({ user: text, assistant: cleanSpeech(r.text || ''), at: new Date().toISOString() });
     broadcast('history', history.list());
   } catch (err) {
     log(`turn failed: ${err.message}`);
@@ -295,7 +326,7 @@ async function runTurn(text, screens, turn) {
 
 ipcMain.on('seg-start', (_e, seg) => {
   if (seg.turn !== turnSeq) return;
-  if (mode !== 'speaking') setMode('speaking');
+  if (!listening && mode !== 'speaking') setMode('speaking');
   caption('buddy', seg.text?.trim(), true);
   if (seg.point) {
     clearTimeout(clearPointTimer);
@@ -309,9 +340,11 @@ ipcMain.on('seg-start', (_e, seg) => {
     for (const m of seg.marks) overlays.get(m.displayId)?.win.webContents.send('mark', m);
   }
 });
-ipcMain.on('speech-done', () => {
-  if (mode !== 'speaking') return;
-  setMode('idle');
+ipcMain.on('speech-done', (_e, { turn } = {}) => {
+  if (turn !== turnSeq) return;
+  if (listening) resumeMode = 'idle'; // finished while a new press is still unconfirmed
+  else if (mode === 'speaking' || mode === 'thinking') setMode('idle'); // 'thinking': an answer with nothing to say
+  else return;
   clearTimeout(clearPointTimer);
   if (pointingDisplay) clearPointTimer = setTimeout(clearPoint, 2500);
   clearTimeout(clearMarksTimer);
@@ -387,19 +420,23 @@ ipcMain.handle('voice:preview', () => new Promise(resolve => {
 ipcMain.handle('onboarding:open', () => { openOnboarding(); });
 ipcMain.handle('onboarding:done', () => { store.set({ onboardingDone: true }); onboarding?.close(); });
 ipcMain.handle('codex:login', () => runInTerminal('Codex login', 'codex login'));
-ipcMain.handle('codex:install', () => runInTerminal('Install Codex', 'npm i -g @openai/codex && pause'));
+ipcMain.handle('codex:install', () => runInTerminal('Install Codex', '"npm i -g @openai/codex && pause"')); // quoted so the visible inner cmd runs the &&, not the hidden outer one
 ipcMain.handle('open-mic-settings', () => shell.openExternal('ms-settings:privacy-microphone'));
 ipcMain.handle('app:quit', () => app.quit());
 
 // Every setting applies live.
 function onSettingsChange(keys, s) {
   const has = k => keys.includes(k);
-  if (has('model')) brain.setModel(s.model);
+  if (has('model')) { brain.setModel(s.model); if (status.codex === 'ready') { status.codexDetail = brain.model; statusChanged(); } }
   if (has('fast')) brain.serviceTier = s.fast ? 'priority' : null;
   if (has('voice') || has('speed')) toEngine('settings', { voice: s.voice, speed: s.speed });
   if (has('hotkey')) ptt.setCombo(s.hotkey);
   if (has('captions') || has('alwaysShow')) toOverlays('settings', { captions: s.captions, alwaysShow: s.alwaysShow });
-  if (has('launchAtLogin')) app.setLoginItemSettings({ openAtLogin: s.launchAtLogin, path: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath, args: app.isPackaged ? [] : [ROOT] }); // portable exe runs from a temp copy
+  if (has('launchAtLogin')) {
+    const login = { path: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath, args: app.isPackaged ? [] : [ROOT] }; // portable exe runs from a temp copy
+    app.setLoginItemSettings({ ...login, openAtLogin: s.launchAtLogin });
+    log(`launch at login: ${app.getLoginItemSettings(login).openAtLogin}`);
+  }
   log(`settings changed: ${keys.join(', ')}`);
   broadcast('settings', s);
   refreshTray();
@@ -420,11 +457,26 @@ function refreshTray() {
 }
 
 // ---------- self test ----------
-let selftestStarted = false;
+let selftestStarted = false, selftestDone = false;
+function selftestFailed(reason) {
+  if (selftestDone) return;
+  selftestDone = true;
+  const out = path.join(OUT, 'selftest.json');
+  fs.mkdirSync(path.dirname(out), { recursive: true });
+  fs.writeFileSync(out, JSON.stringify({ at: new Date().toISOString(), ok: false, reason, status: { ...status } }, null, 2));
+  log(`selftest FAILED (${reason}), written to ${out}`);
+  app.exit(1);
+}
 async function maybeSelftest() {
-  if (!SELFTEST || selftestStarted || status.stt !== 'ready' || status.tts !== 'ready' || status.codex !== 'ready') return;
+  if (!SELFTEST || selftestStarted || !store) return;
+  const allReady = status.stt === 'ready' && status.tts === 'ready' && status.codex === 'ready';
+  if (!allReady && settled()) return selftestFailed(`codex ${status.codex}, stt ${status.stt}, tts ${status.tts}`);
+  if (!allReady) return;
   selftestStarted = true;
-  const result = { at: new Date().toISOString(), status: { ...status } };
+  try { await runSelftest(); } catch (err) { selftestFailed(`selftest threw: ${err.message}`); }
+}
+async function runSelftest() {
+  const result = { at: new Date().toISOString(), ok: true, status: { ...status } };
   const engineResult = new Promise(r => ipcMain.once('selftest-result', (_e, d) => r(d)));
   toEngine('selftest');
   result.voiceLoop = await engineResult;
@@ -438,8 +490,12 @@ async function maybeSelftest() {
     images: screens.map(s => s.url),
     onDelta: d => { for (const s of parser.push(d)) { if (firstChunkMs == null) firstChunkMs = Date.now() - t1; segs.push(s); } },
   });
-  segs.push(...parser.end());
+  const tail = parser.end();
+  if (firstChunkMs == null && tail.length) firstChunkMs = Date.now() - t1;
+  segs.push(...tail);
   Object.assign(result, { model: brain.model, serviceTier: brain.serviceTier, firstTokenMs: r.firstDeltaMs, firstSpeakableMs: firstChunkMs, totalMs: r.totalMs, segments: segs.map(s => ({ ...s, mapped: s.point ? mapPoint(s.point, screens) : null, mappedMarks: s.marks.map(m => mapMark(m, screens)) })) });
+  if (selftestDone) return;
+  selftestDone = true;
   const out = path.join(OUT, 'selftest.json');
   fs.mkdirSync(path.dirname(out), { recursive: true });
   fs.writeFileSync(out, JSON.stringify(result, null, 2));
@@ -498,13 +554,14 @@ if (primary) app.whenReady().then(async () => {
   session.defaultSession.setPermissionRequestHandler((_wc, perm, cb) => cb(perm === 'media'));
   session.defaultSession.setPermissionCheckHandler((_wc, perm) => perm === 'media');
 
-  brain = new CodexBrain({ systemPrompt: SYSTEM_PROMPT, model: settings.model, serviceTier: settings.fast ? 'priority' : null, log });
+  brain = new CodexBrain({ systemPrompt: SYSTEM_PROMPT, model: settings.model, serviceTier: settings.fast ? 'priority' : null, stateDir: path.join(app.getPath('userData'), 'codex-state'), log });
   brain.on('exit', codexFailed);
   startCodex();
   ptt = createHotkey(settings.hotkey, { onBegin: beginListening, onEnd: endListening, onCancel: () => { cancelled = true; endListening(); } });
   store.on('change', onSettingsChange);
 
   createEngine();
+  if (SELFTEST) setTimeout(() => selftestFailed('timed out waiting for codex, stt and tts'), 180_000);
   if (SNAPSHOT) {
     tray = new Tray(nativeImage.createFromPath(path.join(ROOT, 'assets', 'icon.png')));
     refreshTray();
@@ -514,16 +571,18 @@ if (primary) app.whenReady().then(async () => {
     createOverlays();
     screen.on('display-added', createOverlays);
     screen.on('display-removed', createOverlays);
-    screen.on('display-metrics-changed', createOverlays);
+    screen.on('display-metrics-changed', updateOverlayBounds);
     setInterval(trackCursor, 16);
     tray = new Tray(nativeImage.createFromPath(path.join(ROOT, 'assets', 'icon.png')));
     refreshTray();
     tray.on('click', togglePanel);
     createPanel();
     if (!settings.onboardingDone) { onboardingShownForCodex = true; openOnboarding(); }
-    uIOhook.on('keydown', e => ptt.keydown(e.keycode));
+    uIOhook.on('keydown', e => ptt.keydown(e.keycode, e));
     uIOhook.on('keyup', e => ptt.keyup(e.keycode));
     uIOhook.start();
+    // Keyups over the lock screen or Ctrl+Alt+Del never reach the hook.
+    for (const ev of ['lock-screen', 'unlock-screen', 'resume']) powerMonitor.on(ev, () => { if (ptt.listening) { cancelled = true; endListening(); } ptt.reset(); });
   }
   log('Cursor Buddy started');
 });

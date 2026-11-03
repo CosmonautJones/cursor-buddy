@@ -26,7 +26,7 @@
     };
   }
 
-  const doneLabel = states => (states.every(s => s === 'done') ? 'Finish' : 'Skip for now');
+  const doneLabel = states => (states.every(s => s === 'done') ? 'Finish' : 'Skip setup');
 
   const api = { codexStep, modelsStep, createLevelGate, doneLabel };
   globalThis.OnboardingSteps = api;

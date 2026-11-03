@@ -8,11 +8,20 @@ let settings = { voice: 'af_heart', speed: 1.05 };
 const readiness = { stt: false, tts: false };
 
 function workerStatus(name, w, model) {
-  w.onerror = e => log(`${name} worker crashed: ${e.message}`);
+  w.addEventListener('error', e => {
+    log(`${name} worker crashed: ${e.message}`);
+    if (!readiness[name]) buddy.send('engine-error', { name, message: `worker crashed: ${e.message}` });
+  });
   w.postMessage({ type: 'load', model });
+  log(`${name} loading ${model}`);
+  const quarter = {}; // file -> last 25% step logged
   return new Promise(resolve => {
     w.addEventListener('message', ({ data }) => {
-      if (data.type === 'progress') buddy.send('engine-progress', { name, file: data.file, pct: data.pct });
+      if (data.type === 'progress') {
+        buddy.send('engine-progress', { name, file: data.file, pct: data.pct });
+        const q = Math.floor((data.pct || 0) / 25);
+        if (q > (quarter[data.file] ?? -1)) { quarter[data.file] = q; log(`${name} download ${data.file} ${q * 25}%`); }
+      }
       if (data.type === 'ready' && data.voices) buddy.send('engine-voices', data.voices);
       if (data.type === 'ready') { readiness[name] = true; log(`${name} ready on ${data.device}`); buddy.send('engine-ready', { name, device: data.device }); resolve(); }
       if (data.type === 'error' && !readiness[name]) { log(`${name} load error: ${data.message}`); buddy.send('engine-error', { name, message: data.message }); }
@@ -21,11 +30,16 @@ function workerStatus(name, w, model) {
 }
 
 // ---------- microphone ----------
-let ctx, stream, node, recording = false, chunks = [], closeTimer, levelAt = 0;
+let ctx, stream, node, recording = false, chunks = [], closeTimer, levelAt = 0, micReady = null;
 
-async function ensureMic() {
+// One open at a time: a second press while getUserMedia is pending waits for the same one.
+function ensureMic() {
   clearTimeout(closeTimer);
-  if (stream) return;
+  micReady ||= openMic().catch(err => { micReady = null; throw err; });
+  return micReady;
+}
+
+async function openMic() {
   ctx = new AudioContext({ sampleRate: 16000 });
   await ctx.audioWorklet.addModule(new URL('./recorder-worklet.js', import.meta.url));
   stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
@@ -46,7 +60,7 @@ async function ensureMic() {
 
 function scheduleMicClose() {
   clearTimeout(closeTimer);
-  closeTimer = setTimeout(() => { stream?.getTracks().forEach(t => t.stop()); ctx?.close(); stream = ctx = node = null; }, 120_000);
+  closeTimer = setTimeout(() => { stream?.getTracks().forEach(t => t.stop()); ctx?.close(); stream = ctx = node = null; micReady = null; }, 120_000);
 }
 
 buddy.on('rec-start', async () => {
@@ -62,22 +76,29 @@ stt.addEventListener('message', ({ data }) => {
     sttWaiters.get(data.id)(data); sttWaiters.delete(data.id);
   }
 });
+// A crashed worker never answers: fail whatever is waiting instead of thinking forever.
+stt.addEventListener('error', e => {
+  for (const resolve of sttWaiters.values()) resolve({ type: 'error', text: '', message: `speech model crashed: ${e.message}` });
+  sttWaiters.clear();
+});
 function transcribe(audio) {
   const id = ++sttId;
   return new Promise(resolve => { sttWaiters.set(id, resolve); stt.postMessage({ type: 'transcribe', id, audio }, [audio.buffer]); });
 }
 
-buddy.on('rec-stop', async ({ cancel } = {}) => {
+// turn: echoed back so main can drop a transcript that a newer press has overtaken.
+buddy.on('rec-stop', async ({ cancel, turn } = {}) => {
   if (!recording) return;
   recording = false; scheduleMicClose();
+  if (cancel) { chunks = []; return; }
   const len = chunks.reduce((n, c) => n + c.length, 0);
-  if (cancel || len < 16000 * 0.3) { buddy.send('transcript', { text: '' }); return; }
+  if (len < 16000 * 0.3) { buddy.send('transcript', { text: '', turn }); return; }
   const audio = new Float32Array(len); let o = 0;
   for (const c of chunks) { audio.set(c, o); o += c.length; }
   chunks = [];
-  if (!readiness.stt) { buddy.send('transcript', { text: '', error: 'Speech model is still loading.' }); return; }
+  if (!readiness.stt) { buddy.send('transcript', { text: '', error: 'Speech model is still loading.', turn }); return; }
   const r = await transcribe(audio);
-  buddy.send('transcript', { text: cleanTranscript(r.text || ''), ms: r.ms, error: r.message });
+  buddy.send('transcript', { text: cleanTranscript(r.text || ''), ms: r.ms, error: r.message, turn });
 });
 
 // Whisper hallucinates these on silence.
@@ -88,13 +109,13 @@ function cleanTranscript(t) {
 
 // ---------- speech output ----------
 const out = new AudioContext();
-let gen = 0, queue = [], nextStart = 0, synthBusy = false, sources = new Set(), turnEnded = false, segId = 0, playing = 0;
+let gen = 0, queue = [], nextStart = 0, synthBusy = false, sources = new Set(), turnEnded = false, endTurn = 0, segId = 0, playing = 0;
 
 buddy.on('speak', item => {
   queue.push({ ...item, id: ++segId, pcm: null, gen });
   pump();
 });
-buddy.on('speak-end', () => { turnEnded = true; maybeDone(); });
+buddy.on('speak-end', ({ turn } = {}) => { turnEnded = true; endTurn = turn; maybeDone(); });
 buddy.on('stop-speech', () => {
   gen++; queue = []; turnEnded = false; playing = 0;
   for (const s of sources) { try { s.stop(); } catch {} }
@@ -129,8 +150,9 @@ function schedule() {
     const startAt = Math.max(out.currentTime + 0.02, nextStart);
     const myGen = gen;
     const fireStart = () => { if (myGen === gen) buddy.send('seg-start', { point: item.point, marks: item.marks, text: item.text, turn: item.turn }); };
-    if (!item.pcm.length) {
-      setTimeout(fireStart, Math.max(0, (startAt - out.currentTime) * 1000));
+    if (!item.pcm.length) { // tags only (or a failed synth): still counts until its marks fire
+      playing++;
+      setTimeout(() => { fireStart(); if (myGen !== gen) return; playing--; maybeDone(); }, Math.max(0, (startAt - out.currentTime) * 1000));
       continue;
     }
     const buf = out.createBuffer(1, item.pcm.length, item.rate);
@@ -146,7 +168,7 @@ function schedule() {
 }
 
 function maybeDone() {
-  if (turnEnded && playing === 0 && queue.length === 0) { turnEnded = false; buddy.send('speech-done'); }
+  if (turnEnded && playing === 0 && queue.length === 0) { turnEnded = false; buddy.send('speech-done', { turn: endTurn }); }
 }
 
 // One-off synthesis outside the turn queue (selftest, voice preview).

@@ -6,6 +6,17 @@ A voice + vision AI companion that lives next to your mouse cursor on Windows, i
 
 The brain is **your existing Codex / ChatGPT plan**, reached through the official `codex app-server`. No OpenAI API key and no per-token billing. Ears (Whisper) and voice (Kokoro) run **locally on your GPU**, so speech costs nothing and your audio never leaves the machine.
 
+## Quick start
+
+Needs Windows 10/11, Node 22+ and a ChatGPT plan.
+
+1. **Double-click `Start-Buddy.cmd`.** It installs what's missing (npm packages, the Electron binary, the Codex CLI), asks you to sign in to Codex with ChatGPT if needed, and launches Buddy.
+2. **Hold `Ctrl + Alt`, ask, let go.**
+
+The first launch downloads about 700 MB once (Electron plus the Whisper and Kokoro models). After that Buddy is ready in a few seconds.
+
+From a terminal instead: `npm install`, then `npm start` (the first run downloads Electron, about 100 MB). `Start-Buddy.cmd --check` only prints PASS/FAIL per check and exits 0 or 1.
+
 ```
  hold Ctrl+Alt ──► mic ──► Whisper small.en (WebGPU, local) ──► transcript
                                                                   │
@@ -37,40 +48,35 @@ Besides pointing, Buddy annotates and illustrates while it talks. Each mark draw
 
 Marks clear when you ask the next question, or about 9 s after Buddy stops talking.
 
-![annotation preview](test-results/marks-preview.png)
+![annotation preview](docs/img/marks-preview.png)
 
-`npx electron scripts/preview/main.js` re-renders that preview, plus `test-results/captions-preview.png` (the captions bubble) and `test-results/buddy-hidden-preview.png` (the buddy hidden while idle with always-show off). `node scripts/draw-probe.mjs` checks with real Codex calls that the model emits the tags.
+`npx electron scripts/preview/main.js` renders that preview, plus `captions-preview.png` (the captions bubble) and `buddy-hidden-preview.png` (the buddy hidden while idle with always-show off), into the git-ignored `test-results/`. The pictures in this README live in `docs/img/`. `node scripts/draw-probe.mjs` checks with real Codex calls that the model emits the tags.
 
 ## Why it feels fast
 
 - **Speech starts before the answer is finished.** Tokens are streamed and cut into speakable chunks. The first chunk may break at a comma, and each chunk is synthesized while the previous one plays. The model is also told to open with a short sentence.
 - **Pointing is in sync with speech.** A `[POINT]` tag fires when the sentence after it *starts playing*, not when it was generated.
-- **Nothing cold on the hot path.** The Codex process starts with the app, and a fresh thread is always pre-created in the background. Whisper and Kokoro are loaded and warmed up at launch.
+- **Nothing cold on the hot path.** The Codex process starts with the app (under a second; its state lives in `%APPDATA%\cursor-buddy\codex-state`), and a fresh thread is always pre-created in the background. Whisper and Kokoro are loaded and warmed up at launch.
 - **Captures run in parallel.** Screenshots are taken during transcription.
 - **Fast tier.** Defaults to `gpt-6-luna`, low reasoning, `priority` service tier. You can change both in the control panel.
-- **Interruptible.** Pressing the hotkey again cuts off speech and the in-flight turn immediately.
+- **Interruptible.** Holding the hotkey again cuts off speech and the in-flight turn (after 250 ms, so a Ctrl+Alt shortcut or AltGr doesn't).
 
-## Setup
+## Setup details
 
-Requirements: Windows 10/11, a GPU with WebGPU (CPU/WASM fallback works but is slower), and a ChatGPT plan.
-
-**Double-click `Start-Buddy.cmd`.** It checks, in order, and fixes what it can:
+`Start-Buddy.cmd` checks, in order, and fixes what it can:
 
 1. Node 22+ (if missing it prints `winget install OpenJS.NodeJS.LTS` and stops)
 2. `npm install`, when `node_modules` is missing or older than `package-lock.json`
-3. the Codex CLI (offers `npm i -g @openai/codex`)
-4. that Codex is signed in **with ChatGPT** (offers `codex login`)
+3. the Electron binary (npm doesn't fetch it; the launcher runs `node node_modules\electron\install.js`)
+4. the Codex CLI (offers `npm i -g @openai/codex`)
+5. that Codex is signed in **with ChatGPT** (offers `codex login`)
 
-Then it launches Buddy and the console closes. `Start-Buddy.cmd --check` only prints PASS/FAIL for each check and exits 0 or 1.
-
-**Or build a single exe:** `npm run dist` writes `dist\Cursor Buddy <version>.exe`, a portable exe you can run from anywhere (it still needs the Codex CLI signed in with ChatGPT). Dev and exe share settings, history, logs and the model cache in `%APPDATA%\cursor-buddy`.
-
-The first launch downloads about 600 MB of speech models (Whisper small.en + Kokoro) into the app cache; the tray tooltip and the Welcome window show progress. Later launches are instant.
+**Single exe:** `npm run dist` writes `dist\Cursor Buddy <version>.exe`, a portable exe (it still needs the Codex CLI signed in with ChatGPT). Dev and exe share settings, history, logs and the model cache in `%APPDATA%\cursor-buddy`.
 
 ### First run
-A **Welcome** window walks through four live steps: Codex + ChatGPT (Sign in with ChatGPT opens a terminal running `codex login`; if Codex is missing it shows `npm i -g @openai/codex` with Copy and Install for me), the microphone with a level meter, the speech-model downloads, and a first try. It also opens whenever Codex turns up missing or signed out. Reopen it from tray > Setup… or Run setup again.
+A **Welcome** window walks through four live steps: Codex + ChatGPT (Sign in with ChatGPT opens a terminal running `codex login`; if Codex is missing it shows `npm i -g @openai/codex` with Copy and Install for me), the microphone with a level meter, the speech-model downloads, and a first try. It also opens whenever Codex turns up missing or signed out. Finish or Skip setup closes it for good; reopen it from tray > Setup… or Run setup again.
 
-![onboarding](test-results/onboarding.png)
+![onboarding](docs/img/onboarding.png)
 
 A blue triangle now rides next to your cursor. Hold the hotkey and talk; a waveform shows it's listening. Release, and it thinks (spinner), talks, and points.
 
@@ -84,7 +90,7 @@ Left-click the tray icon (right-click for Settings…, Setup…, Open log and Qu
 - **Always show buddy**: off, it only appears while listening, thinking, talking or pointing
 - launch at login, the last 20 exchanges with *Forget conversation*, and Open log / Run setup again / Quit
 
-![control panel](test-results/panel.png)
+![control panel](docs/img/panel.png)
 
 ### Troubleshooting
 If something is off, Buddy says so next to your cursor when you press the hotkey:
@@ -92,19 +98,21 @@ If something is off, Buddy says so next to your cursor when you press the hotkey
 | Hint | Fix |
 |---|---|
 | `Codex isn't installed` / `sign in to Codex: tray > Setup` | run the Welcome steps, or `Start-Buddy.cmd` |
-| `reconnecting to Codex…` | Codex restarts itself with backoff; wait a few seconds |
+| `starting Codex…` / `reconnecting to Codex…` | Codex is starting, or restarting itself with backoff; wait a few seconds |
+| `that took too long, try again` | no answer within 90 s (a Codex turn also gives up after 60 s of silence) |
 | `Codex is rate limited` | your plan's window is used up; the panel shows usage |
 | `mic blocked: Windows Settings > Privacy > Microphone` | allow desktop apps to use the microphone |
-| `speech model failed` / `Codex error: tray > Open log` | read `%APPDATA%\cursor-buddyuddy.log` |
+| `speech model failed` / `Codex error: tray > Open log` | read `%APPDATA%\cursor-buddy\buddy.log` |
 
 ### Checks
 ```powershell
 npm test                     # unit tests (parser, settings, hotkey, status, captions, onboarding)
-npx electron . --selftest    # Kokoro -> Whisper round trip + one real Codex turn -> test-results/selftest.json
-npx electron . --snapshot    # renders onboarding.png and panel.png with real status
+npx electron . --selftest    # Kokoro -> Whisper round trip + one real Codex turn -> test-results/selftest.json, exit 0
+                             # (if Codex or the models can't get ready it writes {ok:false, reason} and exits 1)
+npx electron . --snapshot    # renders test-results/onboarding.png and panel.png with real status
 npm run probe                # Codex streaming latency on a synthetic screenshot
 ```
-The exe takes the same flags and writes to `%APPDATA%\cursor-buddy	est-results`. For `--snapshot`, `BUDDY_SNAPSHOT_SET='{"speed":1.2}'` sends that patch through the panel's `settings:set` first (it is saved), and `BUDDY_SNAPSHOT_PREVIEW=1` plays the voice preview.
+The exe takes the same flags and writes to `%APPDATA%\cursor-buddy\test-results`. For `--snapshot`, `BUDDY_SNAPSHOT_SET='{"speed":1.2}'` sends that patch through the panel's `settings:set` first (it is saved), and `BUDDY_SNAPSHOT_PREVIEW=1` plays the voice preview.
 
 ## How it works (files)
 

@@ -26,5 +26,5 @@ test('level gate needs a sustained level', () => {
 
 test('done label', () => {
   assert.equal(doneLabel(['done', 'done', 'done', 'done']), 'Finish');
-  assert.equal(doneLabel(['done', 'pending', 'done', 'done']), 'Skip for now');
+  assert.equal(doneLabel(['done', 'pending', 'done', 'done']), 'Skip setup');
 });

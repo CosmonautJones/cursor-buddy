@@ -11,7 +11,7 @@ test('hintFor: codex states', () => {
   assert.strictEqual(hint({ codex: 'not-installed' }), "Codex isn't installed: tray > Setup");
   assert.strictEqual(hint({ codex: 'signed-out' }), 'sign in to Codex: tray > Setup');
   assert.strictEqual(hint({ codex: 'restarting' }), 'reconnecting to Codex…');
-  assert.strictEqual(hint({ codex: 'starting' }), 'reconnecting to Codex…');
+  assert.strictEqual(hint({ codex: 'starting' }), 'starting Codex…');
 });
 
 test('hintFor: codex problems win over speech warm-up', () => {
