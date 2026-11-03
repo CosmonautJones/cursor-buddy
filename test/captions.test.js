@@ -1,0 +1,39 @@
+const test = require('node:test');
+const assert = require('node:assert');
+const { wrapLines, buddyWanted } = require('../src/overlay/text');
+
+const measure = s => s.length * 7;
+
+test('wrapLines wraps on word boundaries within maxW', () => {
+  const lines = wrapLines(measure, 'the export button is in the top right corner of the toolbar', 140, 10);
+  assert.deepStrictEqual(lines, ['the export button is', 'in the top right', 'corner of the', 'toolbar']);
+  for (const l of lines) assert.ok(measure(l) <= 140);
+});
+
+test('wrapLines keeps only the last maxLines lines', () => {
+  const lines = wrapLines(measure, 'one two three four five six seven eight nine ten', 70, 2);
+  assert.deepStrictEqual(lines, ['eight nine', 'ten']);
+});
+
+test('wrapLines splits words longer than maxW and handles empty text', () => {
+  assert.deepStrictEqual(wrapLines(measure, 'abcdefghijklmnop', 35, 10), ['abcde', 'fghij', 'klmno', 'p']);
+  assert.deepStrictEqual(wrapLines(measure, '', 100, 4), []);
+  assert.deepStrictEqual(wrapLines(measure, '   ', 100, 4), []);
+  assert.deepStrictEqual(wrapLines(measure, 'hi  there\nyou', 1000, 4), ['hi there you']);
+});
+
+test('buddyWanted: always shown when alwaysShow is on', () => {
+  assert.strictEqual(buddyWanted({ alwaysShow: true, mode: 'idle', quietSince: -Infinity, now: 1e6 }), true);
+});
+
+test('buddyWanted: transient buddy hides when idle and quiet, shows when busy', () => {
+  const base = { alwaysShow: false, mode: 'idle', target: null, flight: null, caption: false, hint: '', quietSince: -Infinity, now: 10000 };
+  assert.strictEqual(buddyWanted(base), false);
+  for (const mode of ['listening', 'thinking', 'speaking']) assert.strictEqual(buddyWanted({ ...base, mode }), true);
+  assert.strictEqual(buddyWanted({ ...base, target: { x: 1, y: 1 } }), true);
+  assert.strictEqual(buddyWanted({ ...base, flight: {} }), true);
+  assert.strictEqual(buddyWanted({ ...base, caption: true }), true);
+  assert.strictEqual(buddyWanted({ ...base, hint: 'warming up ears 42%' }), true);
+  assert.strictEqual(buddyWanted({ ...base, quietSince: 9500 }), true, 'holds for 1 s after going quiet');
+  assert.strictEqual(buddyWanted({ ...base, quietSince: 8900 }), false);
+});

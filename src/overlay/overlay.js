@@ -10,6 +10,10 @@ let dpr = 1, cursor = null, mode = 'idle', level = 0, levels = new Array(5).fill
 const body = { x: -100, y: -100, angle: -0.35, scale: 1, visible: false };
 let flight = null;   // {from, to, ctrl, t0, dur, back}
 let target = null;   // {x, y, label}
+let settings = { captions: true, alwaysShow: true };
+let caption = null;  // {role, text, updatedAt}
+let idleAt = 0, quietSince = -Infinity, bodyAlpha = 1, lastNow = 0;
+const CAPTION_HOLD = 6000, CAPTION_FADE = 400;
 
 function resize() {
   dpr = window.devicePixelRatio || 1;
@@ -18,7 +22,17 @@ function resize() {
 addEventListener('resize', resize); resize();
 
 buddy.on('cursor', c => { cursor = c; });
-buddy.on('state', s => { mode = s.mode; hint = s.hint || ''; });
+buddy.on('state', s => {
+  if (s.mode === 'idle' && mode !== 'idle') idleAt = performance.now();
+  mode = s.mode; hint = s.hint || '';
+});
+buddy.on('settings', s => { settings = { ...settings, ...s }; if (!settings.alwaysShow && bodyAlpha === 1 && mode === 'idle') bodyAlpha = 0; });
+buddy.on('caption', c => {
+  if (!c || !c.text) return;
+  const text = c.append && caption?.role === c.role ? `${caption.text} ${c.text}` : c.text;
+  caption = { role: c.role, text, updatedAt: performance.now() };
+});
+buddy.on('caption-clear', () => { caption = null; });
 buddy.on('level', v => { level = v; });
 buddy.on('point', p => {
   const from = { x: body.visible ? body.x : (cursor ? cursor.x + OFFSET.x : p.x), y: body.visible ? body.y : (cursor ? cursor.y + OFFSET.y : p.y) };
@@ -90,19 +104,57 @@ function bubble(x, y, text) {
   g.restore();
 }
 
+// Caption opacity: full while a turn runs, fading out 6 s after it goes idle (or after the last update).
+function captionAlpha(now) {
+  if (!caption || !settings.captions) return 0;
+  if (mode !== 'idle') return 1;
+  const quiet = now - Math.max(idleAt, caption.updatedAt) - CAPTION_HOLD;
+  return quiet <= 0 ? 1 : Math.max(0, 1 - quiet / CAPTION_FADE);
+}
+
+function captionBubble(x, y, alpha) {
+  const lines = wrapLines(t => g.measureText(t).width, (caption.role === 'user' ? 'you: ' : '') + caption.text, 310, 4);
+  if (!lines.length) return;
+  g.save(); g.globalAlpha = alpha;
+  g.font = '13px "Segoe UI", system-ui, sans-serif';
+  const lh = 18, w = Math.max(...lines.map(l => g.measureText(l).width)) + 30, h = lines.length * lh + 14;
+  let bx = x + 18, by = y + 20;
+  if (bx + w > innerWidth - 8) bx = x - 18 - w;
+  if (by + h > innerHeight - 8) by = y - 20 - h;
+  bx = Math.max(8, Math.min(bx, innerWidth - 8 - w)); by = Math.max(8, Math.min(by, innerHeight - 8 - h));
+  g.shadowColor = 'rgba(0,0,0,0.35)'; g.shadowBlur = 10;
+  g.fillStyle = 'rgba(15,23,42,0.86)'; g.beginPath(); g.roundRect(bx, by, w, h, 10); g.fill();
+  g.shadowBlur = 0; g.fillStyle = caption.role === 'user' ? BLUE_LIGHT : BLUE;
+  g.beginPath(); g.roundRect(bx + 7, by + 8, 3, h - 16, 1.5); g.fill();
+  g.fillStyle = '#fff'; g.textBaseline = 'middle';
+  lines.forEach((l, i) => g.fillText(l, bx + 18, by + 7 + lh * i + lh / 2 + 1));
+  g.restore();
+}
+
 function draw(now) {
   update(now);
+  const dt = now - (lastNow || now); lastNow = now;
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.globalAlpha = 1;
   g.clearRect(0, 0, innerWidth, innerHeight);
   buddyInk.draw(now);
-  if (!body.visible) return;
+  const capA = captionAlpha(now);
+  if (caption && capA <= 0 && mode === 'idle') caption = null;
+  // Transient buddy: fade in fast (~150 ms) when a turn starts, out (~300 ms) 1 s after it is fully quiet.
+  const busy = mode !== 'idle' || target || flight || capA > 0 || hint;
+  if (busy) quietSince = now;
+  const wanted = buddyWanted({ alwaysShow: settings.alwaysShow, mode, target, flight, caption: capA > 0, hint, quietSince, now });
+  bodyAlpha = wanted ? Math.min(1, bodyAlpha + dt / 150) : Math.max(0, bodyAlpha - dt / 300);
+  if (!body.visible || bodyAlpha <= 0) return;
   const { x, y } = body;
   const pulse = mode === 'speaking' ? 1 + Math.sin(now / 140) * 0.08 : 1;
+  g.globalAlpha = bodyAlpha;
+  if (capA > 0) captionBubble(x, y, capA * bodyAlpha);
 
   if (mode === 'listening' && !target) {
     // Live waveform bars in place of the triangle.
     levels.shift(); levels.push(level);
-    g.save(); g.shadowColor = BLUE; g.shadowBlur = 12; g.fillStyle = BLUE;
+    g.save(); g.globalAlpha = bodyAlpha; g.shadowColor = BLUE; g.shadowBlur = 12; g.fillStyle = BLUE;
     levels.forEach((v, i) => {
       const h = 5 + v * 26 * (0.6 + 0.4 * Math.sin(now / 90 + i * 1.3) ** 2);
       g.beginPath(); g.roundRect(x - 13 + i * 6, y - h / 2, 4, h, 2); g.fill();
@@ -110,7 +162,7 @@ function draw(now) {
     g.restore();
     return;
   }
-  triangle(x, y, 9 * body.scale * pulse, body.angle, 1);
+  triangle(x, y, 9 * body.scale * pulse, body.angle, bodyAlpha);
   if (mode === 'thinking' && !flight && !target) {
     g.save(); g.strokeStyle = BLUE_LIGHT; g.lineWidth = 2.2; g.lineCap = 'round'; g.shadowColor = BLUE; g.shadowBlur = 8;
     const a = now / 180;

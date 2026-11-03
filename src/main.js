@@ -64,6 +64,7 @@ function createOverlays() {
     win.setContentProtection(true); // keep the buddy out of its own screenshots
     win.loadURL('app://buddy/src/overlay/overlay.html');
     logConsole(win, 'overlay');
+    win.webContents.on('did-finish-load', () => { const s = store.get(); win.webContents.send('settings', { captions: s.captions, alwaysShow: s.alwaysShow }); });
     win.once('ready-to-show', () => { win.setBounds(display.bounds); win.showInactive(); });
     overlays.set(display.id, { win, display });
   }
@@ -93,6 +94,7 @@ function trackCursor() {
 // ---------- state ----------
 let mode = 'idle', turnSeq = 0, currentScreens = [], clearPointTimer = null;
 function setMode(m, hint = '') { mode = m; toOverlays('state', { mode: m, hint }); }
+function caption(role, text, append = false) { if (text && store.get().captions) toOverlays('caption', { role, text, append }); }
 
 function showHint(text, ms = 2500) {
   setMode('idle', text);
@@ -166,7 +168,7 @@ async function beginListening() {
   if (hint) { log(`not ready: ${hint}`); showHint(hint); return; }
   listening = true; cancelled = false; listenStartedAt = Date.now();
   turnSeq++;
-  toEngine('stop-speech'); clearPoint(); clearMarks();
+  toEngine('stop-speech'); clearPoint(); clearMarks(); toOverlays('caption-clear');
   brain.interrupt().catch(() => {});
   brain.start().catch(() => {});
   setMode('listening');
@@ -189,6 +191,7 @@ ipcMain.on('transcript', async (_e, { text, ms, error, micError }) => {
   if (micError) { listening = false; capturePromise = null; return showHint(micHint(micError) || 'mic unavailable: tray > Open log'); }
   if (!text) { capturePromise = null; return mode === 'thinking' ? showHint(error ? 'mic or speech model not ready' : "didn't catch that") : null; }
   log(`heard (${ms}ms): ${text}`);
+  caption('user', text);
   const screens = (await capturePromise) || [];
   capturePromise = null;
   if (turn !== turnSeq) return;
@@ -224,6 +227,7 @@ async function runTurn(text, screens, turn) {
 ipcMain.on('seg-start', (_e, seg) => {
   if (seg.turn !== turnSeq) return;
   if (mode !== 'speaking') setMode('speaking');
+  caption('buddy', seg.text?.trim(), true);
   if (seg.point) {
     clearTimeout(clearPointTimer);
     pointingDisplay = seg.point.displayId; lastCursorKey = '';

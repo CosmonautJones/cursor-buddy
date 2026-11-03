@@ -39,7 +39,7 @@ Marks clear when you ask the next question, or about 9 s after Buddy stops talki
 
 ![annotation preview](test-results/marks-preview.png)
 
-`npx electron scripts/preview/main.js` re-renders that preview. `node scripts/draw-probe.mjs` checks with real Codex calls that the model emits the tags.
+`npx electron scripts/preview/main.js` re-renders that preview, plus `test-results/captions-preview.png` (the captions bubble) and `test-results/buddy-hidden-preview.png` (the buddy hidden while idle with always-show off). `node scripts/draw-probe.mjs` checks with real Codex calls that the model emits the tags.
 
 ## Why it feels fast
 
