@@ -5,7 +5,8 @@ const path = require('node:path');
 const fs = require('node:fs');
 const { pathToFileURL } = require('node:url');
 const { uIOhook } = require('uiohook-napi');
-const { CodexBrain } = require('./codex');
+const { CodexBrain, backoffMs } = require('./codex');
+const { hintFor, micHint, turnFailureHint } = require('./status');
 const { SYSTEM_PROMPT, buildUserText, StreamParser } = require('./prompt');
 const { createStore, createHistory } = require('./settings');
 const { createHotkey } = require('./hotkey');
@@ -31,7 +32,7 @@ else {
 
 let engine, tray, brain, store, history, ptt;
 const overlays = new Map(); // displayId -> { win, display }
-const status = { codex: 'starting', stt: 'loading', tts: 'loading' };
+const status = { codex: 'starting', codexDetail: '', stt: 'loading', tts: 'loading', sttPct: 0, ttsPct: 0, device: '' };
 
 // ---------- windows ----------
 function logConsole(win, name) {
@@ -161,6 +162,8 @@ const HOTKEY_LABELS = { 'ctrl-alt': 'Ctrl+Alt', 'right-alt': 'Right Alt', 'ctrl-
 let listening = false, listenStartedAt = 0, capturePromise = null, cancelled = false;
 
 async function beginListening() {
+  const hint = hintFor(status, store.get());
+  if (hint) { log(`not ready: ${hint}`); showHint(hint); return; }
   listening = true; cancelled = false; listenStartedAt = Date.now();
   turnSeq++;
   toEngine('stop-speech'); clearPoint(); clearMarks();
@@ -180,9 +183,10 @@ function endListening() {
   capturePromise = captureScreens().catch(err => { log(`capture failed: ${err.message}`); return []; });
 }
 
-ipcMain.on('transcript', async (_e, { text, ms, error }) => {
+ipcMain.on('transcript', async (_e, { text, ms, error, micError }) => {
   const turn = turnSeq;
   if (error) log(`stt: ${error}`);
+  if (micError) { listening = false; capturePromise = null; return showHint(micHint(micError) || 'mic unavailable: tray > Open log'); }
   if (!text) { capturePromise = null; return mode === 'thinking' ? showHint(error ? 'mic or speech model not ready' : "didn't catch that") : null; }
   log(`heard (${ms}ms): ${text}`);
   const screens = (await capturePromise) || [];
@@ -213,7 +217,7 @@ async function runTurn(text, screens, turn) {
     history.add({ user: text, assistant: (r.text || '').replace(/\[POINT:[^\]]*\]/gi, '').trim(), at: new Date().toISOString() });
   } catch (err) {
     log(`turn failed: ${err.message}`);
-    if (turn === turnSeq) { toEngine('stop-speech'); showHint('Codex error, see tray > Open log'); }
+    if (turn === turnSeq) { toEngine('stop-speech'); showHint(turnFailureHint(err)); }
   }
 }
 
@@ -245,12 +249,50 @@ ipcMain.on('log', (_e, m) => log(`[engine] ${m}`));
 ipcMain.on('engine-hello', e => e.sender.send('init', store.get()));
 const progress = {};
 ipcMain.on('engine-progress', (_e, { name, file, pct }) => {
+  if (status[name] === 'ready') return;
   progress[`${name}:${file}`] = pct;
   const vals = Object.entries(progress).filter(([k]) => k.startsWith(name)).map(([, v]) => v);
-  status[name] = `downloading ${Math.round(vals.reduce((a, b) => a + b, 0) / vals.length)}%`;
+  const avg = Math.round(vals.reduce((a, b) => a + b, 0) / vals.length);
+  if (status[name] === 'downloading' && status[`${name}Pct`] === avg) return;
+  status[name] = 'downloading'; status[`${name}Pct`] = avg;
   statusChanged();
 });
-ipcMain.on('engine-ready', (_e, { name, device }) => { status[name] = `ready (${device})`; statusChanged(); maybeSelftest(); });
+ipcMain.on('engine-ready', (_e, { name, device }) => {
+  status[name] = 'ready'; status[`${name}Pct`] = 100;
+  if (name === 'stt' || !status.device) status.device = device;
+  statusChanged(); maybeSelftest();
+});
+ipcMain.on('engine-error', (_e, { name, message }) => { status[name] = 'error'; log(`${name} failed: ${message}`); statusChanged(); });
+
+// ---------- codex supervisor ----------
+// Restarts with backoff on crashes; waits for a recheck when Codex is missing or signed out.
+let codexAttempt = 0, codexReadyAt = 0, codexRetryTimer = null;
+function setCodex(state, detail = '') {
+  status.codex = state; status.codexDetail = detail;
+  if (state !== 'ready') log(`codex ${state}${detail ? `: ${detail}` : ''} (hotkey hint: ${hintFor(status, store.get())})`);
+  statusChanged();
+}
+function startCodex() {
+  clearTimeout(codexRetryTimer); codexRetryTimer = null;
+  setCodex(codexAttempt ? 'restarting' : 'starting');
+  brain.start().then(() => { codexReadyAt = Date.now(); setCodex('ready', brain.model); maybeSelftest(); }, codexFailed);
+}
+function codexFailed(err) {
+  if (codexReadyAt && Date.now() - codexReadyAt >= 60_000) codexAttempt = 0;
+  codexReadyAt = 0;
+  if (err.code === 'NOT_INSTALLED') return setCodex('not-installed', err.message);
+  if (err.code === 'NOT_SIGNED_IN') return setCodex('signed-out', err.message);
+  if (codexRetryTimer) return;
+  const ms = backoffMs(codexAttempt++);
+  log(`codex restart in ${ms}ms`);
+  setCodex('restarting', err.message);
+  codexRetryTimer = setTimeout(startCodex, ms);
+}
+function recheckCodex() {
+  codexAttempt = 0;
+  if (status.codex !== 'ready') startCodex();
+  return { ...status };
+}
 
 // ---------- ipc for panel / onboarding ----------
 ipcMain.handle('settings:get', () => store.get());
@@ -259,6 +301,8 @@ ipcMain.handle('status:get', () => ({ ...status }));
 ipcMain.handle('history:get', () => history.list());
 ipcMain.handle('history:clear', () => { history.clear(); return []; });
 ipcMain.handle('open-log', () => shell.openPath(logFile));
+ipcMain.handle('codex:recheck', () => recheckCodex());
+ipcMain.handle('codex:rate-limits', () => brain.rateLimits());
 
 // Every setting applies live.
 function onSettingsChange(keys, s) {
@@ -278,15 +322,16 @@ function onSettingsChange(keys, s) {
 function refreshTray() {
   if (!tray) return;
   const settings = store.get(), keyLabel = HOTKEY_LABELS[settings.hotkey];
-  const allReady = /^ready/.test(status.codex) && /^ready/.test(status.stt) && /^ready/.test(status.tts);
-  tray.setToolTip(allReady ? `Cursor Buddy: hold ${keyLabel} and talk` : `Cursor Buddy: Codex ${status.codex}, ears ${status.stt}, voice ${status.tts}`);
+  const hint = hintFor(status, settings), allReady = !hint;
+  const label = name => status[name] === 'downloading' ? `downloading ${status[`${name}Pct`]}%` : status[name] === 'ready' && status.device ? `ready (${status.device})` : status[name];
+  tray.setToolTip(allReady ? `Cursor Buddy: hold ${keyLabel} and talk` : `Cursor Buddy: ${hint}`);
   const models = brain?.models?.length ? brain.models : [settings.model];
   const voices = [['af_heart', 'Heart (US F)'], ['af_bella', 'Bella (US F)'], ['am_michael', 'Michael (US M)'], ['am_fenrir', 'Fenrir (US M)'], ['bf_emma', 'Emma (UK F)'], ['bm_george', 'George (UK M)']];
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: allReady ? `Hold ${keyLabel} and talk` : 'Warming up…', enabled: false },
-    { label: `Codex: ${status.codex}`, enabled: false },
-    { label: `Speech-to-text: ${status.stt}`, enabled: false },
-    { label: `Voice: ${status.tts}`, enabled: false },
+    { label: `Codex: ${status.codex}${status.codex === 'ready' ? ` (${status.codexDetail})` : ''}`, enabled: false },
+    { label: `Speech-to-text: ${label('stt')}`, enabled: false },
+    { label: `Voice: ${label('tts')}`, enabled: false },
     { type: 'separator' },
     { label: 'Model', submenu: models.map(m => ({ label: m, type: 'radio', checked: m === settings.model, click: () => store.set({ model: m }) })) },
     { label: 'Fast tier (uses more allowance)', type: 'checkbox', checked: settings.fast, click: i => store.set({ fast: i.checked }) },
@@ -301,7 +346,7 @@ function refreshTray() {
 // ---------- self test ----------
 let selftestStarted = false;
 async function maybeSelftest() {
-  if (!SELFTEST || selftestStarted || !/^ready/.test(status.stt) || !/^ready/.test(status.tts) || !/^ready/.test(status.codex)) return;
+  if (!SELFTEST || selftestStarted || status.stt !== 'ready' || status.tts !== 'ready' || status.codex !== 'ready') return;
   selftestStarted = true;
   const result = { at: new Date().toISOString(), status: { ...status } };
   const engineResult = new Promise(r => ipcMain.once('selftest-result', (_e, d) => r(d)));
@@ -341,8 +386,8 @@ if (primary) app.whenReady().then(async () => {
   session.defaultSession.setPermissionCheckHandler((_wc, perm) => perm === 'media');
 
   brain = new CodexBrain({ systemPrompt: SYSTEM_PROMPT, model: settings.model, serviceTier: settings.fast ? 'priority' : null, log });
-  brain.start().then(() => { status.codex = `ready (${brain.model})`; statusChanged(); maybeSelftest(); })
-    .catch(err => { status.codex = `error: ${err.message}`; log(status.codex); statusChanged(); });
+  brain.on('exit', codexFailed);
+  startCodex();
   ptt = createHotkey(settings.hotkey, { onBegin: beginListening, onEnd: endListening, onCancel: () => { cancelled = true; endListening(); } });
   store.on('change', onSettingsChange);
 

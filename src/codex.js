@@ -8,8 +8,17 @@ const { tmpdir } = require('node:os');
 const { createInterface } = require('node:readline');
 const { EventEmitter } = require('node:events');
 
+// Errors carry a code: NOT_INSTALLED, NOT_SIGNED_IN, EXITED or TIMEOUT.
+function codexError(code, message) { return Object.assign(new Error(message), { code }); }
+
+// Exponential restart delay: 1, 2, 4, 8, 16 s, then 30 s.
+function backoffMs(attempt) { return attempt < 5 ? 1000 * 2 ** attempt : 30_000; }
+
 function findCodex(env = process.env) {
-  if (env.BUDDY_CODEX_EXE && existsSync(env.BUDDY_CODEX_EXE)) return env.BUDDY_CODEX_EXE;
+  if (env.BUDDY_CODEX_EXE) {
+    if (existsSync(env.BUDDY_CODEX_EXE)) return env.BUDDY_CODEX_EXE;
+    throw codexError('NOT_INSTALLED', `BUDDY_CODEX_EXE points to a missing file: ${env.BUDDY_CODEX_EXE}`);
+  }
   const dirs = (env.PATH || env.Path || '').split(';');
   if (env.APPDATA) dirs.push(join(env.APPDATA, 'npm'));
   for (const dir of dirs) {
@@ -18,7 +27,7 @@ function findCodex(env = process.env) {
     const direct = join(dir, 'codex.exe');
     if (existsSync(direct)) return direct;
   }
-  throw new Error('Codex CLI not found. Install it (npm i -g @openai/codex), run `codex login`, or set BUDDY_CODEX_EXE.');
+  throw codexError('NOT_INSTALLED', 'Codex CLI not found. Install it (npm i -g @openai/codex), run `codex login`, or set BUDDY_CODEX_EXE.');
 }
 
 // Per-process overrides: no tools, no MCP, no history. Pure vision chat.
@@ -45,29 +54,31 @@ class CodexBrain extends EventEmitter {
   }
 
   start() {
-    if (!this.ready) this.ready = this._boot().catch(err => { this.ready = null; throw err; });
+    if (!this.ready) this.ready = this._boot().catch(err => { this.ready = null; this.stop(); throw err; });
     return this.ready;
   }
 
   async _boot() {
     const t0 = Date.now();
+    const exe = findCodex();
     this.workDir = mkdtempSync(join(tmpdir(), 'cursor-buddy-'));
     const args = ['app-server', '--stdio'];
     for (const [k, v] of Object.entries(CODEX_CONFIG)) args.push('-c', `${k}=${JSON.stringify(v)}`);
     args.push('-c', `sqlite_home=${JSON.stringify(this.workDir)}`);
     const env = { ...process.env };
     for (const k of Object.keys(env)) if (/^(OPENAI_API_KEY|CODEX_API_KEY|OPENAI_BASE_URL)$/i.test(k)) delete env[k];
-    this.child = spawn(findCodex(), args, { cwd: this.workDir, env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
-    this.child.stderr.on('data', () => {});
-    this.child.stdin.on('error', () => {});
-    this.child.on('exit', () => this._dead(new Error('Codex app-server exited.')));
-    this.child.on('error', err => this._dead(err));
-    createInterface({ input: this.child.stdout }).on('line', line => this._onLine(line));
+    const child = this.child = spawn(exe, args, { cwd: this.workDir, env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    this.log(`codex spawned pid=${child.pid}`);
+    child.stderr.on('data', () => {});
+    child.stdin.on('error', () => {});
+    child.on('exit', code => this._dead(codexError('EXITED', `Codex app-server exited (code ${code}).`), child));
+    child.on('error', err => this._dead(Object.assign(err, { code: 'EXITED' }), child));
+    createInterface({ input: child.stdout }).on('line', line => this._onLine(line));
 
     await this.request('initialize', { clientInfo: { name: 'cursor_buddy', title: 'Cursor Buddy', version: '0.1.0' }, capabilities: { experimentalApi: true } }, 90_000);
     this.send({ method: 'initialized' });
     const acct = await this.request('account/read', { refreshToken: false });
-    if (acct.account?.type !== 'chatgpt') throw new Error('Codex is not signed in with ChatGPT. Run `codex login` and pick "Sign in with ChatGPT".');
+    if (acct.account?.type !== 'chatgpt') throw codexError('NOT_SIGNED_IN', 'Codex is not signed in with ChatGPT. Run `codex login` and pick "Sign in with ChatGPT".');
     const list = await this.request('model/list', { limit: 100 });
     this.models = list.data.filter(m => !m.hidden && (m.inputModalities || ['image']).includes('image')).map(m => m.model || m.id);
     if (!this.models.includes(this.model)) this.model = list.data.find(m => m.isDefault)?.model || this.models[0];
@@ -75,13 +86,15 @@ class CodexBrain extends EventEmitter {
     this._prepareStandby();
   }
 
-  _dead(err) {
-    if (!this.child) return;
+  // child: the process that died (ignored if it is no longer ours). Unexpected deaths emit 'exit'.
+  _dead(err, child) {
+    if (!this.child || (child && child !== this.child)) return;
     this.child = null; this.ready = null; this.standby = null;
     for (const p of this.pending.values()) { clearTimeout(p.timer); p.reject(err); }
     this.pending.clear();
     if (this.active) { this.active.reject(err); this.active = null; }
     this.log(`codex died: ${err.message}`);
+    if (child) this.emit('exit', err);
   }
 
   send(msg) { this.child?.stdin.write(JSON.stringify(msg) + '\n'); }
@@ -90,7 +103,7 @@ class CodexBrain extends EventEmitter {
     if (!this.child) return Promise.reject(new Error('Codex not running'));
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { this.pending.delete(id); reject(new Error(`${method} timed out`)); }, timeoutMs);
+      const timer = setTimeout(() => { this.pending.delete(id); reject(codexError('TIMEOUT', `${method} timed out`)); }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
       this.send({ id, method, params });
     });
@@ -118,7 +131,7 @@ class CodexBrain extends EventEmitter {
       this.active = null;
       const status = msg.params.turn?.status;
       status === 'completed' || status === 'interrupted' ? a.resolve({ text: a.text, status, firstDeltaMs: a.firstDeltaAt ? a.firstDeltaAt - a.startedAt : null, totalMs: Date.now() - a.startedAt })
-        : a.reject(new Error(msg.params.turn?.error?.message || `Turn ${status}`));
+        : a.reject(Object.assign(new Error(msg.params.turn?.error?.message || `Turn ${status}`), { info: msg.params.turn?.error?.codexErrorInfo }));
       this._release(a.threadId);
     }
   }
@@ -172,13 +185,16 @@ class CodexBrain extends EventEmitter {
     this._release(a.threadId);
   }
 
+  // Plan usage snapshot (account/rateLimits/read), or null if unavailable.
+  rateLimits() { return this.request('account/rateLimits/read', { excludeResetCreditDetails: true }).catch(() => null); }
+
   setModel(model) { this.model = model; this.standby = null; if (this.child) this._prepareStandby(); }
 
   stop() {
-    const child = this.child; this._dead(new Error('stopped'));
+    const child = this.child, dir = this.workDir; this._dead(new Error('stopped'));
     child?.kill();
-    if (this.workDir) setTimeout(() => { try { rmSync(this.workDir, { recursive: true, force: true }); } catch {} }, 1000);
+    if (dir) setTimeout(() => { try { rmSync(dir, { recursive: true, force: true }); } catch {} }, 1000);
   }
 }
 
-module.exports = { CodexBrain, findCodex };
+module.exports = { CodexBrain, findCodex, backoffMs };

@@ -14,7 +14,7 @@ function workerStatus(name, w, model) {
     w.addEventListener('message', ({ data }) => {
       if (data.type === 'progress') buddy.send('engine-progress', { name, file: data.file, pct: data.pct });
       if (data.type === 'ready') { readiness[name] = true; log(`${name} ready on ${data.device}`); buddy.send('engine-ready', { name, device: data.device }); resolve(); }
-      if (data.type === 'error' && !readiness[name]) log(`${name} load error: ${data.message}`);
+      if (data.type === 'error' && !readiness[name]) { log(`${name} load error: ${data.message}`); buddy.send('engine-error', { name, message: data.message }); }
     });
   });
 }
@@ -51,7 +51,7 @@ function scheduleMicClose() {
 buddy.on('rec-start', async () => {
   chunks = []; recording = true;
   try { await ensureMic(); if (ctx.state === 'suspended') await ctx.resume(); }
-  catch (err) { recording = false; buddy.send('transcript', { text: '', error: `Microphone unavailable: ${err.message}` }); }
+  catch (err) { recording = false; buddy.send('transcript', { text: '', error: `Microphone unavailable: ${err.message}`, micError: err.name || 'Error' }); }
 });
 
 let sttId = 0;
