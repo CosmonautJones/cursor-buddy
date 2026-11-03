@@ -15,6 +15,9 @@ const { createHotkey } = require('./hotkey');
 const ROOT = path.join(__dirname, '..');
 const SELFTEST = process.argv.includes('--selftest');
 const SNAPSHOT = process.argv.includes('--snapshot');
+// Dev and the packaged exe share settings, logs and the model cache.
+app.setPath('userData', path.join(app.getPath('appData'), 'cursor-buddy'));
+const OUT = path.join(app.isPackaged ? app.getPath('userData') : ROOT, 'test-results');
 const logFile = path.join(app.getPath('userData'), 'buddy.log');
 function log(msg) {
   const line = `[${new Date().toISOString()}] ${msg}`;
@@ -396,7 +399,7 @@ function onSettingsChange(keys, s) {
   if (has('voice') || has('speed')) toEngine('settings', { voice: s.voice, speed: s.speed });
   if (has('hotkey')) ptt.setCombo(s.hotkey);
   if (has('captions') || has('alwaysShow')) toOverlays('settings', { captions: s.captions, alwaysShow: s.alwaysShow });
-  if (has('launchAtLogin')) app.setLoginItemSettings({ openAtLogin: s.launchAtLogin, path: process.execPath, args: app.isPackaged ? [] : [ROOT] });
+  if (has('launchAtLogin')) app.setLoginItemSettings({ openAtLogin: s.launchAtLogin, path: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath, args: app.isPackaged ? [] : [ROOT] }); // portable exe runs from a temp copy
   log(`settings changed: ${keys.join(', ')}`);
   broadcast('settings', s);
   refreshTray();
@@ -437,7 +440,7 @@ async function maybeSelftest() {
   });
   segs.push(...parser.end());
   Object.assign(result, { model: brain.model, serviceTier: brain.serviceTier, firstTokenMs: r.firstDeltaMs, firstSpeakableMs: firstChunkMs, totalMs: r.totalMs, segments: segs.map(s => ({ ...s, mapped: s.point ? mapPoint(s.point, screens) : null, mappedMarks: s.marks.map(m => mapMark(m, screens)) })) });
-  const out = path.join(ROOT, 'test-results', 'selftest.json');
+  const out = path.join(OUT, 'selftest.json');
   fs.mkdirSync(path.dirname(out), { recursive: true });
   fs.writeFileSync(out, JSON.stringify(result, null, 2));
   log(`selftest written to ${out}`);
@@ -468,13 +471,12 @@ const settled = () => ['ready', 'not-installed', 'signed-out', 'error'].includes
 async function maybeSnapshot(force) {
   if (!SNAPSHOT || snapshotStarted || !store || (!force && !settled())) return;
   snapshotStarted = true;
-  const dir = app.isPackaged ? path.join(app.getPath('userData'), 'test-results') : path.join(ROOT, 'test-results');
-  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(OUT, { recursive: true });
   for (const [name, open] of SNAPSHOTS) {
     try {
       const win = await open();
       await new Promise(r => setTimeout(r, 1500));
-      const out = path.join(dir, name);
+      const out = path.join(OUT, name);
       fs.writeFileSync(out, (await win.webContents.capturePage()).toPNG());
       log(`snapshot written: ${out}`);
     } catch (err) { log(`snapshot ${name} failed: ${err.message}`); }

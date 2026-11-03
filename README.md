@@ -2,7 +2,7 @@
 
 A voice + vision AI companion that lives next to your mouse cursor on Windows, in the spirit of [Clicky](https://www.heyclicky.com/).
 
-**Hold `Ctrl + Alt`, ask a question out loud, let go.** Buddy looks at your screen(s), answers out loud, and flies over to **point at the thing** it's talking about.
+**Hold `Ctrl + Alt` (or Right Alt, or Ctrl+Space), ask a question out loud, let go.** Buddy looks at your screen(s), answers out loud, and flies over to **point at the thing** it's talking about.
 
 The brain is **your existing Codex / ChatGPT plan**, reached through the official `codex app-server`. No OpenAI API key and no per-token billing. Ears (Whisper) and voice (Kokoro) run **locally on your GPU**, so speech costs nothing and your audio never leaves the machine.
 
@@ -52,55 +52,76 @@ Marks clear when you ask the next question, or about 9 s after Buddy stops talki
 
 ## Setup
 
-Requirements: Windows 10/11, Node 22+, a GPU with WebGPU (CPU/WASM fallback works but is slower), and the Codex CLI signed in with ChatGPT.
+Requirements: Windows 10/11, a GPU with WebGPU (CPU/WASM fallback works but is slower), and a ChatGPT plan.
 
-```powershell
-npm i -g @openai/codex   # if you don't have it
-codex login              # choose "Sign in with ChatGPT"
+**Double-click `Start-Buddy.cmd`.** It checks, in order, and fixes what it can:
 
-git clone https://github.com/CosmonautJones/cursor-buddy
-cd cursor-buddy
-npm install
-npm start
-```
+1. Node 22+ (if missing it prints `winget install OpenJS.NodeJS.LTS` and stops)
+2. `npm install`, when `node_modules` is missing or older than `package-lock.json`
+3. the Codex CLI (offers `npm i -g @openai/codex`)
+4. that Codex is signed in **with ChatGPT** (offers `codex login`)
 
-The first launch downloads about 600 MB of speech models (Whisper small.en + Kokoro) into the app cache. The tray tooltip shows progress. Later launches are instant.
+Then it launches Buddy and the console closes. `Start-Buddy.cmd --check` only prints PASS/FAIL for each check and exits 0 or 1.
 
-A blue triangle now rides next to your cursor. Hold **Ctrl+Alt** and talk; a waveform shows it's listening. Release, and it thinks (spinner), talks, and points.
+**Or build a single exe:** `npm run dist` writes `dist\Cursor Buddy <version>.exe`, a portable exe you can run from anywhere (it still needs the Codex CLI signed in with ChatGPT). Dev and exe share settings, history, logs and the model cache in `%APPDATA%\cursor-buddy`.
 
-### Control panel
-Left-click the tray icon to open it (right-click for Settings…, Setup…, Open log and Quit). It shows live status for Codex, ears (Whisper) and voice (Kokoro) plus your plan usage, and has the model picker (anything your plan offers with image input), the Fast tier toggle, every Kokoro voice with a speed slider and **Preview**, the push-to-talk choice (Ctrl+Alt, Right Alt or Ctrl+Space), captions / always-show buddy / launch at login, the last 20 exchanges with *Forget conversation*, and Open log / Run setup again / Quit.
+The first launch downloads about 600 MB of speech models (Whisper small.en + Kokoro) into the app cache; the tray tooltip and the Welcome window show progress. Later launches are instant.
 
-![control panel](test-results/panel.png)
-
-On first run (or whenever Codex is missing or signed out) a **Welcome** window walks through four live steps: Codex + ChatGPT (Sign in with ChatGPT opens a terminal running `codex login`; if Codex is missing it shows `npm i -g @openai/codex` with Copy and Install for me), the microphone with a level meter, the speech-model downloads, and a first try. Reopen it from tray > Setup… or Run setup again.
+### First run
+A **Welcome** window walks through four live steps: Codex + ChatGPT (Sign in with ChatGPT opens a terminal running `codex login`; if Codex is missing it shows `npm i -g @openai/codex` with Copy and Install for me), the microphone with a level meter, the speech-model downloads, and a first try. It also opens whenever Codex turns up missing or signed out. Reopen it from tray > Setup… or Run setup again.
 
 ![onboarding](test-results/onboarding.png)
 
-`npx electron . --snapshot` boots without the hotkey or overlays, waits for everything to warm up and writes `test-results/onboarding.png` and `test-results/panel.png`. `BUDDY_SNAPSHOT_SET='{"speed":1.2}'` sends that patch through the panel's `settings:set` first (it is saved to `settings.json`), and `BUDDY_SNAPSHOT_PREVIEW=1` plays the voice preview.
+A blue triangle now rides next to your cursor. Hold the hotkey and talk; a waveform shows it's listening. Release, and it thinks (spinner), talks, and points.
 
-### Self-test
-```powershell
-npx electron . --selftest
-```
-This loads everything and synthesizes a phrase with Kokoro, then transcribes it back with Whisper. It also sends your current screen to Codex once and writes timings to `test-results/selftest.json`.
+### Control panel
+Left-click the tray icon (right-click for Settings…, Setup…, Open log and Quit). It shows live status for Codex, ears (Whisper) and voice (Kokoro) plus your plan usage, and has:
 
+- the model picker (anything your plan offers with image input) and the Fast tier toggle
+- every Kokoro voice, a speed slider and **Preview**
+- push-to-talk: **Ctrl+Alt** (default), **Right Alt**, or **Ctrl+Space** (the focused app also receives the space)
+- **Captions**: a bubble by the buddy showing what you said and what it's saying
+- **Always show buddy**: off, it only appears while listening, thinking, talking or pointing
+- launch at login, the last 20 exchanges with *Forget conversation*, and Open log / Run setup again / Quit
+
+![control panel](test-results/panel.png)
+
+### Troubleshooting
+If something is off, Buddy says so next to your cursor when you press the hotkey:
+
+| Hint | Fix |
+|---|---|
+| `Codex isn't installed` / `sign in to Codex: tray > Setup` | run the Welcome steps, or `Start-Buddy.cmd` |
+| `reconnecting to Codex…` | Codex restarts itself with backoff; wait a few seconds |
+| `Codex is rate limited` | your plan's window is used up; the panel shows usage |
+| `mic blocked: Windows Settings > Privacy > Microphone` | allow desktop apps to use the microphone |
+| `speech model failed` / `Codex error: tray > Open log` | read `%APPDATA%\cursor-buddyuddy.log` |
+
+### Checks
 ```powershell
-npm test          # parser unit tests
-npm run probe     # Codex streaming latency on a synthetic screenshot
+npm test                     # unit tests (parser, settings, hotkey, status, captions, onboarding)
+npx electron . --selftest    # Kokoro -> Whisper round trip + one real Codex turn -> test-results/selftest.json
+npx electron . --snapshot    # renders onboarding.png and panel.png with real status
+npm run probe                # Codex streaming latency on a synthetic screenshot
 ```
+The exe takes the same flags and writes to `%APPDATA%\cursor-buddy	est-results`. For `--snapshot`, `BUDDY_SNAPSHOT_SET='{"speed":1.2}'` sends that patch through the panel's `settings:set` first (it is saved), and `BUDDY_SNAPSHOT_PREVIEW=1` plays the voice preview.
 
 ## How it works (files)
 
 | File | Role |
 |---|---|
-| `src/main.js` | Electron main: per-display transparent click-through overlays, Ctrl+Alt hold detection (`uiohook-napi`), screen capture, turn orchestration, tray |
+| `src/main.js` | Electron main: per-display transparent click-through overlays, hotkey (`uiohook-napi`), screen capture, turn orchestration, Codex supervisor, tray, panel and Welcome windows |
 | `src/codex.js` | `codex app-server` JSON-RPC client: ChatGPT-auth only, tools disabled, warm standby threads, streaming deltas, interrupt |
 | `src/prompt.js` | System prompt, per-turn context (recent history + screen sizes + cursor position), streaming chunk/point parser |
 | `src/engine/*` | Hidden window: mic via AudioWorklet @16 kHz, Whisper + Kokoro in Web Workers on WebGPU, gapless queued playback |
 | `src/overlay/overlay.js` | Canvas buddy: spring-follows cursor, waveform/spinner states, bezier-arc flight with label bubble |
 | `src/overlay/marks.js` | Animated annotations and the auto-laid-out whiteboard sketch card |
 | `src/panel/*` | Control panel window (status, settings, history) next to the tray icon |
+| `src/onboarding/*` | Welcome window: live Codex / mic / models / first-try checklist |
+| `src/settings.js` | Settings (`settings.json`) and conversation history (`history.json`) stores |
+| `src/hotkey.js` | Push-to-talk state machine for the three hotkey choices |
+| `src/status.js` | Status hints, plan-usage line and panel placement (pure, tested) |
+| `Start-Buddy.cmd` | One-click setup check and launcher |
 
 ## Privacy and limits
 
