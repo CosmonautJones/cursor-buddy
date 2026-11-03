@@ -6,13 +6,14 @@ const fs = require('node:fs');
 const { pathToFileURL } = require('node:url');
 const { uIOhook } = require('uiohook-napi');
 const { CodexBrain, backoffMs } = require('./codex');
-const { hintFor, micHint, turnFailureHint } = require('./status');
+const { hintFor, micHint, turnFailureHint, usageLine, panelBounds } = require('./status');
 const { SYSTEM_PROMPT, buildUserText, StreamParser } = require('./prompt');
 const { createStore, createHistory } = require('./settings');
 const { createHotkey } = require('./hotkey');
 
 const ROOT = path.join(__dirname, '..');
 const SELFTEST = process.argv.includes('--selftest');
+const SNAPSHOT = process.argv.includes('--snapshot');
 const logFile = path.join(app.getPath('userData'), 'buddy.log');
 function log(msg) {
   const line = `[${new Date().toISOString()}] ${msg}`;
@@ -21,18 +22,19 @@ function log(msg) {
 }
 
 // A second instance quits before booting anything; the first one hears about it.
-const primary = SELFTEST || app.requestSingleInstanceLock();
+const primary = SELFTEST || SNAPSHOT || app.requestSingleInstanceLock();
 if (!primary) app.quit();
 else {
   protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
   app.commandLine.appendSwitch('enable-unsafe-webgpu');
   app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
-  app.on('second-instance', () => log('second instance -> panel'));
+  app.on('second-instance', () => { log('second instance -> panel'); if (panel) showPanel(); });
 }
 
-let engine, tray, brain, store, history, ptt;
+let engine, tray, brain, store, history, ptt, panel, panelLoaded, quitting = false;
+let openOnboarding = null; // set by the onboarding window (T5)
 const overlays = new Map(); // displayId -> { win, display }
-const status = { codex: 'starting', codexDetail: '', stt: 'loading', tts: 'loading', sttPct: 0, ttsPct: 0, device: '' };
+const status = { codex: 'starting', codexDetail: '', stt: 'loading', tts: 'loading', sttPct: 0, ttsPct: 0, device: '', models: [], voices: [], usage: '' };
 
 // ---------- windows ----------
 function logConsole(win, name) {
@@ -70,10 +72,42 @@ function createOverlays() {
   }
 }
 
+// Control panel: frameless, next to the tray icon, hides on blur.
+let panelHiddenAt = 0;
+function createPanel() {
+  panel = new BrowserWindow({
+    width: 380, height: 600, frame: false, resizable: false, skipTaskbar: true, show: false, alwaysOnTop: true,
+    backgroundColor: '#0f172a', webPreferences: { preload: path.join(__dirname, 'preload.js') },
+  });
+  panelLoaded = new Promise(r => panel.webContents.once('did-finish-load', r));
+  panel.loadURL('app://buddy/src/panel/panel.html');
+  logConsole(panel, 'panel');
+  panel.on('blur', () => { if (!SNAPSHOT) { panel.hide(); panelHiddenAt = Date.now(); } });
+  panel.on('close', e => { if (!quitting) { e.preventDefault(); panel.hide(); } });
+}
+function showPanel() {
+  const tb = tray && !tray.isDestroyed() ? tray.getBounds() : null;
+  const area = screen.getDisplayNearestPoint(tb && tb.width ? { x: tb.x, y: tb.y } : screen.getCursorScreenPoint()).workArea;
+  panel.setBounds(panelBounds(tb, area, 380, 600));
+  panel.show(); panel.focus();
+  refreshUsage();
+}
+function togglePanel() {
+  if (panel.isVisible()) return panel.hide();
+  if (Date.now() - panelHiddenAt < 300) return; // this click is what blurred it
+  showPanel();
+}
+let usageAt = 0;
+function refreshUsage() {
+  if (status.codex !== 'ready' || Date.now() - usageAt < 60_000) return Promise.resolve();
+  usageAt = Date.now();
+  return brain.rateLimits().then(r => { status.usage = usageLine(r); statusChanged(); });
+}
+
 const toOverlays = (channel, data) => { for (const { win } of overlays.values()) if (!win.isDestroyed()) win.webContents.send(channel, data); };
 const toEngine = (channel, data) => engine && !engine.isDestroyed() && engine.webContents.send(channel, data);
 const broadcast = (channel, data) => { for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send(channel, data); };
-function statusChanged() { refreshTray(); broadcast('status', { ...status }); }
+function statusChanged() { refreshTray(); broadcast('status', { ...status }); maybeSnapshot(); }
 
 // ---------- cursor tracking ----------
 let pointingDisplay = null, lastCursorKey = '';
@@ -218,6 +252,7 @@ async function runTurn(text, screens, turn) {
     toEngine('speak-end');
     log(`answer (${r.status}, first token ${r.firstDeltaMs}ms, total ${r.totalMs}ms): ${r.text}`);
     history.add({ user: text, assistant: (r.text || '').replace(/\[POINT:[^\]]*\]/gi, '').trim(), at: new Date().toISOString() });
+    broadcast('history', history.list());
   } catch (err) {
     log(`turn failed: ${err.message}`);
     if (turn === turnSeq) { toEngine('stop-speech'); showHint(turnFailureHint(err)); }
@@ -266,6 +301,7 @@ ipcMain.on('engine-ready', (_e, { name, device }) => {
   if (name === 'stt' || !status.device) status.device = device;
   statusChanged(); maybeSelftest();
 });
+ipcMain.on('engine-voices', (_e, voices) => { status.voices = voices; statusChanged(); });
 ipcMain.on('engine-error', (_e, { name, message }) => { status[name] = 'error'; log(`${name} failed: ${message}`); statusChanged(); });
 
 // ---------- codex supervisor ----------
@@ -279,7 +315,7 @@ function setCodex(state, detail = '') {
 function startCodex() {
   clearTimeout(codexRetryTimer); codexRetryTimer = null;
   setCodex(codexAttempt ? 'restarting' : 'starting');
-  brain.start().then(() => { codexReadyAt = Date.now(); setCodex('ready', brain.model); maybeSelftest(); }, codexFailed);
+  brain.start().then(() => { codexReadyAt = Date.now(); status.models = brain.models; setCodex('ready', brain.model); maybeSelftest(); }, codexFailed);
 }
 function codexFailed(err) {
   if (codexReadyAt && Date.now() - codexReadyAt >= 60_000) codexAttempt = 0;
@@ -303,10 +339,18 @@ ipcMain.handle('settings:get', () => store.get());
 ipcMain.handle('settings:set', (_e, patch) => store.set(patch));
 ipcMain.handle('status:get', () => ({ ...status }));
 ipcMain.handle('history:get', () => history.list());
-ipcMain.handle('history:clear', () => { history.clear(); return []; });
+ipcMain.handle('history:clear', () => { history.clear(); broadcast('history', []); return []; });
 ipcMain.handle('open-log', () => shell.openPath(logFile));
 ipcMain.handle('codex:recheck', () => recheckCodex());
 ipcMain.handle('codex:rate-limits', () => brain.rateLimits());
+ipcMain.handle('voice:preview', () => new Promise(resolve => {
+  const done = (_e, d) => { clearTimeout(timer); resolve(d); };
+  const timer = setTimeout(() => { ipcMain.removeListener('preview-done', done); resolve({ error: 'timed out' }); }, 15_000);
+  ipcMain.once('preview-done', done);
+  toEngine('preview', { text: "Hi, I'm Buddy." });
+}));
+ipcMain.handle('onboarding:open', () => { openOnboarding?.(); });
+ipcMain.handle('app:quit', () => app.quit());
 
 // Every setting applies live.
 function onSettingsChange(keys, s) {
@@ -327,21 +371,10 @@ function refreshTray() {
   if (!tray) return;
   const settings = store.get(), keyLabel = HOTKEY_LABELS[settings.hotkey];
   const hint = hintFor(status, settings), allReady = !hint;
-  const label = name => status[name] === 'downloading' ? `downloading ${status[`${name}Pct`]}%` : status[name] === 'ready' && status.device ? `ready (${status.device})` : status[name];
   tray.setToolTip(allReady ? `Cursor Buddy: hold ${keyLabel} and talk` : `Cursor Buddy: ${hint}`);
-  const models = brain?.models?.length ? brain.models : [settings.model];
-  const voices = [['af_heart', 'Heart (US F)'], ['af_bella', 'Bella (US F)'], ['am_michael', 'Michael (US M)'], ['am_fenrir', 'Fenrir (US M)'], ['bf_emma', 'Emma (UK F)'], ['bm_george', 'George (UK M)']];
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: allReady ? `Hold ${keyLabel} and talk` : 'Warming up…', enabled: false },
-    { label: `Codex: ${status.codex}${status.codex === 'ready' ? ` (${status.codexDetail})` : ''}`, enabled: false },
-    { label: `Speech-to-text: ${label('stt')}`, enabled: false },
-    { label: `Voice: ${label('tts')}`, enabled: false },
-    { type: 'separator' },
-    { label: 'Model', submenu: models.map(m => ({ label: m, type: 'radio', checked: m === settings.model, click: () => store.set({ model: m }) })) },
-    { label: 'Fast tier (uses more allowance)', type: 'checkbox', checked: settings.fast, click: i => store.set({ fast: i.checked }) },
-    { label: 'Voice', submenu: voices.map(([id, name]) => ({ label: name, type: 'radio', checked: id === settings.voice, click: () => store.set({ voice: id }) })) },
-    { label: 'Forget conversation', click: () => history.clear() },
-    { type: 'separator' },
+    { label: 'Settings…', click: showPanel },
+    { label: 'Setup…', click: () => openOnboarding?.() },
     { label: 'Open log', click: () => shell.openPath(logFile) },
     { label: 'Quit', click: () => app.quit() },
   ]));
@@ -375,6 +408,39 @@ async function maybeSelftest() {
   app.quit();
 }
 
+// ---------- snapshot ----------
+// --snapshot: boot without hotkey or overlays, render each window with real status to
+// test-results/<name>.png, then quit. BUDDY_SNAPSHOT_SET (JSON) goes through the panel's settings:set
+// first and BUDDY_SNAPSHOT_PREVIEW=1 plays the voice preview. Onboarding adds itself to SNAPSHOTS.
+const SNAPSHOTS = [['panel.png', async () => {
+  await panelLoaded;
+  await refreshUsage().catch(() => {});
+  showPanel();
+  const set = process.env.BUDDY_SNAPSHOT_SET;
+  if (set) log(`snapshot settings:set -> ${JSON.stringify(await panel.webContents.executeJavaScript(`window.buddy.invoke('settings:set', ${JSON.stringify(JSON.parse(set))})`))}`);
+  if (process.env.BUDDY_SNAPSHOT_PREVIEW) log(`snapshot voice:preview -> ${JSON.stringify(await panel.webContents.executeJavaScript("window.buddy.invoke('voice:preview')"))}`);
+  log(`snapshot panel lists ${await panel.webContents.executeJavaScript("`${document.getElementById('model').length} models, ${document.getElementById('voice').length} voices`")}`);
+  return panel;
+}]];
+let snapshotStarted = false;
+const settled = () => ['ready', 'not-installed', 'signed-out', 'error'].includes(status.codex) && ['ready', 'error'].includes(status.stt) && ['ready', 'error'].includes(status.tts);
+async function maybeSnapshot(force) {
+  if (!SNAPSHOT || snapshotStarted || !store || (!force && !settled())) return;
+  snapshotStarted = true;
+  const dir = app.isPackaged ? path.join(app.getPath('userData'), 'test-results') : path.join(ROOT, 'test-results');
+  fs.mkdirSync(dir, { recursive: true });
+  for (const [name, open] of SNAPSHOTS) {
+    try {
+      const win = await open();
+      await new Promise(r => setTimeout(r, 1500));
+      const out = path.join(dir, name);
+      fs.writeFileSync(out, (await win.webContents.capturePage()).toPNG());
+      log(`snapshot written: ${out}`);
+    } catch (err) { log(`snapshot ${name} failed: ${err.message}`); }
+  }
+  app.quit();
+}
+
 // ---------- boot ----------
 if (primary) app.whenReady().then(async () => {
   store = createStore(app.getPath('userData'));
@@ -396,7 +462,12 @@ if (primary) app.whenReady().then(async () => {
   store.on('change', onSettingsChange);
 
   createEngine();
-  if (!SELFTEST) {
+  if (SNAPSHOT) {
+    tray = new Tray(nativeImage.createFromPath(path.join(ROOT, 'assets', 'icon.png')));
+    refreshTray();
+    createPanel();
+    setTimeout(() => maybeSnapshot(true), 90_000);
+  } else if (!SELFTEST) {
     createOverlays();
     screen.on('display-added', createOverlays);
     screen.on('display-removed', createOverlays);
@@ -404,6 +475,8 @@ if (primary) app.whenReady().then(async () => {
     setInterval(trackCursor, 16);
     tray = new Tray(nativeImage.createFromPath(path.join(ROOT, 'assets', 'icon.png')));
     refreshTray();
+    tray.on('click', togglePanel);
+    createPanel();
     uIOhook.on('keydown', e => ptt.keydown(e.keycode));
     uIOhook.on('keyup', e => ptt.keyup(e.keycode));
     uIOhook.start();
@@ -412,4 +485,4 @@ if (primary) app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', e => e.preventDefault());
-app.on('before-quit', () => { try { uIOhook.stop(); } catch {} brain?.stop(); });
+app.on('before-quit', () => { quitting = true; try { uIOhook.stop(); } catch {} brain?.stop(); });

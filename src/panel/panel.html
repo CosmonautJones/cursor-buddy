@@ -1,0 +1,54 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Cursor Buddy</title>
+<link rel="stylesheet" href="panel.css"></head>
+<body>
+<header>
+  <svg width="22" height="22" viewBox="0 0 22 22"><path d="M3 2 L19 10 L11 12 L8 20 Z" fill="#3b82f6" stroke="#bfdbfe" stroke-width="1.2" stroke-linejoin="round"/></svg>
+  <div><h1>Cursor Buddy</h1><div id="headline" class="muted">Starting…</div></div>
+</header>
+
+<section class="card" id="status">
+  <div class="row"><span>Codex</span><span id="st-codex" class="val"></span></div>
+  <div class="row"><span>Ears</span><span id="st-stt" class="val"></span></div>
+  <div class="row"><span>Voice</span><span id="st-tts" class="val"></span></div>
+  <div class="row" id="usage-row" hidden><span>Plan usage</span><span id="st-usage" class="val"></span></div>
+</section>
+
+<section class="card">
+  <div class="row"><label for="model">Model</label><select id="model"></select></div>
+  <div class="row"><label for="fast">Fast tier <span class="muted">(uses more allowance)</span></label><input type="checkbox" id="fast"></div>
+</section>
+
+<section class="card">
+  <div class="row"><label for="voice">Voice</label><span><select id="voice"></select> <button id="preview">Preview</button></span></div>
+  <div class="row"><label for="speed">Speed <span id="speed-val" class="muted"></span></label><input type="range" id="speed" min="0.8" max="1.4" step="0.05"></div>
+</section>
+
+<section class="card">
+  <h2>Push to talk (hold)</h2>
+  <div class="radios">
+    <label class="radio"><input type="radio" name="hotkey" value="ctrl-alt"> Ctrl+Alt</label>
+    <label class="radio"><input type="radio" name="hotkey" value="right-alt"> Right Alt</label>
+    <label class="radio"><input type="radio" name="hotkey" value="ctrl-space"> Ctrl+Space</label>
+  </div>
+  <div class="muted note">Ctrl+Space: the focused app also receives the space.</div>
+</section>
+
+<section class="card">
+  <div class="row"><label for="captions">Captions</label><input type="checkbox" id="captions"></div>
+  <div class="row"><label for="alwaysShow">Always show buddy</label><input type="checkbox" id="alwaysShow"></div>
+  <div class="row"><label for="launchAtLogin">Launch at login</label><input type="checkbox" id="launchAtLogin"></div>
+</section>
+
+<section class="card grow">
+  <div class="row"><h2>Conversation</h2><button id="forget" class="link">Forget conversation</button></div>
+  <ol id="history"></ol>
+</section>
+
+<footer>
+  <button id="open-log">Open log</button>
+  <button id="setup">Run setup again</button>
+  <button id="quit">Quit</button>
+</footer>
+<script src="panel.js"></script>
+</body></html>

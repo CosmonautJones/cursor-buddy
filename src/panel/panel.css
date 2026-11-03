@@ -1,0 +1,42 @@
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  background: #0f172a; color: #e2e8f0; font: 12px/1.4 'Segoe UI', sans-serif;
+  padding: 12px; height: 100vh; overflow: hidden; user-select: none; display: flex; flex-direction: column;
+}
+#history::-webkit-scrollbar { width: 6px; }
+#history::-webkit-scrollbar-thumb { background: #334155; border-radius: 3px; }
+header { display: flex; gap: 10px; align-items: center; margin-bottom: 8px; -webkit-app-region: drag; }
+h1 { font-size: 14px; margin: 0; font-weight: 600; }
+h2 { font-size: 11px; margin: 0 0 6px; text-transform: uppercase; letter-spacing: .06em; color: #94a3b8; font-weight: 600; }
+.muted { color: #94a3b8; }
+.card { background: #1e293b; border-radius: 8px; padding: 7px 10px; margin-bottom: 7px; flex: none; }
+.card.grow { flex: 1; min-height: 60px; display: flex; flex-direction: column; }
+.row { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 23px; }
+.row h2 { margin: 0; }
+.val { color: #cbd5e1; text-align: right; }
+.val.ok { color: #4ade80; }
+.val.bad { color: #f87171; }
+select, button {
+  background: #0f172a; color: #e2e8f0; border: 1px solid #334155; border-radius: 5px;
+  font: inherit; padding: 3px 8px;
+}
+select { max-width: 190px; }
+#voice { width: 150px; }
+#preview { width: 70px; }
+button { cursor: pointer; }
+button:hover { border-color: #3b82f6; }
+button.link { border: none; background: none; color: #3b82f6; padding: 0; }
+input[type=checkbox], input[type=radio], input[type=range] { accent-color: #3b82f6; }
+input[type=range] { width: 160px; }
+.radios { display: flex; justify-content: space-between; }
+.radio { padding: 2px 0; }
+.note { margin-top: 4px; font-size: 11px; }
+#history { list-style: none; margin: 4px 0 0; padding: 0 4px 0 0; flex: 1; overflow-y: auto; }
+#history li { border-top: 1px solid #334155; padding: 5px 0; }
+#history li:first-child { border-top: none; }
+#history .u, #history .b { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+#history .u { color: #93c5fd; }
+#history .empty { color: #94a3b8; border: none; }
+footer { flex: none; display: flex; gap: 6px; justify-content: space-between; }
+footer button { flex: 1; }

@@ -47,7 +47,7 @@ Marks clear when you ask the next question, or about 9 s after Buddy stops talki
 - **Pointing is in sync with speech.** A `[POINT]` tag fires when the sentence after it *starts playing*, not when it was generated.
 - **Nothing cold on the hot path.** The Codex process starts with the app, and a fresh thread is always pre-created in the background. Whisper and Kokoro are loaded and warmed up at launch.
 - **Captures run in parallel.** Screenshots are taken during transcription.
-- **Fast tier.** Defaults to `gpt-6-luna`, low reasoning, `priority` service tier. You can change both in the tray menu.
+- **Fast tier.** Defaults to `gpt-6-luna`, low reasoning, `priority` service tier. You can change both in the control panel.
 - **Interruptible.** Pressing the hotkey again cuts off speech and the in-flight turn immediately.
 
 ## Setup
@@ -68,8 +68,12 @@ The first launch downloads about 600 MB of speech models (Whisper small.en + Kok
 
 A blue triangle now rides next to your cursor. Hold **Ctrl+Alt** and talk; a waveform shows it's listening. Release, and it thinks (spinner), talks, and points.
 
-### Tray menu
-Model picker (anything your plan offers with image input), Fast tier toggle, six voices, *Forget conversation*, *Open log*, and Quit.
+### Control panel
+Left-click the tray icon to open it (right-click for Settings…, Setup…, Open log and Quit). It shows live status for Codex, ears (Whisper) and voice (Kokoro) plus your plan usage, and has the model picker (anything your plan offers with image input), the Fast tier toggle, every Kokoro voice with a speed slider and **Preview**, the push-to-talk choice (Ctrl+Alt, Right Alt or Ctrl+Space), captions / always-show buddy / launch at login, the last 20 exchanges with *Forget conversation*, and Open log / Run setup again / Quit.
+
+![control panel](test-results/panel.png)
+
+`npx electron . --snapshot` boots without the hotkey or overlays, waits for everything to warm up and writes `test-results/panel.png`. `BUDDY_SNAPSHOT_SET='{"speed":1.2}'` sends that patch through the panel's `settings:set` first (it is saved to `settings.json`), and `BUDDY_SNAPSHOT_PREVIEW=1` plays the voice preview.
 
 ### Self-test
 ```powershell
@@ -92,6 +96,7 @@ npm run probe     # Codex streaming latency on a synthetic screenshot
 | `src/engine/*` | Hidden window: mic via AudioWorklet @16 kHz, Whisper + Kokoro in Web Workers on WebGPU, gapless queued playback |
 | `src/overlay/overlay.js` | Canvas buddy: spring-follows cursor, waveform/spinner states, bezier-arc flight with label bubble |
 | `src/overlay/marks.js` | Animated annotations and the auto-laid-out whiteboard sketch card |
+| `src/panel/*` | Control panel window (status, settings, history) next to the tray icon |
 
 ## Privacy and limits
 

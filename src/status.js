@@ -31,4 +31,31 @@ function turnFailureHint(err) {
   return 'Codex error, see tray > Open log';
 }
 
-module.exports = { hintFor, micHint, turnFailureHint };
+// Plan usage from account/rateLimits/read, e.g. 'Plus plan: 12% of 5h, 40% of week'; '' when unknown.
+function usageLine(r) {
+  const rl = r?.rateLimitsByLimitId?.codex || r?.rateLimits;
+  const win = w => {
+    if (!w || typeof w.usedPercent !== 'number') return '';
+    const m = w.windowDurationMins;
+    const span = m === 10080 ? 'week' : m >= 1440 ? `${Math.round(m / 1440)}d` : m ? `${Math.round(m / 60)}h` : 'window';
+    return `${w.usedPercent}% of ${span}`;
+  };
+  const parts = [win(rl?.primary), win(rl?.secondary)].filter(Boolean);
+  if (!parts.length) return '';
+  const plan = rl.planType && rl.planType !== 'unknown' ? `${rl.planType[0].toUpperCase()}${rl.planType.slice(1)} plan: ` : '';
+  return plan + parts.join(', ');
+}
+
+// Panel placement next to the tray icon, kept inside the work area.
+function panelBounds(tray, area, width, height) {
+  const gap = 8;
+  const hasTray = tray && tray.width > 0;
+  let x = hasTray ? Math.round(tray.x + tray.width / 2 - width / 2) : area.x + area.width - width - gap;
+  let y = !hasTray ? area.y + area.height - height - gap
+    : tray.y > area.y + area.height / 2 ? tray.y - height - gap : tray.y + tray.height + gap;
+  x = Math.max(area.x + gap, Math.min(area.x + area.width - width - gap, x));
+  y = Math.max(area.y + gap, Math.min(area.y + area.height - height - gap, y));
+  return { x, y, width, height };
+}
+
+module.exports = { hintFor, micHint, turnFailureHint, usageLine, panelBounds };

@@ -13,6 +13,7 @@ function workerStatus(name, w, model) {
   return new Promise(resolve => {
     w.addEventListener('message', ({ data }) => {
       if (data.type === 'progress') buddy.send('engine-progress', { name, file: data.file, pct: data.pct });
+      if (data.type === 'ready' && data.voices) buddy.send('engine-voices', data.voices);
       if (data.type === 'ready') { readiness[name] = true; log(`${name} ready on ${data.device}`); buddy.send('engine-ready', { name, device: data.device }); resolve(); }
       if (data.type === 'error' && !readiness[name]) { log(`${name} load error: ${data.message}`); buddy.send('engine-error', { name, message: data.message }); }
     });
@@ -102,7 +103,7 @@ buddy.on('stop-speech', () => {
 buddy.on('settings', s => { settings = { ...settings, ...s }; });
 
 tts.addEventListener('message', ({ data }) => {
-  if (data.type !== 'audio' && data.type !== 'error') return;
+  if ((data.type !== 'audio' && data.type !== 'error') || data.id < 0) return; // negative ids: selftest / preview
   synthBusy = false;
   const item = queue.find(q => q.id === data.id);
   if (data.gen !== gen || !item) { pump(); return; }
@@ -148,15 +149,39 @@ function maybeDone() {
   if (turnEnded && playing === 0 && queue.length === 0) { turnEnded = false; buddy.send('speech-done'); }
 }
 
+// One-off synthesis outside the turn queue (selftest, voice preview).
+let oneOffId = 0;
+function synthOnce(text, opts) {
+  const id = --oneOffId;
+  return new Promise(resolve => {
+    const h = ({ data }) => { if (data.id === id) { tts.removeEventListener('message', h); resolve(data); } };
+    tts.addEventListener('message', h);
+    tts.postMessage({ type: 'speak', id, gen: -1, text, ...opts });
+  });
+}
+
+// Panel "Preview": speak with the current voice and speed, outside the turn queue.
+buddy.on('preview', async ({ text }) => {
+  if (!readiness.tts) return buddy.send('preview-done', { error: 'voice not ready' });
+  const t0 = performance.now();
+  const audio = await synthOnce(text, { voice: settings.voice, speed: settings.speed });
+  const ms = Math.round(performance.now() - t0);
+  if (audio.type === 'error') { log(`voice preview failed: ${audio.message}`); return buddy.send('preview-done', { error: audio.message }); }
+  log(`voice preview ${ms}ms (${settings.voice} x${settings.speed})`);
+  const buf = out.createBuffer(1, audio.pcm.length, audio.rate);
+  buf.copyToChannel(audio.pcm, 0);
+  const src = out.createBufferSource();
+  src.buffer = buf; src.connect(out.destination);
+  sources.add(src); src.onended = () => sources.delete(src);
+  src.start();
+  buddy.send('preview-done', { ms, seconds: +buf.duration.toFixed(2) });
+});
+
 // ---------- self test (no mic, no speakers needed) ----------
 buddy.on('selftest', async () => {
   const phrase = 'Hey buddy, where is the save button on this screen?';
   const t0 = performance.now();
-  const audio = await new Promise(resolve => {
-    const h = ({ data }) => { if (data.id === -1) { tts.removeEventListener('message', h); resolve(data); } };
-    tts.addEventListener('message', h);
-    tts.postMessage({ type: 'speak', id: -1, gen: -1, text: phrase, voice: settings.voice });
-  });
+  const audio = await synthOnce(phrase, { voice: settings.voice });
   const ttsMs = Math.round(performance.now() - t0);
   // Resample 24k -> 16k for Whisper.
   const ratio = audio.rate / 16000, n = Math.floor(audio.pcm.length / ratio), pcm16 = new Float32Array(n);
