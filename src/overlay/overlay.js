@@ -17,7 +17,8 @@ let target = null;   // {x, y, label, step, id, action}: action = flown to for a
 let releaseAt = 0;   // an action target lets the buddy go home at this time, unless another action comes first
 let settings = { captions: true, alwaysShow: true, access: 'ask', mode: 'buddy', badge: 'B', motion: 'full', buddyStyle: 'cursor', boardVisible: false };
 let plan = null;     // {title, steps, t0, leaveAt} while a plan waits for its one approval; or a text card {title, lines, foot, tone, t0}
-let caption = null;  // {role, phrases: [{text, t0}], updatedAt, hold, leaveAt}: one phrase per spoken segment
+let caption = null;  // {role, phrases: [{text, t0, tints}], updatedAt, hold, leaveAt}: one phrase per spoken segment
+let ripples = [];    // gesture demo press/release rings: {x, y, t0, color}
 let lesson = null;   // {state, goal, step, total, title, done[]} while a lesson runs
 let steps = null;    // {done, total} during an Autopilot or approved-plan loop (step dots under the face)
 let idleAt = 0, quietSince = -Infinity, bodyAlpha = 1, lastNow = 0;
@@ -64,11 +65,19 @@ buddy.on('settings', s => {
 buddy.on('caption', c => {
   if (!c || !c.text) return;
   const now = performance.now(), same = c.append && caption && !caption.leaveAt && caption.role === c.role;
-  const phrases = same ? [...caption.phrases, { text: c.text, t0: now }].slice(-4) : [{ text: c.text, t0: now }];
+  const ph = { text: String(c.text).replace(/\s+/g, ' ').trim(), t0: now, tints: [] }; // wrapLines lines are substrings of text
+  const phrases = same ? [...caption.phrases, ph].slice(-4) : [ph];
   if (!same) unpop('caption');
   caption = { role: c.role, phrases, updatedAt: now, hold: c.hold || (same ? caption.hold : 0) };
 });
 buddy.on('caption-clear', () => { if (caption && !caption.leaveAt) caption.leaveAt = performance.now(); });
+// Caption <-> mark linking (SPEC §10.7): as a mark shows, the words of the phrase being spoken that name it take the
+// mark's colour, and keep it while that phrase shows. No transition (calm by design).
+function tintCaption(label, color) {
+  if (!caption || caption.leaveAt || caption.role !== 'buddy' || !label) return;
+  const ph = caption.phrases[caption.phrases.length - 1], s = tintSpan(ph.text, label);
+  if (s && !ph.tints.some(t => t.start < s[1] && s[0] < t.end)) ph.tints.push({ start: s[0], end: s[1], color });
+}
 buddy.on('lesson', l => { lesson = l; });
 buddy.on('plan-pending', p => { unpop('plan'); plan = { ...p, t0: performance.now() }; });
 buddy.on('action-clear', () => { if (plan && !plan.leaveAt) plan.leaveAt = performance.now(); });
@@ -79,6 +88,7 @@ buddy.on('mark-step', s => { if (target && target.id === s.id) target.step = s.s
 buddy.on('point-clear', letGo);
 
 function pointAt(p) {
+  if (p.demo && calm()) p = { ...p, demo: null, arriveId: p.arriveId ?? p.demo.arriveId }; // calm: no glide, the arrival is at once
   const from = body.visible ? { x: body.x, y: body.y } : cursor ? { x: cursor.x + OFFSET.x, y: cursor.y + OFFSET.y } : { x: p.x, y: p.y };
   forgetPoint(true); releaseAt = 0;
   target = p; startFlight(from, { x: p.x, y: p.y }, false);
@@ -100,6 +110,7 @@ const wrapAngle = a => Math.atan2(Math.sin(a), Math.cos(a));
 function update(now, dt) {
   body.fade = 1;
   if (target?.action && releaseAt && now >= releaseAt) letGo();
+  if (demoStep(now, dt)) return;
   const home = cursor && { x: cursor.x + OFFSET.x, y: cursor.y + OFFSET.y };
   if (flight) {
     const to = flight.back ? home : flight.to;
@@ -138,6 +149,49 @@ function update(now, dt) {
   } else body.visible = false;
 }
 const arrived = () => !flight || flight.done;
+
+// Gesture demo (SPEC §10.7): once the buddy has landed on the path's start it presses (scale 0.92 + a 12 px ring
+// ripple), glides along the path (motion.js demoAt: the trail in marks.js shares the same eased progress),
+// releases (ripple), holds, then: 'home' flies back to the cursor (a demo arrow), 'start' back to the drag's start
+// (an asked DRAG, its pill still waiting), 'end' stays on the drop point and tells main it may fire (flight-arrived).
+// d: {pts, cum, tl, color, after, arriveId, t0}. Returns true while it drives the buddy.
+function demoStep(now, dt) {
+  const d = target?.demo;
+  if (!d || (d.t0 == null && !(flight && flight.done && !flight.back))) return false;
+  if (d.t0 == null) { d.t0 = now; flight = null; ripples.push({ x: d.pts[0][0], y: d.pts[0][1], t0: now, color: d.color }); }
+  const el = now - d.t0, st = M.demoAt(d.tl, el), p = M.alongPath(d.pts, st.u, d.cum);
+  if (st.phase !== 'press' && st.phase !== 'glide' && !d.released) { d.released = true; ripples.push({ x: p[0], y: p[1], t0: now, color: d.color }); }
+  body.x = p[0]; body.y = p[1]; body.vx = body.vy = 0; body.visible = true;
+  body.angle += (REST - body.angle) * Math.min(1, dt / 70); body.scale = 1 - 0.08 * st.down;
+  if (st.phase !== 'done') return true;
+  target.demo = null; body.scale = 1;
+  if (d.after === 'end') { target.x = p[0]; target.y = p[1]; if (d.arriveId != null) buddy.send('flight-arrived', { id: d.arriveId }); }
+  else if (d.after === 'start') startFlight({ x: body.x, y: body.y }, { x: target.x, y: target.y }, false);
+  else letGo();
+  return true;
+}
+// Starts a demo arrow's glide (marks.js): null when the buddy is busy elsewhere or calm (a plain arrow then).
+// Returns the demo's state each frame: {phase: 'fly'|press|glide|release|hold|done, u, down}, or null once lost.
+function startDemo({ pts, cum, color }) {
+  if (calm() || target || !pts || pts.length < 2) return null;
+  const d = { pts, cum: cum || M.polyLengths(pts), tl: M.demoTimeline(pts), color, after: 'home', t0: null };
+  pointAt({ x: pts[0][0], y: pts[0][1], demo: d });
+  return () => (target?.demo !== d && d.t0 == null ? null : d.t0 == null ? { phase: 'fly', u: 0, down: 0 } : target?.demo === d ? M.demoAt(d.tl, performance.now() - d.t0) : { phase: 'done', u: 1, down: 0 });
+}
+const demoing = () => !!target?.demo?.t0;
+function drawRipples(now) {
+  const d = target?.demo;
+  if (d && d.t0 != null) { // pressed: a soft contact disc under the tip, so the hold reads while it glides
+    const down = M.demoAt(d.tl, now - d.t0).down;
+    if (down > 0) { g.save(); g.globalAlpha = 0.28 * down; g.fillStyle = d.color || T.accent; g.beginPath(); g.arc(body.x, body.y, 10, 0, Math.PI * 2); g.fill(); g.restore(); }
+  }
+  ripples = ripples.filter(r => now - r.t0 < 320);
+  for (const r of ripples) {
+    const u = (now - r.t0) / 320;
+    g.save(); g.globalAlpha = 0.9 * (1 - u); g.strokeStyle = r.color || T.accent; g.lineWidth = 3;
+    g.beginPath(); g.arc(r.x, r.y, 4 + 12 * easeOut(u), 0, Math.PI * 2); g.stroke(); g.restore();
+  }
+}
 
 // The pointer: a short, fat, rounded triangle 24 px tall with its tip (the hotspot) at the origin.
 const PTR = [[0, 0], [0, 24], [17, 16]], PTR_R = [1.6, 3.2, 3.2], PTR_C = [17 / 3, 40 / 3];
@@ -328,7 +382,8 @@ function captionGroup(x, y, alpha, capA, now, below) {
     const newest = wrapLines(m, last.text, maxW, maxLines, { balance: true });
     const prev = ph.length > 1 ? ph[ph.length - 2] : null, room = maxLines - newest.length;
     const older = prev && room > 0 ? wrapLines(m, prev.text, maxW, room, { balance: true }) : [];
-    rows = [...older.map(t => ({ t, old: true })), ...newest.map(t => ({ t }))];
+    const oldRuns = prev ? spanRuns(older, prev.text, prev.tints) : [], newRuns = spanRuns(newest, last.text, last.tints);
+    rows = [...older.map((t, i) => ({ t, old: true, runs: oldRuns[i] })), ...newest.map((t, i) => ({ t, runs: newRuns[i] }))];
   }
   const track = lesson ? trackerParts() : null;
   const tw = track ? partsWidth(track) + P.padX * 2 : 0, th = track ? 16 + P.padY * 2 : 0;
@@ -356,7 +411,12 @@ function captionGroup(x, y, alpha, capA, now, below) {
       rows.forEach((row, i) => {
         g.save();
         g.globalAlpha *= row.old ? 1 - 0.45 * e : e;
-        g.fillStyle = color; g.fillText(row.t, r.x + P.padX, by + P.padY + lh * i + lh / 2 + 1 + (row.old ? 0 : 4 * (1 - e)));
+        const ty = by + P.padY + lh * i + lh / 2 + 1 + (row.old ? 0 : 4 * (1 - e));
+        if (row.runs.length < 2 && !row.runs[0]?.color) { g.fillStyle = color; g.fillText(row.t, r.x + P.padX, ty); }
+        else { // tinted words: the same line, drawn run by run
+          let tx = r.x + P.padX;
+          for (const run of row.runs) { g.fillStyle = run.color || color; g.fillText(run.t, tx, ty); tx += m(run.t); }
+        }
         g.restore();
       });
     });
@@ -667,6 +727,7 @@ function drawScene(now) {
   g.globalAlpha = 1;
   g.clearRect(0, 0, innerWidth, innerHeight);
   buddyInk.draw(now);
+  drawRipples(now);
   buddyTracer.draw(g, now);
   buddyGhost.draw(now);
   const capA = captionAlpha(now);
@@ -696,9 +757,9 @@ function drawScene(now) {
   if (hint && !target) pill(x, y, [...(flags.blocked ? [{ dot: T.danger }] : []), { text: hint }], undefined, 12, now);
 }
 
-buddyInk.init(g, { pill, reserve, forget, labelRects, calm, box: () => buddyBox, plate, drawParts, partsWidth, pop });
+buddyInk.init(g, { pill, reserve, forget, labelRects, calm, box: () => buddyBox, plate, drawParts, partsWidth, pop, shown: tintCaption, demo: startDemo });
 buddyGhost.init(g, {
   pill, forget, reserve, box: () => buddyBox, arrived, calm, captioned: () => !!caption && !caption.leaveAt && caption.role === 'buddy', anchor: () => (body.visible ? { x: body.x, y: body.y } : cursor),
-  fly: p => pointAt({ ...p, action: true }), release: () => { if (target?.action) releaseAt = performance.now() + RELEASE_MS; },
+  fly: p => pointAt({ ...p, action: true }), demoing, release: () => { if (target?.action) releaseAt = performance.now() + RELEASE_MS; },
 });
 (function loop(now) { draw(now); requestAnimationFrame(loop); })(performance.now());

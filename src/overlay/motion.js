@@ -82,7 +82,27 @@
     return s.x;
   }
 
-  const api = { springStep, settled, breath, follow, polyLengths, partialPolyline, drawMs, stagger, easeOutQuint, catmullRom, pulse, springIn };
+  // Gesture demo (SPEC §10.7): the buddy, already at the path's start, presses (150 ms), glides along it at 260 px/s
+  // (900-2200 ms), releases (150 ms) and holds (400 ms). Phase start times in ms from the press.
+  function demoTimeline(pts) {
+    const cum = polyLengths(pts || []), len = cum[cum.length - 1] || 0;
+    const press = 150, glide = Math.round(clamp((len / 260) * 1000, 900, 2200)), release = 150, hold = 400;
+    return { len, press, glide, release, hold, glideAt: press, releaseAt: press + glide, holdAt: press + glide + release, total: press + glide + release + hold };
+  }
+  // The point a fraction t (0..1, by length) along a polyline.
+  const alongPath = (pts, t, cum) => { const p = partialPolyline(pts, clamp(t, 0, 1), cum); return p[p.length - 1].slice(); };
+  // Where a demo is el ms after its press: phase, u (glide progress 0..1, eased in and out: the trail and the
+  // pointer share it) and down (0..1, how pressed the pointer is: scale 1 - 0.08 * down).
+  function demoAt(tl, el) {
+    const ease = x => 0.5 - 0.5 * Math.cos(Math.PI * clamp(x, 0, 1));
+    const u = ease((el - tl.glideAt) / tl.glide);
+    if (el < tl.glideAt) return { phase: 'press', u: 0, down: clamp(el / tl.press, 0, 1) };
+    if (el < tl.releaseAt) return { phase: 'glide', u, down: 1 };
+    if (el < tl.holdAt) return { phase: 'release', u: 1, down: 1 - (el - tl.releaseAt) / tl.release };
+    return { phase: el < tl.total ? 'hold' : 'done', u: 1, down: 0 };
+  }
+
+  const api = { springStep, settled, breath, follow, polyLengths, partialPolyline, drawMs, stagger, easeOutQuint, catmullRom, pulse, springIn, demoTimeline, alongPath, demoAt };
   globalThis.buddyMotion = api;
   if (typeof module !== 'undefined') module.exports = api;
 })();

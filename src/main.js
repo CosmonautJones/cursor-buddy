@@ -15,17 +15,18 @@ const { createStore, createHistory, snapshotHistory } = require('./settings');
 const { createHotkey } = require('./hotkey');
 const { pathLength, inkThumbnail } = require('./ink');
 const { busyGrid, zoomSource, cropRect } = require('./overlay/layout');
+const { demoTimeline } = require('./overlay/motion');
 const { actionPoint, actionLabel, pillText, fireAt, classifyReply, createActLoop, actGoalText, planGoalText, lineCount } = require('./actions');
 const { LEVELS, LEVEL_NAMES, riskOf, decide, stepMatches, levelCommand, typeRefusal, splitTasks } = require('./policy');
 const { MODES, MODE_IDS, modeFor, modeCommand } = require('./modes');
 const { createInput, pasteText, winText } = require('./input');
 const { AgentManager, validateAgentFolder, firstSentences, reviewIntent, gitDiff, reviewText } = require('./agents');
-const { teachIntent, isHowTo, teachCommand, createLesson, frameDiff, grayscale, shouldAutoCheck } = require('./teach');
+const { teachIntent, isHowTo, teachCommand, createLesson, frameDiff, grayscale, shouldAutoCheck, AUTO } = require('./teach');
 const vault = require('./vault');
 const { createEventLog, categorize, redactLog, localDate } = require('./events');
 const { aggregate, weeklyRollup, sampleEvents } = require('./insights');
 const { zip } = require('./zip');
-const { reminderIntent, cancelReminderIntent, reminderSpeech, reminderLine, clipboardIntent, summarizeIntent, replyIntent, recallIntent } = require('./intents');
+const { replayIntent, keepIntent, clearIntent, nextIntent, reminderIntent, cancelReminderIntent, reminderSpeech, reminderLine, clipboardIntent, summarizeIntent, replyIntent, recallIntent } = require('./intents');
 const { createReminders } = require('./reminders');
 
 const ROOT = path.join(__dirname, '..');
@@ -347,7 +348,61 @@ function withCrop(raw, mapped, screens) {
 }
 
 let clearMarksTimer = null;
-function clearMarks() { clearTimeout(clearMarksTimer); toOverlays('marks-clear'); }
+// Drawings that outlive their answer (SPEC §10.7). marksTurn: the turn whose marks are up (null: none); held: a
+// confirmed press dimmed them until the transcript says what to do; kept: Learner mode keeps them up after the
+// answer (no 9 s fade) until the user moves on; pinned ("keep it") ones the overlay keeps until a clear-all.
+const KEEP_MS = 10 * 60_000;
+let marksTurn = null, marksHeld = false, marksKept = false, keepTimer = null, pinTimer = null, lastDrawing = null;
+function clearMarks(all = false) {
+  clearTimeout(clearMarksTimer); clearTimeout(keepTimer);
+  if (marksHeld) log('marks: held, then cleared');
+  marksTurn = null; marksHeld = false; marksKept = false;
+  if (all) { clearTimeout(pinTimer); pinTimer = null; }
+  toOverlays('marks-clear', all ? { all: true } : undefined);
+  syncWatch();
+}
+// A confirmed press: the marks dim to 55 % and stop fading while the user talks.
+function holdMarks() { clearTimeout(clearMarksTimer); clearTimeout(keepTimer); marksHeld = true; toOverlays('marks-hold'); log('marks: held (press)'); }
+// A press that came to nothing (too short, cancelled, no words): the marks come back as they were.
+function unholdMarks() {
+  if (!marksHeld) return;
+  marksHeld = false; toOverlays('marks-unhold'); log('marks: restored');
+  if (marksTurn != null) afterSpeechMarks();
+}
+// The answer is over: marks fade 9 s later, or in Learner mode stay up (10 minutes at most) until the user moves on.
+function afterSpeechMarks() {
+  clearTimeout(clearMarksTimer); clearTimeout(keepTimer);
+  if (!modeFor(store.get().mode).keepMarks) { marksKept = false; clearMarksTimer = setTimeout(clearMarks, 9000); }
+  else if (marksTurn != null) { marksKept = true; keepTimer = setTimeout(clearMarks, KEEP_MS); }
+  syncWatch();
+}
+// The transcript of a press that held marks is not a drawing command: a new question clears them as before; in
+// Learner mode they stay (at 100 %) until the new answer's first marks arrive.
+function settleHeld() {
+  if (!marksHeld) return;
+  if (modeFor(store.get().mode).keepMarks && marksTurn != null) { marksHeld = false; toOverlays('marks-unhold'); log('marks: held, kept up for Learner'); afterSpeechMarks(); }
+  else clearMarks();
+}
+// "keep it": the live marks are pinned (max 8) for 10 minutes; "clear it" or a new "keep it" ends them sooner.
+function pinMarks() {
+  const any = marksTurn != null;
+  marksHeld = false; marksKept = false; marksTurn = null; clearTimeout(clearMarksTimer); clearTimeout(keepTimer); syncWatch();
+  if (!any) { toOverlays('marks-unhold'); return say(HINTS.nothingKeep); }
+  toOverlays('marks-pin'); log('marks: pinned');
+  clearTimeout(pinTimer); pinTimer = setTimeout(() => { pinTimer = null; toOverlays('marks-clear', { all: true }); }, KEEP_MS);
+  setMode('idle');
+}
+// "show me again": the last turn that drew, re-queued as it was spoken (fresh ids, same staged timing): no model
+// call, no screenshot. Focus mode shows the captions only (the engine is muted there).
+function replayDrawing(turn) {
+  clearMarks(); clearPoint();
+  if (!lastDrawing) return say(HINTS.nothingAgain);
+  let n = 0;
+  const fresh = v => v && { ...v, id: `${turn}.r${++n}` };
+  log(`replay: ${lastDrawing.length} segments, ${lastDrawing.reduce((k, d) => k + d.marks.length + (d.point ? 1 : 0), 0)} visuals`);
+  for (const d of lastDrawing) toEngine('speak', { text: d.text, point: fresh(d.point), marks: d.marks.map(fresh), turn });
+  toEngine('speak-end', { turn });
+}
 
 // Empty space (SPEC §10.6): each shot's busy grid, sent once per turn per display in overlay DIPs, so labels and
 // diagram cards keep off the screen's own text. Runs after the request went out (off the first-audio path).
@@ -396,7 +451,7 @@ function takeOver() {
   const unasked = act.action && act.action.decision !== 'ask';
   if (act.state === 'proposed' && !unasked) awaitApproval(); // its speech was just cut off; the reply is judged on its transcript
   else if (act.active() && (act.state !== 'awaiting' || unasked)) abortAct('hotkey press');
-  toEngine('stop-speech'); ducked = false; clearPoint(); clearMarks(); toOverlays('caption-clear');
+  toEngine('stop-speech'); ducked = false; clearPoint(); holdMarks(); toOverlays('caption-clear');
   earcon('listen-start');
   endDeep();
   brain.interrupt().catch(() => {});
@@ -408,7 +463,7 @@ function endListening() {
   listening = false;
   clearTimeout(takeOverTimer);
   const tooShort = Date.now() - listenStartedAt < CONFIRM_MS;
-  if (cancelled || tooShort) { if (ducked) { ducked = false; toEngine('unduck'); } toEngine('rec-stop', { cancel: true }); if (tookOver) toOverlays('ink-clear'); setMode(tookOver ? 'idle' : resumeMode); return; }
+  if (cancelled || tooShort) { if (ducked) { ducked = false; toEngine('unduck'); } toEngine('rec-stop', { cancel: true }); if (tookOver) { toOverlays('ink-clear'); unholdMarks(); } setMode(tookOver ? 'idle' : resumeMode); return; }
   takeOver();
   earcon('listen-end');
   const turn = turnSeq;
@@ -429,12 +484,25 @@ function endListening() {
 
 ipcMain.on('transcript', async (_e, { text, ms, error, micError, turn }) => {
   if (error) log(`stt: ${error}`);
-  if (micError) { listening = false; clearTimeout(takeOverTimer); if (ducked) { ducked = false; toEngine('unduck'); } setInk(false); toOverlays('ink-clear'); return showHint(micHint(micError) || HINTS.noMic, 2500, true); }
+  if (micError) { listening = false; clearTimeout(takeOverTimer); if (ducked) { ducked = false; toEngine('unduck'); } setInk(false); toOverlays('ink-clear'); unholdMarks(); return showHint(micHint(micError) || HINTS.noMic, 2500, true); }
   if (turn !== turnSeq) return; // a recording from before the latest press
-  if (!text) { toOverlays('ink-clear'); return mode === 'thinking' ? showHint(error ? HINTS.waking : HINTS.missed, 2500, !!error) : null; }
+  if (!text) { toOverlays('ink-clear'); unholdMarks(); return mode === 'thinking' ? showHint(error ? HINTS.waking : HINTS.missed, 2500, !!error) : null; }
   log(`heard (${ms}ms): ${text}`);
   voiceStat = { turn, transcriptMs: ms, start: releasedAt || Date.now() - (ms || 0), category: categorize(text) };
   caption('user', text);
+  // Drawing commands (SPEC §10.7), local: no model call. Not while an action waits for its yes or no; during a
+  // lesson "next" and "that's enough" keep their lesson meaning.
+  if (act.state !== 'awaiting') {
+    const local = keepIntent(text) ? 'keep' : replayIntent(text) ? 'replay' : !lesson.active() && clearIntent(text) ? 'clear' : !lesson.active() && nextIntent(text) ? 'next' : null;
+    if (local) {
+      log(`drawings: ${local}`); toOverlays('ink-clear');
+      if (local === 'keep') return pinMarks();
+      if (local === 'replay') return replayDrawing(turn);
+      clearMarks(local === 'clear'); if (local === 'clear') clearPoint();
+      return setMode('idle');
+    }
+  }
+  settleHeld();
   if (act.state === 'awaiting') {
     const reply = classifyReply(text);
     const early = listenStartedAt < actProposedAt; // the press began before the proposal was shown: not an answer to it
@@ -499,6 +567,7 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
   captionHold = opts.captionHold ? { turn, ms: opts.captionHold } : null;
   if (!opts.escalated) beginTurnStat(turn, mode, voiceStat?.turn === turn ? { transcriptMs: voiceStat.transcriptMs, start: voiceStat.start, category: voiceStat.category } : {});
   let first = true;
+  const drawn = []; // what this turn spoke and drew, for "show me again" (lastDrawing)
   // Step badges (numberSteps, but incremental): numbering starts once a second targeting visual
   // arrives, and the first one is numbered after the fact with 'mark-step'.
   let visuals = 0, firstVisual = null;
@@ -538,6 +607,7 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
         openAgentCard();
       }
       if (action) offered = true;
+      drawn.push({ text: speech, point, marks });
       toEngine('speak', { text: speech, point, marks, turn, brain: role, ...(action && { action }) });
     }
   };
@@ -578,6 +648,7 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
     if (mode.startsWith('teach-')) for (const t of lessonAnswer(mode, parser, !!cleanSpeech(r.text || parser.full || ''))) toEngine('speak', { text: t, point: null, marks: [], turn });
     if (!firstTurnDone && r.text?.trim()) { firstTurnDone = true; broadcast('first-turn', { text }); }
     toEngine('speak-end', { turn });
+    if (drawn.some(d => d.point || d.marks.length)) lastDrawing = JSON.parse(JSON.stringify(drawn)); // step numbers are final now
     log(`answer (${r.status}, first token ${r.firstDeltaMs}ms, total ${r.totalMs}ms): ${r.text}`);
     history.add({ user: mode === 'act' || mode === 'act-plan' ? `(continuing) ${opts.goal ?? act.goal}` : mode === 'review' || mode === 'recall' ? opts.said || `(${mode})` : text || `(${mode})`, assistant: cleanSpeech(r.text || ''), at: new Date().toISOString() });
     sessionTurn(history.recent(1)[0]);
@@ -677,7 +748,9 @@ ipcMain.on('seg-start', (_e, seg) => {
     o?.win.webContents.send('point', { x: seg.point.x, y: seg.point.y, label: seg.point.label, id: seg.point.id, step: seg.point.step });
   }
   if (seg.marks?.length) {
+    if (marksTurn != null && marksTurn !== seg.turn) clearMarks(); // Learner: the earlier answer's marks give way to the new ones
     clearTimeout(clearMarksTimer);
+    marksTurn = seg.turn; marksHeld = false;
     if (segCount.turn !== seg.turn) Object.assign(segCount, { turn: seg.turn, n: 0 });
     const stamp = { segMs: seg.ms || 0, seg: ++segCount.n }; // staged reveal: mark i shows at stagger(i, n, segMs)
     seg.marks.forEach((m, order) => overlays.get(m.displayId)?.win.webContents.send('mark', { ...m, ...stamp, order }));
@@ -696,9 +769,8 @@ ipcMain.on('speech-done', (_e, { turn } = {}) => {
   else return;
   clearTimeout(clearPointTimer);
   if (pointingDisplay) clearPointTimer = setTimeout(clearPoint, 2500);
-  clearTimeout(clearMarksTimer);
   toOverlays('marks-settle'); // receded marks come back to 100 % for the hold
-  clearMarksTimer = setTimeout(clearMarks, 9000);
+  afterSpeechMarks();
 });
 ipcMain.on('level', (_e, v) => toOverlays('level', v));
 ipcMain.on('log', (_e, m) => log(`[engine] ${m}`));
@@ -772,7 +844,8 @@ function proposeAction(a) {
   const flies = x != null && !['type', 'key', 'task', 'paste', 'copy', 'plan', 'level'].includes(kind) && !a.batch;
   a.gid = ++gestureSeq; a.arrivedAt = flies ? null : Date.now(); a.spokenAt = null;
   clearTimeout(arriveTimer);
-  if (flies) arriveTimer = setTimeout(() => arrived(a.gid, 'timeout'), ARRIVE_LIMIT_MS); // an overlay that never answers
+  // An overlay that never answers; a DRAG first acts itself out along its path (overlay ghost.js).
+  if (flies) arriveTimer = setTimeout(() => arrived(a.gid, 'timeout'), kind === 'drag' && x2 != null ? demoTimeline([[x, y], [x2, y2]]).total + 1500 : ARRIVE_LIMIT_MS);
   toOverlays('action-clear');
   if (kind === 'plan') overlays.get(displayId)?.win.webContents.send('plan-pending', { title: a.title, steps: a.steps });
   else if (a.batch) overlays.get(displayId)?.win.webContents.send('plan-pending', { title: label.replace(/:.*?(?= · in |$)/, ''), steps: a.batch.map(t => t.title) });
@@ -899,6 +972,7 @@ async function approveAction(by) {
   shortcut('Enter', false);
   toOverlays('action-clear');
   setInk(false);
+  if (marksKept) clearMarks(); // Learner: drawings stay until Buddy acts
   if (by === 'auto') audit('action', { outcome: 'auto', label: a.label, kind: a.kind, risky: !!a.risk?.risky, access: store.get().access });
   else {
     log(`action approved by ${by} (${a.kind}): ${a.label}`);
@@ -1087,14 +1161,17 @@ function lessonFailed() {
 
 // Cheap watcher: grayscale thumbnails of the cursor's display. A change that then settles while Buddy is
 // quiet triggers a check (shouldAutoCheck adds the 15 s gap and the 30-check budget).
+// The same watcher clears Learner mode's kept drawings once the user has done something (a change that settles);
+// a lesson owns it while one runs. Never two watchers.
 function syncWatch() {
-  if (lesson.active() && !watch) watch = { timer: setInterval(watchTick, WATCH_MS), prev: null, changedAt: null, stillSince: Date.now(), lastCheckAt: Date.now(), busy: false };
-  else if (!lesson.active()) stopWatch();
+  const kind = lesson.active() ? 'lesson' : marksKept ? 'marks' : null;
+  if (watch && watch.kind !== kind) stopWatch();
+  if (kind && !watch) watch = { kind, timer: setInterval(watchTick, WATCH_MS), prev: null, changedAt: null, stillSince: Date.now(), lastCheckAt: Date.now(), busy: false };
 }
 function stopWatch() { if (watch) clearInterval(watch.timer); watch = null; }
 async function watchTick() {
   const w = watch;
-  if (!w || w.busy || lesson.state !== 'coaching') return;
+  if (!w || w.busy || (w.kind === 'lesson' && lesson.state !== 'coaching')) return;
   w.busy = true;
   try {
     const d = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
@@ -1105,6 +1182,10 @@ async function watchTick() {
     if (w.prev && frameDiff(w.prev, frame) > DIFF_CHANGED) { w.changedAt = now; w.stillSince = now; }
     w.prev = frame;
     const busy = mode !== 'idle' || act.active();
+    if (w.kind === 'marks') {
+      if (!busy && !listening && w.changedAt != null && now - w.stillSince >= AUTO.stillMs) { log('learner: the screen changed and settled, clearing the drawings'); clearMarks(); }
+      return;
+    }
     if (shouldAutoCheck({ now, lastCheckAt: w.lastCheckAt, changedAt: w.changedAt, stillMs: now - w.stillSince, checks: lesson.checks, speaking: busy, listening, state: lesson.state })) {
       log('lesson auto-check: the screen changed and settled');
       lessonEvent('check', { trigger: 'auto' });
@@ -1541,6 +1622,7 @@ function onSettingsChange(keys, s) {
     audit('mode', { from: lastMode, to: s.mode, by: changeBy || 'panel' });
     lastMode = s.mode;
     toEngine('settings', { mute: !modeFor(s.mode).voice });
+    if (marksKept) afterSpeechMarks(); // out of Learner: kept drawings fade like any others
   }
   changeBy = null;
   if (has('captions') || has('alwaysShow') || has('access') || has('mode') || has('buddyStyle')) toOverlays('settings', overlaySettings(s));
@@ -1646,7 +1728,7 @@ async function runSelftest() {
       if (seg?.turn !== turn || !seg.audio) return;
       ipcMain.removeListener('seg-start', onSeg);
       setTimeout(() => toEngine('duck'), 300);
-      setTimeout(() => toEngine('stop-speech'), 360);
+      setTimeout(() => { toEngine('stop-speech'); holdMarks(); }, 360); // a confirmed press holds the marks, it no longer wipes them
     };
     const onLog = (_e, m) => { const f = /speech faded out in (\d+)ms/.exec(m); if (f) { ipcMain.removeListener('log', onLog); res({ fadeMs: +f[1] }); } };
     ipcMain.on('seg-start', onSeg); ipcMain.on('log', onLog);
@@ -1671,6 +1753,10 @@ async function runSelftest() {
   result.bargeIn = await Promise.race([barge, spoken.then(() => ({ fadeMs: null, why: 'speech ended before the stop' }))]);
   if (!(result.bargeIn.fadeMs <= 120)) { result.ok = false; result.reason = `barge-in fade ${result.bargeIn.fadeMs ?? 'missing'} (want <= 120 ms)`; }
   log(`selftest barge-in: ${result.bargeIn.fadeMs ?? '-'}ms fade`);
+  result.marksOnPress = marksHeld ? 'held' : 'not held';
+  settleHeld(); // the transcript of that press was a new question: the held marks clear now
+  result.marksOnPress += marksHeld ? ', still held' : ', then cleared';
+  log(`selftest marks on press: ${result.marksOnPress}`);
   if (turnStat === turnStatRef) flushTurnStat(); // speech-done normally did; either way read it back from disk
   result.turnEvent = eventLog.readRange(t1 - 1000, Date.now()).filter(e => e.type === 'turn').pop() || null;
   Object.assign(result, { model: brain.model, serviceTier: brain.serviceTier, firstTokenMs: r.firstDeltaMs, firstSpeakableMs: firstChunkMs, totalMs: r.totalMs, segments: segs.map(s => ({ ...s, mapped: s.point ? mapPoint(s.point, screens) : null, mappedMarks: s.marks.map(m => mapMark(m, screens)) })) });

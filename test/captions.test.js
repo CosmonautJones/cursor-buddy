@@ -69,3 +69,36 @@ test('boardText: the agent strip while a task runs, and always in Dev mode while
   assert.strictEqual(boardText({ running: 0, queued: 0, done: 0, failed: 0 }, true), '');
   assert.strictEqual(boardText(null, true), '');
 });
+
+const { tintSpan, spanRuns } = require('../src/overlay/text');
+test('tintSpan: the whole label, else its longest real word, always whole words', () => {
+  assert.deepStrictEqual(tintSpan('Click Reply all to answer everyone', 'Reply all'), [6, 15]);
+  assert.deepStrictEqual(tintSpan('click REPLY ALL here', 'Reply all'), [6, 15], 'case-insensitive');
+  assert.deepStrictEqual(tintSpan('Then hit the send button.', 'Send'), [13, 17]);
+  assert.deepStrictEqual(tintSpan('Open your settings first', 'Settings menu'), [10, 18], 'longest word when the phrase lacks the label');
+  assert.deepStrictEqual(tintSpan('The status filter is up top', 'Status filter'), [4, 17]);
+  assert.deepStrictEqual(tintSpan('Pick a filter for the status', 'Status filter'), [22, 28], 'longest word, ties in label order');
+  assert.strictEqual(tintSpan('The sender is Sam', 'Send'), null, 'never inside another word');
+  assert.deepStrictEqual(tintSpan('Look at the top of the page', 'The top bar'), [12, 15], 'no whole label: "top" (the is a stop word)');
+  assert.strictEqual(tintSpan('Look at the page', 'The tab'), null, '"the" alone never tints');
+  assert.deepStrictEqual(tintSpan('Look at the top bar', 'Top bar'), [12, 19]);
+  assert.strictEqual(tintSpan('Click it', 'OK'), null, 'words under 3 letters only match as the whole label');
+  assert.deepStrictEqual(tintSpan('Press OK now', 'OK'), [6, 8]);
+  assert.strictEqual(tintSpan('', 'Send'), null);
+  assert.strictEqual(tintSpan('Send it', ''), null);
+  assert.deepStrictEqual(tintSpan('Hit (Send) now', 'Send'), [5, 9]);
+});
+
+test('spanRuns: wrapped lines cut into tinted runs, across a line break and after an ellipsis', () => {
+  const text = 'Click Reply all then hit Send to finish';
+  const spans = [{ start: 6, end: 15, color: 'blue' }, { start: 25, end: 29, color: 'green' }];
+  assert.deepStrictEqual(spanRuns(['Click Reply', 'all then hit Send', 'to finish'], text, spans), [
+    [{ t: 'Click ', color: null }, { t: 'Reply', color: 'blue' }],
+    [{ t: 'all', color: 'blue' }, { t: ' then hit ', color: null }, { t: 'Send', color: 'green' }],
+    [{ t: 'to finish', color: null }],
+  ]);
+  assert.deepStrictEqual(spanRuns(['… hit Send', 'to finish'], text, [spans[1]]), [
+    [{ t: '… hit ', color: null }, { t: 'Send', color: 'green' }], [{ t: 'to finish', color: null }],
+  ]);
+  assert.deepStrictEqual(spanRuns(['Click Reply'], text, []), [[{ t: 'Click Reply', color: null }]]);
+});

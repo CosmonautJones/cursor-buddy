@@ -7,14 +7,19 @@
 // overlay stays click-through. Loaded after layout.js and before overlay.js, which calls buddyGhost.draw each
 // frame before the buddy and buddyGhost.label after it, so the pill avoids where the buddy is this frame.
 (function () {
-  let g, pill, forget, reserve, anchor, box, fly, release, arrived, calm, captioned, ghost = null, leaving = null, placedFor = null;
+  let g, pill, forget, reserve, anchor, box, fly, release, arrived, calm, captioned, demoing, ghost = null, leaving = null, placedFor = null;
   const clear = fade => { forget(k => k === 'ghost' || k.startsWith('ghost-target'), fade); placedFor = null; };
   const targeted = a => !!a && !(a.kind === 'type' || a.kind === 'key' || a.x == null);
 
   buddy.on('action-pending', a => {
     clear(true); leaving = null;
     ghost = { ...a, t0: performance.now() };
-    if (targeted(ghost)) fly({ x: a.x, y: a.y, arriveId: a.id });
+    // A DRAG acts itself out (SPEC §10.7): asked, the pill shows on arrival and the demo plays once while it waits;
+    // unasked, the demo is the glide and the arrival (main fires) comes at its end. Calm: overlay.js drops the demo.
+    if (a.kind === 'drag' && a.x2 != null) {
+      const pts = [[a.x, a.y], [a.x2, a.y2]], d = { pts, cum: buddyMotion.polyLengths(pts), tl: buddyMotion.demoTimeline(pts), color: color(a), t0: null };
+      fly(a.waits ? { x: a.x, y: a.y, arriveId: a.id, demo: { ...d, after: 'start' } } : { x: a.x, y: a.y, demo: { ...d, after: 'end', arriveId: a.id } });
+    } else if (targeted(ghost)) fly({ x: a.x, y: a.y, arriveId: a.id });
   });
   buddy.on('action-clear', () => {
     if (!ghost) return;
@@ -68,7 +73,7 @@
   }
 
   window.buddyGhost = {
-    init(ctx, helpers) { g = ctx; ({ pill, forget, reserve, anchor, box, fly, release, arrived, calm, captioned } = helpers); },
+    init(ctx, helpers) { g = ctx; ({ pill, forget, reserve, anchor, box, fly, release, arrived, calm, captioned, demoing } = helpers); },
     active: () => !!ghost,
     target: () => (targeted(ghost) ? { x: ghost.x, y: ghost.y } : null),
     // The target highlight (and the one fading out). Its area is reserved so no label covers it.
@@ -97,7 +102,7 @@
         ...(ghost.waits ? [{ sp: 12 }, { key: 'Enter' }, { sp: 4 }, { key: 'Esc' }] : []),
       ];
       const b = box();
-      if (placedFor && (Math.abs(b.x - placedFor.x) > 2 || Math.abs(b.y - placedFor.y) > 2 || Math.abs(b.w - placedFor.w) > 2)) forget(k => k === 'ghost', 'move');
+      if (placedFor && !demoing() && (Math.abs(b.x - placedFor.x) > 2 || Math.abs(b.y - placedFor.y) > 2 || Math.abs(b.w - placedFor.w) > 2)) forget(k => k === 'ghost', 'move');
       placedFor = { ...b };
       const p = t ? { x: ghost.x, y: ghost.y } : anchor();
       if (!p) return;

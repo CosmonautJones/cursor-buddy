@@ -54,3 +54,36 @@ test('follow: 40 ms attack, 160 ms release', () => {
   assert.strictEqual(follow(0.5, 0.5, 16), 0.5);
   assert.strictEqual(follow(0.2, 1, 0), 0.2);
 });
+
+test('demoTimeline: press 150, glide at 260 px/s within 900-2200 ms, release 150, hold 400', () => {
+  const { demoTimeline } = require('../src/overlay/motion');
+  const mid = demoTimeline([[0, 0], [390, 0]]); // 390 px -> 1500 ms
+  assert.deepStrictEqual([mid.press, mid.glide, mid.release, mid.hold], [150, 1500, 150, 400]);
+  assert.deepStrictEqual([mid.glideAt, mid.releaseAt, mid.holdAt, mid.total], [150, 1650, 1800, 2200]);
+  assert.strictEqual(demoTimeline([[0, 0], [60, 0]]).glide, 900, 'short drags glide at least 900 ms');
+  assert.strictEqual(demoTimeline([[0, 0], [2000, 0]]).glide, 2200, 'long drags at most 2200 ms');
+  assert.strictEqual(demoTimeline([[0, 0], [300, 0], [300, 220]]).glide, 2000, 'length along every segment');
+  assert.strictEqual(demoTimeline([[5, 5]]).total, 150 + 900 + 150 + 400);
+});
+
+test('alongPath and demoAt: the pointer and the trail share one eased glide', () => {
+  const { alongPath, demoAt, demoTimeline, partialPolyline } = require('../src/overlay/motion');
+  const pts = [[0, 0], [100, 0], [100, 100]];
+  assert.deepStrictEqual(alongPath(pts, 0), [0, 0]);
+  assert.deepStrictEqual(alongPath(pts, 0.25), [50, 0]);
+  assert.deepStrictEqual(alongPath(pts, 0.75), [100, 50]);
+  assert.deepStrictEqual(alongPath(pts, 1), [100, 100]);
+  assert.deepStrictEqual(alongPath(pts, 7), [100, 100], 'clamped');
+  const tl = demoTimeline([[0, 0], [390, 0]]);
+  assert.deepStrictEqual(demoAt(tl, 0), { phase: 'press', u: 0, down: 0 });
+  assert.strictEqual(demoAt(tl, 75).down, 0.5);
+  assert.deepStrictEqual(demoAt(tl, 150), { phase: 'glide', u: 0, down: 1 });
+  assert.ok(Math.abs(demoAt(tl, 900).u - 0.5) < 1e-9, 'halfway in time is halfway along');
+  assert.ok(demoAt(tl, 300).u < 0.1 && demoAt(tl, 1500).u > 0.9, 'eased in and out');
+  assert.deepStrictEqual(demoAt(tl, 1650), { phase: 'release', u: 1, down: 1 });
+  assert.strictEqual(demoAt(tl, 1725).down, 0.5);
+  assert.deepStrictEqual(demoAt(tl, 1900), { phase: 'hold', u: 1, down: 0 });
+  assert.strictEqual(demoAt(tl, 2200).phase, 'done');
+  const u = demoAt(tl, 600).u, head = partialPolyline(pts, u).pop();
+  assert.deepStrictEqual(alongPath(pts, u), head, 'the pointer sits on the trail head');
+});

@@ -92,3 +92,25 @@ test('durationMs', () => {
   assert.strictEqual(I.durationMs('an hour and a half'), 5_400_000);
   assert.strictEqual(I.durationMs('a couple of minutes'), 120_000);
 });
+
+test('drawing commands: replay, keep, clear, next as whole short phrases', () => {
+  const yes = {
+    replayIntent: ['Show me again.', 'again', 'Replay that', 'draw it again please', 'One more time!', 'Say that again?', 'okay, show me that again', 'Buddy, replay that.', 'can you show me again'],
+    keepIntent: ['Keep it.', 'keep that', 'Keep those please', 'pin it', 'Leave it there.', 'okay keep it', 'hey buddy, pin it'],
+    clearIntent: ['Clear it.', 'clear the drawings', 'Never mind.', "That's enough", 'thats enough', 'okay clear it', 'nevermind'],
+    nextIntent: ['Next.', 'okay next', "What's next?", 'whats next', 'next please', 'so, next'],
+  };
+  const no = {
+    replayIntent: ['show me the settings again', 'again and again it fails', 'what does replay do', 'say that in Spanish', 'show me', 'one more thing'],
+    keepIntent: ['keep it simple', 'keep that in mind', 'how do I pin it to the taskbar', 'leave it to me', 'keep going'],
+    clearIntent: ['clear the cache', 'clear it up for me', 'is that clear', 'never mind the reminder', "that's enough for today, what time is it"],
+    nextIntent: ['next to the button', 'what is next to the button', 'next week', "what's next on my calendar", 'go to the next page'],
+  };
+  for (const [fn, list] of Object.entries(yes)) for (const t of list) assert.strictEqual(I[fn](t), true, `${fn}: ${t}`);
+  for (const [fn, list] of Object.entries(no)) for (const t of list) assert.strictEqual(I[fn](t), false, `${fn}: ${t}`);
+  // each command is only itself
+  assert.strictEqual(I.keepIntent('show me again'), false);
+  assert.strictEqual(I.replayIntent('keep it'), false);
+  assert.strictEqual(I.clearIntent('next'), false);
+  assert.strictEqual(I.nextIntent(''), false);
+});

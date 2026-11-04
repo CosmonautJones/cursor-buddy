@@ -5,7 +5,7 @@ const { MODES, MODE_IDS, modeFor, modeCommand } = require('../src/modes');
 test('four presets with the same shape', () => {
   assert.deepStrictEqual(MODE_IDS, ['buddy', 'learner', 'dev', 'focus']);
   for (const m of Object.values(MODES)) {
-    assert.deepStrictEqual(Object.keys(m).sort(), ['badge', 'boardVisible', 'id', 'lessonOnHowTo', 'maxTasks', 'motion', 'name', 'styleLine', 'voice'].sort());
+    assert.deepStrictEqual(Object.keys(m).sort(), ['badge', 'boardVisible', 'id', 'keepMarks', 'lessonOnHowTo', 'maxTasks', 'motion', 'name', 'styleLine', 'voice'].sort());
     assert.match(m.badge, /^[A-Z]$/);
     assert.ok(m.styleLine.length > 10 && !m.styleLine.includes('\n'));
   }
@@ -19,6 +19,7 @@ test('preset behaviour switches', () => {
   assert.strictEqual(MODES.focus.motion, 'minimal');
   assert.strictEqual(MODES.dev.maxTasks, 3);
   assert.strictEqual(MODES.dev.boardVisible, true);
+  assert.deepStrictEqual(MODE_IDS.filter(id => MODES[id].keepMarks), ['learner'], 'only Learner keeps drawings up');
   assert.strictEqual(modeFor('nope'), MODES.buddy);
   assert.strictEqual(modeFor('dev'), MODES.dev);
 });

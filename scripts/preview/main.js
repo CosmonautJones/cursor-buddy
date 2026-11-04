@@ -450,6 +450,7 @@ async function drawingRuns(win) {
     return res;
   }
   if (process.env.BUDDY_PREVIEW_ONLY === 'primitives') return primitiveRuns({ win, js, load, sendSpace, say, out, wait }); // iterating on the v0.6 primitives
+  if (process.env.BUDDY_PREVIEW_ONLY === 'learning') return learningRuns({ win, js, load, sendSpace, say, out, wait }); // iterating on the v0.6 learning behaviours
   const subjectCovered = () => js(`(() => { const labels = Object.entries(buddyLabelMap()).filter(([k]) => k[0] === 'm').map(([, r]) => r), subj = buddyInk.obstacles();
     return labels.filter(r => subj.some(s => buddyLayout.overlapArea(r, s) > 0)).length; })()`);
 
@@ -573,7 +574,98 @@ async function drawingRuns(win) {
   say(`drawings draw p95 ${perf.p95.toFixed(2)} ms (max ${perf.max.toFixed(2)}, ${perf.n} frames) at 1920x1080, software rendering ${sw ? 'on (budget 6 ms)' : 'off (budget 3 ms)'}`);
   await capture(win, 'drawings-perf-1920.png');
   await primitiveRuns({ win, js, load, sendSpace, say, out, wait });
+  await learningRuns({ win, js, load, sendSpace, say, out, wait });
 }
+
+// v0.6 learning behaviours (SPEC §10.7, Task 3): caption <-> mark tint, pinned marks under a new answer, the gesture
+// demo of a demo ARROW and of an asked DRAG. Only IPC messages into this page: nothing touches the real cursor.
+async function learningRuns({ win, js, load, sendSpace, say, out, wait }) {
+  const shot = async name => { await settle(win); const img = await win.webContents.capturePage(); fs.writeFileSync(out(name), img.toPNG()); say('wrote', out(name)); return img; };
+  const marksOf = text => { const p = new StreamParser(), segs = numberSteps([...p.push(text), ...p.end()]); return segs; };
+
+  // Caption tint: one phrase naming two marks; the second shows 600 ms in (segMs 2000), captured after it.
+  await load('light');
+  await sendSpace(await win.webContents.capturePage());
+  const [seg] = marksOf('[CIRCLE:643,321,27:Reply:screen1] [CIRCLE:649,539,34:Send:screen1:ok] Hit Reply to answer her and press Send once it reads right.');
+  await js(`fire('cursor',{x:470,y:260}); fire('state',{mode:'speaking'}); fire('caption',{role:'buddy',text:${JSON.stringify(seg.text.trim())},append:false});
+    ${seg.marks.map((m, order) => `fire('mark', ${JSON.stringify({ ...m, seg: 1, order, segMs: 2000 })});`).join('')} window.tintT0 = performance.now(); 0`);
+  await wait(300);
+  const early = await js('caption.phrases.at(-1).tints.length');
+  await wait(1500);
+  await shot('drawings-caption-tint.png');
+  const tint = await js(`(() => { const ph = caption.phrases.at(-1), live = buddyInk.marks();
+    return { early: ${early}, tints: ph.tints.map(t => ({ word: ph.text.slice(t.start, t.end), color: t.color })), marks: live.map(m => ({ label: m.label, tone: m.tone || 'accent', color: buddyTheme.marks.tones[m.tone || 'accent'], at: Math.round(m.start - m.arrive) })) }; })()`);
+  say(`drawings-caption-tint: tints at 300 ms ${tint.early}, after the 2nd mark ${tint.tints.map(t => `"${t.word}" ${t.color}`).join(', ')}; marks ${tint.marks.map(m => `${m.label} ${m.tone} ${m.color} at ${m.at} ms`).join(', ')}; colours match ${tint.tints.length === 2 && tint.tints.every(t => tint.marks.some(m => m.label === t.word && m.color === t.color))}`);
+
+  // Pinned: an answer's marks, "keep it" (hold on the press, then pin), a new question (marks-clear) and its marks.
+  await load('light');
+  await sendSpace(await win.webContents.capturePage());
+  const first = marksOf('[BOX:0,0,245,840:Folders:screen1:fill] Your folders [CIRCLE:118,145,30:Drafts:screen1:tip] and drafts.');
+  await js(`fire('state',{mode:'speaking'}); ${first.flatMap((s, si) => s.marks.map((m, order) => `fire('mark', ${JSON.stringify({ ...m, seg: si + 1, order, segMs: 900 })});`)).join('')} 0`);
+  await wait(2200);
+  await js(`fire('marks-settle'); fire('marks-hold')`); await wait(400);
+  const heldLv = await js('buddyInk.marks().map(m => m.level.toFixed(2)).join(" ")');
+  await js(`fire('marks-pin'); fire('marks-clear')`); await wait(300);
+  const second = marksOf('[CIRCLE:643,321,27:Reply:screen1:ok] Reply here, [CIRCLE:730,321,31:Reply all:screen1:no] not to everyone.');
+  await js(`fire('cursor',{x:900,y:200}); ${second.flatMap((s, si) => s.marks.map((m, order) => `fire('mark', ${JSON.stringify({ ...m, seg: si + 1, order, segMs: 900 })});`)).join('')} 0`);
+  await wait(2400);
+  await js(`fire('marks-settle')`); await wait(400); // the new answer is spoken: its marks at 100 %, the pins stay receded
+  await shot('drawings-pinned.png');
+  const pins = await js('buddyInk.marks().filter(m => !m.outAt).map(m => `${m.label}${m.pinned ? " (pinned)" : ""} ${m.level.toFixed(2)}`).join(", ")');
+  await js(`fire('marks-clear')`); await wait(500);
+  const afterClear = await js('buddyInk.marks().filter(m => !m.outAt).length');
+  await js(`fire('marks-clear',{all:true})`); await wait(500);
+  const afterAll = await js('buddyInk.marks().length');
+  say(`drawings-pinned: held levels ${heldLv}; under a new answer ${pins}; after marks-clear ${afterClear} live (pins stay), after marks-clear {all} ${afterAll}`);
+
+  // Gesture demo: a demo ARROW. Frames at press, mid-glide and release; every frame logs the pointer against the
+  // trail head (alongPath of the drawn path at the trail's progress).
+  await load('light');
+  await sendSpace(await win.webContents.capturePage());
+  const [demoSeg] = marksOf('[ARROW:330,560,640,690:drag it here:screen1:demo] Drag it down to here.');
+  await js(`window.demoLog = []; const orig = buddyInk.draw; buddyInk.draw = now => { orig(now); if (target && target.demo) window.demoGlide = target.demo.tl.glide; const m = buddyInk.marks().find(x => x.demoState); const st = m && m.demoState;
+      if (st && st.phase !== 'fly' && m.demo) { const pts = m.G.lines[0].pts, p = buddyMotion.alongPath(pts, st.u); demoLog.push({ t: Math.round(now), phase: st.phase, u: +st.u.toFixed(3), x: +body.x.toFixed(1), y: +body.y.toFixed(1), err: Math.hypot(body.x - p[0], body.y - p[1]), scale: +body.scale.toFixed(3) }); } };
+    fire('cursor',{x:200,y:420}); fire('state',{mode:'speaking'}); fire('caption',{role:'buddy',text:'Drag it down to here.',append:false});
+    ${demoSeg.marks.map((m, order) => `fire('mark', ${JSON.stringify({ ...m, seg: 1, order, segMs: 0 })});`).join('')} 0`);
+  const phaseNow = () => js('(() => { const m = buddyInk.marks()[0]; return m && m.demoState ? { phase: m.demoState.phase, u: m.demoState.u, live: m.demo !== false } : null; })()');
+  const until = async (pred, ms = 4000) => { const t = Date.now(); for (;;) { const s = await phaseNow(); if (s && pred(s)) return s; if (Date.now() - t > ms) return s; await wait(8); } };
+  const frames = [];
+  let st = await until(s => s.phase === 'press'); frames.push(['press', st, await shot('drawings-demo-press.png')]);
+  st = await until(s => s.phase === 'glide' && s.u >= 0.45); frames.push(['mid-glide', st, await shot('drawings-demo-glide.png')]);
+  st = await until(s => s.phase === 'release'); frames.push(['release', st, await shot('drawings-demo-release.png')]);
+  await wait(2200);
+  const dl = await js('demoLog');
+  const back = await js('({ x: Math.round(body.x), y: Math.round(body.y), target: !!target })');
+  // one strip: the three frames side by side (left 760 px of each)
+  { const imgs = frames.map(f => f[2]), { width: w, height: h } = imgs[0].getSize(), cw = Math.round(w * 760 / 1412), sheet = Buffer.alloc(cw * 3 * h * 4);
+    imgs.forEach((img, i) => { const b = img.toBitmap(); for (let y = 0; y < h; y++) b.copy(sheet, (y * cw * 3 + i * cw) * 4, y * w * 4, (y * w + cw) * 4); });
+    fs.writeFileSync(out('drawings-demo.png'), nativeImage.createFromBitmap(sheet, { width: cw * 3, height: h }).toPNG()); say('wrote', out('drawings-demo.png')); }
+  const maxErr = dl.reduce((a, r) => Math.max(a, r.err), 0), glides = dl.filter(r => r.phase === 'glide'), gms = glides.length ? glides.at(-1).t - glides[0].t : 0;
+  say(`drawings-demo: frames ${frames.map(([n, s]) => `${n} (${s && s.phase} u ${s ? s.u.toFixed(2) : '-'})`).join(', ')}; ${dl.length} logged frames, pointer vs alongPath max error ${maxErr.toFixed(2)} px (want <= 3), pressed scale ${Math.min(...dl.map(r => r.scale))}, glide ~${gms} ms (timeline glide ${await js('window.demoGlide')} ms for the drawn path); after the hold the buddy is back by the cursor at ${back.x},${back.y} (target ${back.target})`);
+  say(`drawings-demo samples: ${dl.filter((_, i) => i % Math.max(1, Math.floor(dl.length / 8)) === 0).map(r => `${r.phase} u${r.u} (${r.x},${r.y}) err ${r.err.toFixed(2)}`).join('; ')}`);
+
+  // An asked DRAG: the buddy lands on the start (the pill and flight-arrived come then) and plays the demo once
+  // along the dashed path while the pill waits. Then an unasked one answers flight-arrived at the demo's end, and
+  // a calm one at once.
+  await load('light');
+  await js(`window.sent = []; buddy.send = (c, d) => sent.push({ c, d, t: performance.now() }); fire('cursor',{x:200,y:300}); fire('state',{mode:'speaking'});
+    window.dragT0 = performance.now(); fire('action-pending', { id: 7, kind: 'drag', label: 'Drag', text: 'Drag to Archive', auto: false, waits: true, risky: false, x: 330, y: 560, x2: 760, y2: 690 }); 0`);
+  const dragPhase = () => js('(() => { const d = target && target.demo; return d && d.t0 != null ? buddyMotion.demoAt(d.tl, performance.now() - d.t0) : null; })()');
+  for (let t = Date.now(); Date.now() - t < 4000;) { const s = await dragPhase(); if (s && s.phase === 'glide' && s.u >= 0.4) break; await wait(8); }
+  await shot('drawings-drag-asked.png');
+  const asked = await js(`(() => ({ arrived: sent.filter(s => s.c === 'flight-arrived').map(s => Math.round(s.t - dragT0)), pill: !!buddyLabelMap().ghost }))()`);
+  await wait(2600);
+  const askedEnd = await js('({ x: Math.round(body.x), y: Math.round(body.y), demo: !!(target && target.demo), pill: !!buddyLabelMap().ghost })');
+  await js(`fire('action-clear'); sent = []; window.dragT0 = performance.now(); fire('action-pending', { id: 8, kind: 'drag', label: 'Drag', text: 'Drag to Archive', auto: true, waits: false, risky: false, x: 330, y: 560, x2: 760, y2: 690 }); 0`);
+  await wait(3800);
+  const auto = await js(`(() => ({ arrived: sent.filter(s => s.c === 'flight-arrived').map(s => Math.round(s.t - dragT0)), at: { x: Math.round(body.x), y: Math.round(body.y) } }))()`);
+  await js(`fire('action-clear'); fire('settings',{motion:'minimal'}); sent = []; window.dragT0 = performance.now(); fire('action-pending', { id: 9, kind: 'drag', label: 'Drag', text: 'Drag to Archive', auto: true, waits: false, risky: false, x: 330, y: 560, x2: 760, y2: 690 }); 0`);
+  await wait(500);
+  const calmArr = await js(`sent.filter(s => s.c === 'flight-arrived').map(s => Math.round(s.t - dragT0))`);
+  const total = buddyTimeline({ pts: [[330, 560], [760, 690]] });
+  say(`drawings-drag-asked: flight-arrived at ${asked.arrived.join('/') || '-'} ms (on landing), pill shown mid-demo ${asked.pill}; after the demo the buddy is back on the start at ${askedEnd.x},${askedEnd.y} (demo over ${!askedEnd.demo}, pill ${askedEnd.pill}). Unasked: flight-arrived at ${auto.arrived.join('/') || '-'} ms (flight + demo, demo total ${total} ms; main's fallback ${total + 1500} ms), buddy on the drop point at ${auto.at.x},${auto.at.y}. Calm: flight-arrived at ${calmArr.join('/') || '-'} ms`);
+}
+const buddyTimeline = m => require('../../src/overlay/motion').demoTimeline(m.pts || [[m.x1, m.y1], [m.x2, m.y2]]).total;
 
 // v0.6 primitives (SPEC §10.5): real answer text through StreamParser and numberSteps, mapped like main (the
 // page is the screenshot at 1:1), zoom crops cut from the bare background like main cuts the thumbnail.

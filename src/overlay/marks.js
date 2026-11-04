@@ -7,10 +7,11 @@
   const T = buddyTheme, K = T.marks, KM = K.motion, M = buddyMotion;
   const { placeSketch, markBoxes, placeInQuiet, quietRects, placeLabel, placeCallout, placeStamp, legendTones, zoomSource, lensSize, bracketArms, braceSide, bracePath, trimPolyline, routeLeader, sharedWord, layoutSketch, overlapArea, busyArea, segHits } = buddyLayout;
   const FAR = 10000; // shadow-only passes draw the shape this far off-canvas and offset the shadow back
-  let g, pill, reserve, forget, labelRects, buddyBox, calm, plate, drawParts;
-  let marks = [], uid = 0, group = 0, lastSeg, breakGroup = false, settled = false, space = null, quiet = [], lastNow = 0, fills = 0, legend = null;
+  let g, pill, reserve, forget, labelRects, buddyBox, calm, plate, drawParts, shown, demo;
+  let marks = [], uid = 0, group = 0, lastSeg, breakGroup = false, settled = false, held = false, space = null, quiet = [], lastNow = 0, fills = 0, legend = null;
   const steps = new Map(); // step numbers sent by id, possibly before their mark arrives
   const exempt = m => m.kind === 'sketch' || m.kind === 'spotlight'; // not counted in the live cap, never recede
+  const PIN_MAX = 8; // "keep it" (SPEC §10.7): pinned marks skip the fade, the live cap and later clears
   const formOf = (m, f) => !!m.forms && m.forms.includes(f);
   // Meaning colour: the tone; a region map's category colour by the order of its fill marks; else the accent.
   const toneOf = m => K.tones[m.tone] || (formOf(m, 'fill') ? K.cats[(m.cat || 0) % K.cats.length] : K.tones.accent);
@@ -24,18 +25,37 @@
   const seedOf = m => ((m.x ?? m.x1 ?? 0) * 13.7 + (m.y ?? m.y1 ?? 0) * 7.1 + (m.x2 ?? 0) * 3.3 + (m.y2 ?? 0) * 1.9 + (m.r ?? 0)) % 997;
 
   buddy.on('mark', m => {
-    settled = false;
+    settled = false; held = false; // a new answer is drawing: the user is no longer talking
     if (breakGroup || m.seg !== lastSeg) { group++; lastSeg = m.seg; breakGroup = false; }
     if (m.kind === 'spotlight') drop(x => x.kind === 'spotlight'); // one spotlight at a time
     const mk = { ...m, step: m.step ?? steps.get(m.id), uid: ++uid, arrive: performance.now(), group, order: m.order || 0, segMs: m.segMs || 0, seed: seedOf(m), level: 1 };
     if (formOf(m, 'fill')) mk.cat = fills++;
     if (m.crop) fetch(m.crop).then(r => r.blob()).then(b => createImageBitmap(b)).then(b => { mk.lensImg = b; }).catch(() => {}); // the zoom lens: decoded once
     marks.push(mk);
-    if (marks.length > K.cap) { const first = marks[0]; drop(x => x === first); }
+    if (marks.length > K.cap) { const first = marks.find(x => !x.pinned) || marks[0]; drop(x => x === first); }
   });
   buddy.on('mark-step', s => { steps.set(s.id, s.step); for (const m of marks) if (m.id === s.id && m.step !== s.step) { m.step = s.step; m.bmp = null; } });
-  // A new turn (or a press) clears: every live mark fades out over 350 ms; marks that arrive after keep showing.
-  buddy.on('marks-clear', () => { const now = performance.now(); for (const m of marks) if (!m.outAt) { m.outAt = now; m.outMs = KM.fadeMs; } breakGroup = true; steps.clear(); fills = 0; });
+  // A new turn clears: every live mark fades out over 350 ms (pinned ones only with {all: true}); marks that arrive
+  // after keep showing.
+  const fadeOut = (pred, now = performance.now()) => { for (const m of marks) if (!m.outAt && pred(m)) { m.outAt = now; m.outMs = KM.fadeMs; } };
+  buddy.on('marks-clear', o => {
+    fadeOut(m => (o && o.all) || !m.pinned);
+    held = false; breakGroup = true; steps.clear(); fills = marks.filter(m => !m.outAt && formOf(m, 'fill')).length;
+  });
+  // A confirmed press: everything dims to 55 % while the user talks; main then pins, replays or clears (or unholds
+  // a press that was too short).
+  buddy.on('marks-hold', () => { held = true; });
+  buddy.on('marks-unhold', () => { held = false; });
+  // "keep it": the live marks (the 8 newest) are pinned; a new "keep it" replaces the earlier pins.
+  buddy.on('marks-pin', () => {
+    held = false;
+    const fresh = marks.filter(m => !m.outAt && !m.pinned);
+    if (!fresh.length) return;
+    fadeOut(m => m.pinned);
+    let n = 0;
+    for (const m of fresh.reverse()) if (exempt(m) || n++ < PIN_MAX) m.pinned = true; else { m.outAt = performance.now(); m.outMs = KM.fadeMs; }
+    breakGroup = true;
+  });
   buddy.on('marks-settle', () => { settled = true; }); // speech is done: everything back to 100 % for the hold
   // The screenshot's busy grid in overlay DIPs (main sends it once per turn): labels and cards keep off busy cells.
   buddy.on('space', s => { space = s && s.bits ? s : null; quiet = space ? quietRects(space, { minW: 120, minH: 60 }) : []; });
@@ -761,6 +781,22 @@
     for (const l of m.links) leaderLine(l.pts, l.cum, calm() ? 1 : (el - l.t0) / leaderDur(l.cum), K.tones.accent, K.dots, a * K.link.alpha);
   }
 
+  // ---------- gesture demo (SPEC §10.7) ----------
+  // An ARROW with `demo`: the buddy flies to its start, presses, glides along the drawn path with the arrow as its
+  // trail, releases, holds and goes home (overlay.js runs the buddy; helpers.demo returns its state each frame).
+  // Calm, or the buddy is busy pointing: a plain arrow (m.demo false). Once done it pulses like any finished mark.
+  function drawDemo(m, now) {
+    const G = geom(m);
+    if (m.demo == null) m.demo = !calm() && G.lines.length && demo ? demo({ pts: G.lines[0].pts, cum: G.lines[0].cum, color: toneOf(m) }) || false : false;
+    const st = m.demo && m.demo();
+    if (!st || st.phase === 'done' || st.phase === 'hold') { m.demo = false; m.start = now - G.dur; m.demoEnd = { u: st ? st.u : 1 }; return drawMark(m, G.dur, m.level * (m.outAt ? 1 - clamp01((now - m.outAt) / m.outMs) : 1)); }
+    m.demoState = st;
+    if (st.phase === 'fly') return; // the buddy is on its way to the start: nothing drawn yet
+    g.save(); g.globalAlpha *= m.level * (m.outAt ? 1 - clamp01((now - m.outAt) / m.outMs) : 1);
+    paint(g, m, G, Math.max(0.002, st.u), st.phase === 'release' ? 1 - st.down : 0, 'ink');
+    g.restore();
+  }
+
   // ---------- frame ----------
   function draw(now) {
     const dt = Math.min(100, now - (lastNow || now)); lastNow = now;
@@ -772,28 +808,31 @@
       const n = marks.filter(x => x.group === m.group).length, at = m.arrive + M.stagger(m.order, n, m.segMs, KM.staggerMin, KM.staggerMax);
       if (now < at) continue;
       m.start = at; m.shownAt = now;
+      if (m.kind !== 'sketch' && shown) shown(m.label || (m.lines && m.lines[0]) || '', toneOf(m)); // the caption tints the words that name it
       if (exempt(m)) continue;
-      const live = marks.filter(x => !exempt(x) && x.start != null && !x.outAt);
+      const live = marks.filter(x => !exempt(x) && !x.pinned && x.start != null && !x.outAt);
       if (live.length > K.live) { live[0].outAt = now; live[0].outMs = KM.recedeMs; } // a 5th live mark: the oldest fades out
     }
     // Focus follows speech: older segments recede to 55 % (not in calm, not after speech is done).
-    const latest = Math.max(0, ...marks.filter(x => !exempt(x)).map(x => x.group));
+    // Held (the user is talking) everything dims; pinned marks recede while newer marks show.
+    const latest = Math.max(0, ...marks.filter(x => !exempt(x) && !x.pinned).map(x => x.group));
+    const fresh = marks.some(x => !x.pinned && !x.outAt && x.start != null);
     for (const m of marks) {
-      const want = isCalm || settled || exempt(m) || m.group === latest ? 1 : KM.recede, step = dt * (1 - KM.recede) / KM.recedeMs;
+      const want = held ? KM.recede : m.pinned ? (fresh ? KM.recede : 1) : isCalm || settled || exempt(m) || m.group === latest ? 1 : KM.recede, step = dt * (1 - KM.recede) / KM.recedeMs;
       m.level = isCalm ? want : m.level < want ? Math.min(want, m.level + step) : Math.max(want, m.level - step);
     }
     const gone = marks.filter(m => m.outAt && now - m.outAt >= m.outMs);
     if (gone.length) drop(m => gone.includes(m));
     const alpha = (m, el) => m.level * (m.outAt ? 1 - clamp01((now - m.outAt) / m.outMs) : 1) * (isCalm ? clamp01(el / KM.calmMs) : 1);
     for (const m of marks) if (m.kind === 'spotlight' && m.start != null) drawSpotlight(m, now - m.start, alpha(m, Infinity)); // under everything else
-    for (const m of marks) m.playing = !settled && m.group === latest; // its segment is being spoken (route chevrons)
-    for (const m of marks) if (m.start != null && !exempt(m)) drawMark(m, now - m.start, alpha(m, now - m.start));
+    for (const m of marks) m.playing = !settled && !held && !m.pinned && m.group === latest; // its segment is being spoken (route chevrons)
+    for (const m of marks) if (m.start != null && !exempt(m)) (m.kind === 'arrow' && formOf(m, 'demo') && m.demo !== false ? drawDemo(m, now) : drawMark(m, now - m.start, alpha(m, now - m.start)));
     for (const m of marks) if (m.kind === 'sketch' && m.start != null) drawSketch(m, now - m.start, alpha(m, Infinity));
     drawLegend(now);
   }
 
   window.buddyInk = {
-    init(ctx, helpers) { g = ctx; ({ pill, reserve, forget, labelRects, calm, plate, drawParts } = helpers); buddyBox = helpers.box; },
+    init(ctx, helpers) { g = ctx; ({ pill, reserve, forget, labelRects, calm, plate, drawParts, shown, demo } = helpers); buddyBox = helpers.box; },
     stepFor: id => steps.get(id),
     obstacles: () => marks.flatMap(markBoxes),
     grid: () => space,

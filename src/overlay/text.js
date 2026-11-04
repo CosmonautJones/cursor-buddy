@@ -57,8 +57,49 @@
     return `⚙ ${parts.join(' · ')}`;
   }
 
+  // Caption <-> mark linking (SPEC §10.7): the span of a caption phrase that names a mark's label -> [start, end)
+  // or null. The whole label (case-insensitive) first, else its longest word of 3+ letters that is not a stop word;
+  // always as whole words, never inside another word ("Send" does not tint "Sender").
+  const STOP = new Set(['the', 'and', 'for', 'with', 'this', 'that', 'from', 'your', 'you', 'are', 'its', 'into', 'then', 'here', 'there', 'what', 'when', 'how', 'not', 'all', 'one', 'out', 'can', 'now', 'them', 'they', 'our', 'has', 'have', 'was', 'were', 'but', 'too', 'very']);
+  const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const whole = (text, w) => {
+    const m = new RegExp(`(^|[^\\p{L}\\p{N}])(${esc(w)})(?![\\p{L}\\p{N}])`, 'iu').exec(text);
+    return m ? [m.index + m[1].length, m.index + m[1].length + m[2].length] : null;
+  };
+  function tintSpan(phrase, label) {
+    const text = String(phrase || ''), l = String(label || '').trim();
+    if (!text || !l) return null;
+    const all = whole(text, l);
+    if (all) return all;
+    const words = (l.match(/[\p{L}\p{N}']+/gu) || []).filter(w => w.replace(/'/g, '').length >= 3 && !STOP.has(w.toLowerCase()));
+    for (const w of words.sort((a, b) => b.length - a.length)) { const s = whole(text, w); if (s) return s; } // stable: ties keep label order
+    return null;
+  }
+
+  // Wrapped caption lines (wrapLines of text, every line a substring of it, the first maybe led by '… ') cut into
+  // runs by tint spans [{start, end, color}] -> per line [{t, color}] (color null = untinted).
+  function spanRuns(lines, text, spans) {
+    let from = 0;
+    return lines.map(line => {
+      const lead = line.startsWith('… ') ? '… ' : '', body = line.slice(lead.length), at = text.indexOf(body, from);
+      if (at < 0 || !spans.length) return [{ t: line, color: null }];
+      from = at + body.length;
+      const cuts = new Set([0, body.length]);
+      for (const s of spans) for (const c of [s.start - at, s.end - at]) if (c > 0 && c < body.length) cuts.add(c);
+      const xs = [...cuts].sort((a, b) => a - b), runs = lead ? [{ t: lead, color: null }] : [];
+      for (let i = 1; i < xs.length; i++) {
+        const a = at + xs[i - 1], b = at + xs[i], s = spans.find(x => x.start <= a && x.end >= b);
+        const t = body.slice(xs[i - 1], xs[i]), color = s ? s.color : null, last = runs[runs.length - 1];
+        if (last && last.color === color) last.t += t; else runs.push({ t, color });
+      }
+      return runs;
+    });
+  }
+
   globalThis.wrapLines = wrapLines;
   globalThis.buddyWanted = buddyWanted;
   globalThis.boardText = boardText;
-  if (typeof module !== 'undefined') module.exports = { wrapLines, buddyWanted, boardText };
+  globalThis.tintSpan = tintSpan;
+  globalThis.spanRuns = spanRuns;
+  if (typeof module !== 'undefined') module.exports = { wrapLines, buddyWanted, boardText, tintSpan, spanRuns };
 })();

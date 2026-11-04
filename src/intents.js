@@ -146,4 +146,17 @@ function recallIntent(text, now = Date.now()) {
   return null;
 }
 
-module.exports = { reminderIntent, cancelReminderIntent, reminderSpeech, reminderLine, clipboardIntent, summarizeIntent, replyIntent, recallIntent, durationMs, localDate };
+// Drawings (SPEC §10.7): whole short phrases only (like teach.js's lesson commands), the POLITE lead stripped, so
+// "keep it simple" or "show me the settings again" are questions, not commands.
+const markPhrase = alts => new RegExp(`^(?:${alts})(?:\\s+(?:please|now|buddy|thanks|thank you))*$`);
+const markText = text => norm(text).toLowerCase().replace(/[^a-z' ]+/g, ' ').replace(/\s+/g, ' ').trim().replace(POLITE, '').trim();
+const REPLAY = markPhrase("show me again|show me that again|show that again|show it again|again|replay|replay that|replay it|draw it again|draw that again|one more time|say that again|say it again|do that again");
+const KEEP = markPhrase('keep it|keep that|keep those|keep them|keep these|keep it there|pin it|pin that|pin those|pin them|leave it|leave it there|leave that there|leave them there|leave those there');
+const CLEAR = markPhrase("clear it|clear that|clear them|clear those|clear|clear the drawings|clear the drawing|clear drawings|clear the marks|clear the screen|never mind|nevermind|that's enough|thats enough");
+const NEXT = markPhrase("next|next one|what's next|whats next|what is next");
+const replayIntent = text => REPLAY.test(markText(text));
+const keepIntent = text => KEEP.test(markText(text));
+const clearIntent = text => CLEAR.test(markText(text));
+const nextIntent = text => NEXT.test(markText(text));
+
+module.exports = { replayIntent, keepIntent, clearIntent, nextIntent, reminderIntent, cancelReminderIntent, reminderSpeech, reminderLine, clipboardIntent, summarizeIntent, replyIntent, recallIntent, durationMs, localDate };

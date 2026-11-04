@@ -19,6 +19,8 @@ const HINTS = {
   sayYes: 'Say yes to do it, or Esc to cancel.',
   pasted: "Pasted the draft. Nothing's sent.",
   copied: 'Copied to the clipboard.',
+  nothingAgain: 'Nothing to show again yet.',
+  nothingKeep: 'Nothing to keep yet.',
 };
 
 // What the overlay says when the hotkey is pressed but a turn can't run; '' when ready.
