@@ -184,7 +184,7 @@ function schedule() {
     const item = queue.shift();
     const startAt = Math.max(out.currentTime + 0.02, nextStart, fadeUntil);
     const myGen = gen;
-    const fireStart = () => { if (myGen === gen) buddy.send('seg-start', { point: item.point, marks: item.marks, action: item.action, text: item.text, turn: item.turn, brain: item.brain, audio: item.pcm.length > 0 }); };
+    const fireStart = (ms = 0) => { if (myGen === gen) buddy.send('seg-start', { point: item.point, marks: item.marks, action: item.action, text: item.text, turn: item.turn, brain: item.brain, audio: item.pcm.length > 0, ms }); }; // ms: the segment's audio length (staged marks)
     if (!item.pcm.length) { // tags only, a failed synth or muted: still counts until its marks fire (and its silence ends)
       playing++;
       const silent = (item.silentMs || 0) / 1000;
@@ -200,7 +200,8 @@ function schedule() {
     src.start(startAt);
     nextStart = startAt + buf.duration;
     sources.add(src); playing++;
-    setTimeout(fireStart, Math.max(0, (startAt - out.currentTime) * 1000));
+    const ms = Math.round(buf.duration * 1000);
+    setTimeout(() => fireStart(ms), Math.max(0, (startAt - out.currentTime) * 1000));
     src.onended = () => { sources.delete(src); if (myGen !== gen) return; playing--; maybeDone(); };
   }
 }

@@ -23,6 +23,22 @@
     font: '"Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif',
     fontDisplay: '"Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif',
     mono: '"Cascadia Mono", "Segoe UI Symbol", Consolas, monospace',
+    // Drawings only (SPEC §10.2, §10.5): cased ink in meaning colours. Never userInk (the user's orange ink).
+    marks: {
+      core: 5, thin: 3.5, casing: 6, casingColor: '#FFFFFF', shadow: { color: 'rgba(0,0,0,0.22)', blur: 8, y: 3 },
+      tones: { accent: '#3A8DFF', ok: '#30D080', no: '#FF6666', warn: '#FFB224', tip: '#FFB224' },
+      cats: ['#3A8DFF', '#A78BFA', '#2DD4BF', '#F472B6'], // region / compare colours, in order
+      highlight: { fill: 'rgba(255,214,10,0.24)', bar: '#FFD60A' },
+      spot: { dim: 'rgba(10,10,12,0.40)', radius: 14, feather: 24 },
+      dash: [10, 8],
+      badge: { r: 15, outline: 2.5, ring: 2.5, gap: 3, font: 16 }, // 30 px ink disc, paper outline, tone ring 3 px outside
+      stamp: { r: 17, outline: 3, angle: -8 },
+      pin: { r: 7, outline: 3 },
+      head: 20, wobble: [0.8, 1.5], pad: 24, // arrow head length; seeded wobble amplitude; bitmap margin
+      card: { fill: 'rgba(44,44,46,0.95)', radius: 16, edgeLabel: '#C9C9C9', maxW: 560, maxH: 420 },
+      motion: { recede: 0.55, recedeMs: 300, pulseMs: 450, fadeMs: 350, calmMs: 150, headMs: 120, staggerMin: 120, staggerMax: 600 },
+      live: 4, cap: 12,
+    },
   };
   globalThis.buddyTheme = THEME;
   if (typeof module !== 'undefined') module.exports = THEME;

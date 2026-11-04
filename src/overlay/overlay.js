@@ -96,8 +96,6 @@ function startFlight(from, to, back) {
 }
 
 const wrapAngle = a => Math.atan2(Math.sin(a), Math.cos(a));
-const bez = (a, c, b, t) => (1 - t) * (1 - t) * a + 2 * (1 - t) * t * c + t * t * b;
-const ease = t => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2); // marks still draw on with it
 
 function update(now, dt) {
   body.fade = 1;
@@ -257,14 +255,14 @@ function drawParts(parts, x, cy) {
 }
 
 // A one-line pill of parts placed beside (x, y) by the label registry (avoiding other labels, marks and the
-// buddy). gap: room kept between the anchor and the pill.
-function pill(x, y, parts, key, gap = 12, now = lastNow) {
+// buddy). gap: room kept between the anchor and the pill. grid: the screenshot's busy grid (mark labels keep off busy cells).
+function pill(x, y, parts, key, gap = 12, now = lastNow, grid = null) {
   g.save();
   const P = T.overlayPlate, w = partsWidth(parts) + P.padX * 2, h = 20 + P.padY * 2, sig = JSON.stringify(parts);
   let placed = key && labels.get(key);
   if (!placed || placed.text !== sig) {
     const others = [...labels].filter(([k]) => k !== key).map(([, l]) => l.rect);
-    placed = { text: sig, rect: buddyLayout.placeLabel({ x, y }, { w, h }, [...others, ...buddyInk.obstacles(), buddyBox], bounds(), gap) };
+    placed = { text: sig, rect: buddyLayout.placeLabel({ x, y }, { w, h }, [...others, ...buddyInk.obstacles(), buddyBox], bounds(), gap, grid) };
     if (key) labels.set(key, placed);
   }
   const r = placed.rect;
@@ -698,7 +696,7 @@ function drawScene(now) {
   if (hint && !target) pill(x, y, [...(flags.blocked ? [{ dot: T.danger }] : []), { text: hint }], undefined, 12, now);
 }
 
-buddyInk.init(g, { bubble, badge, reserve, forget, labelRects, ease, bez });
+buddyInk.init(g, { pill, reserve, forget, labelRects, calm, box: () => buddyBox });
 buddyGhost.init(g, {
   pill, forget, reserve, box: () => buddyBox, arrived, calm, captioned: () => !!caption && !caption.leaveAt && caption.role === 'buddy', anchor: () => (body.visible ? { x: body.x, y: body.y } : cursor),
   fly: p => pointAt({ ...p, action: true }), release: () => { if (target?.action) releaseAt = performance.now() + RELEASE_MS; },

@@ -14,6 +14,7 @@ const { SYSTEM_PROMPT, buildUserText, StreamParser, cleanSpeech, TARGETS, recall
 const { createStore, createHistory, snapshotHistory } = require('./settings');
 const { createHotkey } = require('./hotkey');
 const { pathLength, inkThumbnail } = require('./ink');
+const { busyGrid } = require('./overlay/layout');
 const { actionPoint, actionLabel, pillText, fireAt, classifyReply, createActLoop, actGoalText, planGoalText, lineCount } = require('./actions');
 const { LEVELS, LEVEL_NAMES, riskOf, decide, stepMatches, levelCommand, typeRefusal, splitTasks } = require('./policy');
 const { MODES, MODE_IDS, modeFor, modeCommand } = require('./modes');
@@ -300,6 +301,7 @@ async function captureScreens() {
       url: 'data:image/jpeg;base64,' + (inked ? inked.image : src.thumbnail).toJPEG(72).toString('base64'),
       ...(inked && { ink: inked.ink }),
     });
+    Object.defineProperty(shots[shots.length - 1], 'image', { value: src.thumbnail }); // for the busy grid (not enumerable: never serialized)
   }
   return shots;
 }
@@ -332,6 +334,21 @@ function mapMark(mark, screens) {
 
 let clearMarksTimer = null;
 function clearMarks() { clearTimeout(clearMarksTimer); toOverlays('marks-clear'); }
+
+// Empty space (SPEC §10.6): each shot's busy grid, sent once per turn per display in overlay DIPs, so labels and
+// diagram cards keep off the screen's own text. Runs after the request went out (off the first-audio path).
+let spaceTurn = null;
+function sendSpace(screens, turn) {
+  if (spaceTurn === turn) return;
+  spaceTurn = turn;
+  for (const shot of screens) {
+    if (!shot.image) continue;
+    const t0 = Date.now(), grid = busyGrid(shot.image.toBitmap(), shot.width, shot.height, { cell: 16, bgra: true });
+    const k = shot.display.bounds.width / shot.width;
+    overlays.get(shot.display.id)?.win.webContents.send('space', { ...grid, cell: grid.cell * k }); // (none in --selftest: computed and logged only)
+    log(`space: display ${shot.display.id} ${grid.cols}x${grid.rows} cells, ${grid.bits.reduce((a, b) => a + b, 0)} busy, ${Date.now() - t0}ms`);
+  }
+}
 
 // ---------- push to talk ----------
 const HOTKEY_LABELS = { 'ctrl-alt': 'Ctrl+Alt', 'right-alt': 'Right Alt', 'ctrl-space': 'Ctrl+Space' };
@@ -519,8 +536,10 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
       emit(parser.push(d));
       if (parser.deep && !handedOff) { handedOff = true; brain.interrupt().catch(() => {}); } // no need to hear the rest
     };
-    const r = await brain.ask({ text: prompt, images: screens.map(s => s.url), onDelta,
+    const asked = brain.ask({ text: prompt, images: screens.map(s => s.url), onDelta,
       ...(use && { model: use.model, effort: use.effort, serviceTier: use.serviceTier }), ...(opts.escalated && { timeoutMs: DEEP_TIMEOUT_MS }) });
+    setImmediate(() => { try { sendSpace(screens, turn); } catch (err) { log(`space failed: ${err.message}`); } });
+    const r = await asked;
     if (turn !== turnSeq) return;
     if (parser.deep && offered) log('deep: ignored, an action was already offered this turn'); // it plays out as a normal answer
     else if (parser.deep) return escalate(text, screens, turn, mode, opts, parser.deep, r);
@@ -624,6 +643,7 @@ function endDeep() {
 }
 function deepFailed() { setMode('idle'); say(DEEP_FAIL); }
 
+const segCount = { turn: null, n: 0 }; // per-turn segment counter for mark stamps
 ipcMain.on('seg-start', (_e, seg) => {
   if (seg.audio && turnStat?.turn === seg.turn) {
     if (turnStat.escalated && seg.brain === 'think') turnStat.deepFirstAudioMs ??= Date.now() - turnStat.start; // the thinker's first audio
@@ -642,7 +662,9 @@ ipcMain.on('seg-start', (_e, seg) => {
   }
   if (seg.marks?.length) {
     clearTimeout(clearMarksTimer);
-    for (const m of seg.marks) overlays.get(m.displayId)?.win.webContents.send('mark', m);
+    if (segCount.turn !== seg.turn) Object.assign(segCount, { turn: seg.turn, n: 0 });
+    const stamp = { segMs: seg.ms || 0, seg: ++segCount.n }; // staged reveal: mark i shows at stagger(i, n, segMs)
+    seg.marks.forEach((m, order) => overlays.get(m.displayId)?.win.webContents.send('mark', { ...m, ...stamp, order }));
   }
 });
 ipcMain.on('speech-done', (_e, { turn } = {}) => {
@@ -659,6 +681,7 @@ ipcMain.on('speech-done', (_e, { turn } = {}) => {
   clearTimeout(clearPointTimer);
   if (pointingDisplay) clearPointTimer = setTimeout(clearPoint, 2500);
   clearTimeout(clearMarksTimer);
+  toOverlays('marks-settle'); // receded marks come back to 100 % for the hold
   clearMarksTimer = setTimeout(clearMarks, 9000);
 });
 ipcMain.on('level', (_e, v) => toOverlays('level', v));
@@ -1614,11 +1637,13 @@ async function runSelftest() {
     setTimeout(() => { ipcMain.removeListener('seg-start', onSeg); ipcMain.removeListener('log', onLog); res({ fadeMs: null }); }, 40_000);
   });
   const speak = s => toEngine('speak', { text: s.text, point: null, marks: [], turn });
-  const r = await brain.ask({
+  const asked = brain.ask({
     text: buildUserText(question, [], screens),
     images: screens.map(s => s.url),
     onDelta: d => { for (const s of parser.push(d)) { if (firstChunkMs == null) firstChunkMs = Date.now() - t1; segs.push(s); speak(s); } },
   });
+  setImmediate(() => { try { sendSpace(screens, turn); } catch (err) { log(`space failed: ${err.message}`); } }); // as in runTurn
+  const r = await asked;
   const tail = parser.end();
   if (firstChunkMs == null && tail.length) firstChunkMs = Date.now() - t1;
   segs.push(...tail); tail.forEach(speak);

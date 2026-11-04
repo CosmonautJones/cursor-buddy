@@ -160,7 +160,7 @@ Buddy is a chunky dark pointer with a thick white outline (the look of the Windo
 
 ## 🖍️ Drawing on screen
 
-The model embeds visual tags in its answer. Each tag fires the moment Buddy *starts saying* the sentence it belongs to.
+The model embeds visual tags in its answer. Each tag draws while Buddy *says* the sentence it belongs to: when a sentence carries several marks they appear one after another across it (three marks in a 3 s sentence at 0, 0.6 and 1.2 s), each drawn on like a marker and settling with one soft pulse.
 
 | Tag | What you see |
 |---|---|
@@ -168,16 +168,22 @@ The model embeds visual tags in its answer. Each tag fires the moment Buddy *sta
 | `[CIRCLE:x,y,r:label:screenN]` | a hand-drawn circle |
 | `[ARROW:x1,y1,x2,y2:label:screenN]` | a curved arrow ("drag this here") |
 | `[BOX:x1,y1,x2,y2:label:screenN]` | an outlined region |
-| `[HIGHLIGHT:x1,y1,x2,y2:screenN]` | a yellow marker over text or rows |
+| `[HIGHLIGHT:x1,y1,x2,y2:screenN]` | a yellow marker over text or rows, with a solid edge along the bottom (it reads on dark apps too) |
 | `[UNDERLINE:x1,y1,x2,y2:screenN]` | a wavy underline |
-| `[SPOTLIGHT:x1,y1,x2,y2:label:screenN]` | dims the rest of the screen so one region stands out (one at a time) |
-| `[SKETCH:Title\|A->B:label\|B->C\|D]` | a whiteboard card with boxes and arrows, for ideas that aren't on screen |
+| `[SPOTLIGHT:x1,y1,x2,y2:label:screenN]` | dims the rest of the screen (40 %) around a rounded, feathered cutout so one region stands out (one at a time) |
+| `[SKETCH:Title\|A->B:label\|B->C\|D]` | a dark diagram card with boxes and arrows that appear one by one, for ideas that aren't on screen |
 
 <p align="center"><img src="docs/img/marks-steps-preview.png" alt="Numbered pins, a circle, a spotlight and a sketch" width="700"></p>
 
-When an answer points at two or more things, each gets a numbered badge (1, 2, 3…) in the order Buddy mentions them, and its label reads "2 · Save". Labels steer clear of each other and of the marks, and a sketch goes beside the cursor wherever it covers the fewest marks.
+Every stroke is **cased ink**: a 5 px coloured core inside a white casing with a soft shadow, so it reads on white pages, dark editors and busy photos alike. Colours carry meaning and are reserved for drawings: blue "look here" (the default), green "do this", red "avoid" (always dashed, so it never depends on colour alone), amber "careful" or a tip. Orange stays yours (your ink).
+
+When an answer points at two or more things, each gets a big numbered badge (1, 2, 3…) in the order Buddy mentions them. Labels sit on Buddy's dark plate with a small colour dot, steer clear of each other and of the marks, and prefer empty parts of your screen: Buddy reads where the screenshot has text and icons and keeps labels and diagram cards off them (a card goes into the largest quiet area near the cursor).
+
+At most four marks are live at once: when Buddy moves on to the next sentence, the earlier marks fade back to 55 % and come back when it finishes; a fifth mark fades out the oldest. In Focus mode or with Windows' reduced-motion setting, marks keep their timing but simply fade in (no drawing-on, pulse or dimming).
 
 Marks clear on your next question, or about 9 s after Buddy goes quiet.
+
+<p align="center"><img src="docs/img/drawings-engine-light.png" alt="Every mark kind in every meaning colour over a mail app" width="700"></p>
 
 ### Your ink (tracer)
 
@@ -438,7 +444,7 @@ npm test                              # unit tests: parser and tags, intents, re
 npx electron . --selftest             # Kokoro→Whisper round trip + one real Codex turn, spoken, → test-results/selftest.json (with the 'turn' event it logged)
 #   with BUDDY_SESSION_IDLE_MS=60000 the selftest turn counts as a session: Buddy waits for it to go idle, writes the session note into the vault, then quits (point vaultPath at a test vault first)
 npx electron . --snapshot             # renders onboarding.png and panel-home/tasks/insights/settings.png with live status and a synthetic conversation, never your own (BUDDY_SNAPSHOT_THEME=light writes -light variants; panel-settings-end.png is Settings scrolled down; BUDDY_SNAPSHOT_AGENTS=1 fills the task board and adds panel-tasks-end.png scrolled down; BUDDY_SNAPSHOT_LESSON=1 adds a lesson; snapshots chart an empty temp event log, BUDDY_SNAPSHOT_EVENTS=1 seeds it with sample events, BUDDY_SNAPSHOT_EXPORT=<file.zip> writes the diagnostics zip)
-npx electron scripts/preview/main.js  # renders annotation, numbered-step, user-ink, step-tracker, caption, action-ghost, access-level, plan and agent-strip (board-strip-preview.png) previews, plus buddy-states.png (every state x Cursor/ASCII x dark/light; logs label overlaps and missing glyphs; BUDDY_PREVIEW=states renders only that grid; also risky/edge scenes action-risky-auto, action-edge, plan-edge, caption-edge, and the v0.5 scenes deep-state, step-dots, caption-phrases, highlight-click-asked/-auto, highlight-risky; each scene group runs in a fresh window and the run exits by itself; BUDDY_PREVIEW_SOFTWARE=1 renders without the GPU)
+npx electron scripts/preview/main.js  # renders annotation, numbered-step, user-ink, step-tracker, caption, action-ghost, access-level, plan and agent-strip (board-strip-preview.png) previews, plus buddy-states.png (every state x Cursor/ASCII x dark/light; logs label overlaps and missing glyphs; BUDDY_PREVIEW=states renders only that grid; BUDDY_PREVIEW=drawings renders the drawing engine: every mark in every colour over a light, dark and busy screen (drawings-engine-*.png), a diagram card in quiet space (drawings-sketch-*.png) and the reveal/recede frames, and logs label overlaps, legibility, staged timings, the calm capture and draw p95; also risky/edge scenes action-risky-auto, action-edge, plan-edge, caption-edge, and the v0.5 scenes deep-state, step-dots, caption-phrases, highlight-click-asked/-auto, highlight-risky; each scene group runs in a fresh window and the run exits by itself; BUDDY_PREVIEW_SOFTWARE=1 renders without the GPU)
 npm run probe                         # Codex streaming latency on a synthetic screenshot
 node scripts/draw-probe.mjs           # checks that the model emits drawing tags
 npx electron scripts/point-probe/render.js  # renders the dense 3440x1440 pointing fixture → test-results/point-probe/

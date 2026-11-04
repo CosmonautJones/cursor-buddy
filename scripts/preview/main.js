@@ -6,8 +6,10 @@ const path = require('node:path'), fs = require('node:fs');
 const { parseTag, StreamParser, numberSteps, buildUserText } = require('../../src/prompt');
 const { inkThumbnail } = require('../../src/ink');
 async function logOverlaps(win, name) {
-  const n = await win.webContents.executeJavaScript('buddyLayout.countOverlaps(buddyLabels())');
-  console.log(`${name} label overlaps: ${n}`);
+  const { n, pairs } = await win.webContents.executeJavaScript(`(() => { const e = Object.entries(buddyLabelMap()), pairs = [];
+    e.forEach(([a, r], i) => e.slice(i + 1).forEach(([b, q]) => { if (buddyLayout.overlapArea(r, q) > 0) pairs.push(a + '/' + b); }));
+    return { n: buddyLayout.countOverlaps(buddyLabels()), pairs }; })()`);
+  console.log(`${name} label overlaps: ${n}${pairs.length ? ` (${pairs.join(', ')})` : ''}`);
 }
 // Is anything piled on the pointed target (a 44 px square around it, the highlight ring)? The action pill and
 // the caption must keep off it.
@@ -40,28 +42,43 @@ app.on('window-all-closed', () => {}); // destroying a group's window must not e
 app.whenReady().then(async () => {
   process.on('unhandledRejection', e => { console.log(`preview failed: ${e.stack}`); app.exit(1); });
   const all = [marksScenes, actionScenes, levelScenes, cardScenes, boardScenes, v05Scenes, buddyStates];
-  const groups = { states: [buddyStates], levels: [levelScenes], v05: [v05Scenes] }[process.env.BUDDY_PREVIEW] || all;
+  const groups = { states: [buddyStates], levels: [levelScenes], v05: [v05Scenes], marks: [marksScenes], drawings: [] }[process.env.BUDDY_PREVIEW] || all;
+  // The drawings group renders in its own offscreen window, alongside the other groups (keeps the run under 5 min).
+  const drawings = !process.env.BUDDY_PREVIEW || process.env.BUDDY_PREVIEW === 'drawings' ? drawingScenes() : null;
   for (const group of groups) {
     const win = fresh();
     try { await group(win); } finally { win.destroy(); }
   }
+  await drawings;
   console.log('preview done');
   app.exit(0);
 });
 
+// The busy grid of the page's background image, as main sends it for a real screenshot ('space').
+const fixtureSpace = win => win.webContents.executeJavaScript(`(async () => {
+  const img = new Image(); img.src = '../../test/fixtures/synthetic-screen.png'; await img.decode();
+  const c = document.createElement('canvas'); c.width = innerWidth; c.height = innerHeight; const x = c.getContext('2d');
+  x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(img, 0, 0, 1000, 650);
+  fire('space', buddyLayout.busyGrid(x.getImageData(0, 0, c.width, c.height).data, c.width, c.height, { cell: 16 })); return 0;
+})()`);
+
 async function marksScenes(win) {
+  win.setContentSize(1280, 760); // room beside the fixture: the diagram card goes to quiet space, as on a real screen
   await win.loadFile(path.join(__dirname, 'preview.html'));
+  await fixtureSpace(win);
   const tags = ['[CIRCLE:120,330,34:Work order:screen1]', '[ARROW:420,120,250,330:open this:screen1]', '[BOX:60,290,940,380:screen1]',
-    '[HIGHLIGHT:60,420,600,450:screen1]', '[UNDERLINE:60,520,400,520:screen1]', '[SKETCH:Work order flow|Open->In progress:assign|In progress->Done:verify|Open->Cancelled]'];
+    '[HIGHLIGHT:60,420,600,450:screen1]', '[SKETCH:Work order flow|Open->In progress:assign|In progress->Done:verify|Open->Cancelled]'];
   const marks = tags.map(parseTag).map(m => (m.kind === 'sketch' ? { ...m, anchorX: 470, anchorY: 90 } : m)); // the sketch anchor is the cursor, as in main
   await win.webContents.executeJavaScript(`fire('cursor',{x:470,y:90}); fire('state',{mode:'speaking'}); fire('point',{x:150,y:300,label:'WO-1042'}); ${marks.map(m => `fire('mark', ${JSON.stringify(m)});`).join('')}`);
   await new Promise(r => setTimeout(r, 3500));
   await capture(win, 'marks-preview.png');
   await logOverlaps(win, 'marks-preview');
+  win.setContentSize(1000, 650);
 
   // Numbered steps: four POINTs in one sentence (the buddy flies to the first, the rest become pins),
   // then a circle, a spotlight and a sketch beside the cursor, all parsed from a raw answer.
   await win.loadFile(path.join(__dirname, 'preview.html'));
+  await fixtureSpace(win);
   const answer = 'These are the controls. [POINT:115,211:Filter:screen1][POINT:118,270:Order:screen1][POINT:295,270:Task:screen1][POINT:478,270:Status:screen1] '
     + 'Filter first, then read the columns. [CIRCLE:123,330,30:WO-1042:screen1] This order is open. [SPOTLIGHT:60,305,700,355:Open row:screen1] '
     + 'Focus on this row. [SKETCH:Flow|Open->In progress:assign|In progress->Done:verify] It moves like this.';
@@ -354,4 +371,204 @@ async function buddyStates(win) {
   const grid = await win.webContents.capturePage({ x: 0, y: 0, width: 80 + 4 * 402, height: 22 + STATES.length * 130 });
   fs.writeFileSync(path.join(__dirname, '..', '..', 'test-results', 'buddy-states.png'), grid.toPNG());
   console.log('wrote buddy-states.png');
+}
+
+// v0.6 drawing engine (SPEC §10, Task 1): every existing mark kind in every tone over a light (email fixture),
+// dark (code editor) and busy (gradient + text) background -> drawings-engine-{light,dark,busy}.png, a diagram card
+// in quiet space (drawings-sketch-*.png), and the logs: label overlaps, subject-covered, legibility per mark, sketch
+// busy overlap, staged first-visible times, the calm capture and buddyInk.draw p95. Runs in an offscreen window
+// (rendered at 60 fps; a hidden window paints about once a second, which would blur every timing).
+async function drawingScenes() {
+  const win = new BrowserWindow({ width: 1412, height: 840, useContentSize: true, show: false, webPreferences: { offscreen: true, contextIsolation: false, backgroundThrottling: false } });
+  win.webContents.setFrameRate(60);
+  win.webContents.on('console-message', e => { if (e.level === 'error') console.log(`[overlay error] ${e.message}`); });
+  try { await drawingRuns(win); } finally { win.destroy(); }
+}
+async function drawingRuns(win) {
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  const out = n => path.join(__dirname, '..', '..', 'test-results', n);
+  fs.mkdirSync(path.dirname(out('x')), { recursive: true }); fs.writeFileSync(out('drawings-log.txt'), '');
+  const say = (...a) => { console.log(...a); fs.appendFileSync(out('drawings-log.txt'), `${a.join(' ')}\n`); }; // also on disk: a killed run keeps its log
+  const BG = {
+    light: 'document.body.style.background = \'#fff url(../../test/fixtures/email-screen.png) repeat-y 0 0/1412px 840px\';',
+    dark: 'document.body.style.background = \'#1e1e1e\'; addText(\'dark\');',
+    busy: 'document.body.style.background = \'conic-gradient(from 30deg at 30% 40%,#e11d48,#f59e0b,#10b981,#3b82f6,#a855f7,#e11d48)\'; addText(\'busy\');',
+  };
+  const TEXT = `window.addText = kind => { const d = document.createElement('div'); d.style.cssText = 'position:fixed;inset:0;padding:20px;white-space:pre;line-height:1.55;overflow:hidden;'
+    + (kind === 'dark' ? 'color:#9cdcfe;font:15px Cascadia Mono,Consolas;opacity:.85' : 'font:600 14px Segoe UI;color:#fff;text-shadow:0 0 2px #000');
+    let s = ''; for (let i = 0; i < 110; i++) s += kind === 'dark' ? '  const order' + i + ' = await fetchOrder(id, { status: "open", retries: ' + i + ' });  // line ' + i + '\\n'
+      : 'Quarterly revenue by region and segment, currency ' + i + '    Total 12,4' + (i < 10 ? '0' : '') + i + '      Quarterly revenue by region and segment, currency ' + i + '\\n';
+    d.textContent = s; document.body.insertBefore(d, document.getElementById('c')); };`;
+  const js = code => win.webContents.executeJavaScript(code);
+  const load = async (bg, w = 1412, h = 840) => {
+    win.setContentSize(w, h);
+    await win.loadFile(path.join(__dirname, 'preview.html'));
+    await js(`${TEXT} ${BG[bg]} fire('settings',{motion:'full'});`); await wait(250); await settle(win);
+  };
+  const lum = (bmp, i) => (bmp[i + 2] * 54 + bmp[i + 1] * 183 + bmp[i] * 19) >> 8; // BGRA
+  // Grid from the bare background, in page, with the same busyGrid the app uses; sent like main's 'space'.
+  const sendSpace = async bare => js(`(async () => {
+    const img = new Image(); img.src = ${JSON.stringify(bare.toDataURL())}; await img.decode();
+    const c = document.createElement('canvas'); c.width = innerWidth; c.height = innerHeight; const x = c.getContext('2d'); x.drawImage(img, 0, 0, innerWidth, innerHeight);
+    const grid = buddyLayout.busyGrid(x.getImageData(0, 0, c.width, c.height).data, c.width, c.height, { cell: 16 });
+    window.previewGrid = grid; fire('space', grid); return grid.bits.reduce((a, b) => a + b, 0) / grid.bits.length;
+  })()`);
+  // Core-pixel masks of the live marks (capture px): strokes at 60 % width (dashed like the mark), discs at 70 %, badges' ink ring,
+  // the highlight's bar. reach: how far out the white casing goes from a core pixel.
+  const coreMasks = scale => js(`(() => buddyInk.cores().map(m => {
+    const c = new OffscreenCanvas(Math.round(innerWidth * ${scale}), Math.round(innerHeight * ${scale})), x = c.getContext('2d'); x.scale(${scale}, ${scale});
+    x.strokeStyle = x.fillStyle = 'red'; x.lineCap = x.lineJoin = 'round'; x.setLineDash(m.dash || []);
+    for (const l of m.lines) { x.lineWidth = l.w * 0.6; x.beginPath(); l.pts.forEach(([a, b], i) => (i ? x.lineTo(a, b) : x.moveTo(a, b))); x.stroke(); }
+    for (const d of m.discs) { x.beginPath(); x.arc(d.x, d.y, d.r * 0.7, 0, 7); x.fill(); }
+    if (m.badge) { x.beginPath(); x.arc(m.badge.x, m.badge.y, m.badge.r * 0.8, 0, 7); x.arc(m.badge.x, m.badge.y, m.badge.r * 0.5, 0, 7, true); x.fill(); } // the ink ring, not the number
+    if (m.fill) x.fillRect(m.fill.x + 2, m.fill.y + m.fill.h - 2.5, m.fill.w - 4, 2);
+    const d = x.getImageData(0, 0, c.width, c.height).data, idx = [];
+    for (let i = 3; i < d.length; i += 4) if (d[i] > 200) idx.push((i - 3) / 4);
+    const reach = m.lines.length ? m.lines[0].w / 2 + m.casing / 2 + 1 : m.badge ? m.badge.r + 3 : m.discs.length ? m.discs[0].r + m.pinOutline + 1 : 0;
+    return { kind: m.kind, tone: m.tone, reach, idx };
+  }))()`);
+  // Legibility: a core pixel reads when it differs from the bare background by >= 60 in luminance, or when it sits
+  // inside the white casing (a near-white pixel within the casing's reach, contrasting >= 60 with it).
+  function legibility(a, withM, width, masks, scale) {
+    const b = withM.toBitmap(), height = b.length / 4 / width, res = [];
+    for (const m of masks) {
+      let ok = 0;
+      const R = Math.ceil(m.reach * scale);
+      for (const p of m.idx) {
+        const i = p * 4, lc = lum(b, i);
+        if (Math.abs(lc - lum(a, i)) >= 60) { ok++; continue; }
+        const px = p % width, py = Math.floor(p / width);
+        search: for (let s = 1; s <= R; s++) for (let k = 0; k < 8; k++) {
+          const qx = Math.round(px + Math.cos(k * Math.PI / 4) * s), qy = Math.round(py + Math.sin(k * Math.PI / 4) * s);
+          if (qx < 0 || qy < 0 || qx >= width || qy >= height) continue;
+          const ln = lum(b, (qy * width + qx) * 4);
+          if (ln >= 230 && ln - lc >= 60) { ok++; break search; }
+        }
+      }
+      res.push({ kind: m.kind, tone: m.tone, pct: m.idx.length ? Math.round(ok / m.idx.length * 100) : null });
+    }
+    return res;
+  }
+  const subjectCovered = () => js(`(() => { const labels = Object.entries(buddyLabelMap()).filter(([k]) => k[0] === 'm').map(([, r]) => r), subj = buddyInk.obstacles();
+    return labels.filter(r => subj.some(s => buddyLayout.overlapArea(r, s) > 0)).length; })()`);
+
+  // The gallery: 5 tone columns x 9 kind rows (cells 282 x 186) at 1412 x 1674. A capture holds at most 4 marks
+  // (the live cap) and one spotlight, so cells are rendered in batches and pasted into one composite.
+  const GW = 1412, GH = 1674, CW = 282, CH = 186, TONES = [undefined, 'ok', 'no', 'warn', 'tip'];
+  const kinds = [
+    (cx, cy) => ({ kind: 'circle', x: cx - 20, y: cy + 8, r: 30, label: 'Reply' }),
+    (cx, cy) => ({ kind: 'box', x1: cx - 90, y1: cy - 14, x2: cx + 40, y2: cy + 30, label: 'Inbox' }),
+    (cx, cy) => ({ kind: 'underline', x1: cx - 100, y1: cy + 24, x2: cx + 50, y2: cy + 24, label: 'Total' }),
+    (cx, cy) => ({ kind: 'arrow', x1: cx - 100, y1: cy + 50, x2: cx + 30, y2: cy - 20, label: 'Send' }),
+    (cx, cy) => ({ kind: 'highlight', x1: cx - 110, y1: cy - 2, x2: cx + 80, y2: cy + 20 }),
+    (cx, cy) => ({ kind: 'pin', x: cx - 40, y: cy + 20, label: 'Here' }),
+    (cx, cy) => ({ kind: 'pin', x: cx - 50, y: cy + 20, step: 2, label: 'Then' }),
+    (cx, cy) => ({ kind: 'circle', x: cx - 30, y: cy + 20, r: 26, step: 1, label: 'First' }),
+    (cx, cy) => ({ kind: 'spotlight', x1: cx - 110, y1: cy - 4, x2: cx + 10, y2: cy + 30, label: 'Focus' }),
+  ];
+  const cells = [];
+  for (let k = 0; k < kinds.length; k++) for (let t = 0; t < TONES.length; t++) cells.push({ k, t, x: t * CW, y: k * CH });
+  const batches = [];
+  for (let i = 0; i < 40; i += 4) batches.push(cells.slice(i, i + 4));
+  for (const c of cells.slice(40)) batches.push([c]);
+  for (const bg of ['light', 'dark', 'busy']) {
+    await load(bg, GW, GH);
+    const scale = await js('devicePixelRatio'); // only once a page is loaded: executeJavaScript on a blank window never returns
+    const bare = await win.webContents.capturePage();
+    const busyShare = await sendSpace(bare);
+    const size = bare.getSize(), bareBmp = bare.toBitmap(), base = Buffer.from(bareBmp);
+    let overlaps = 0, covered = 0;
+    const leg = [];
+    const paste = (src, r) => { // copy one cell of a capture into the composite
+      const sx = Math.round(r.x * scale), sy = Math.round(r.y * scale), ex = Math.min(size.width, Math.round((r.x + CW) * scale)), ey = Math.min(size.height, Math.round((r.y + CH) * scale));
+      for (let y = sy; y < ey; y++) src.copy(base, (y * size.width + sx) * 4, (y * size.width + sx) * 4, (y * size.width + ex) * 4);
+    };
+    for (const batch of batches) {
+      const ms = batch.map((c, i) => ({ ...kinds[c.k](c.x + CW / 2, c.y + CH / 2), ...(TONES[c.t] && { tone: TONES[c.t] }), seg: 1, order: i, segMs: 0 }));
+      await js(`fire('marks-clear'); ${ms.map(m => `fire('mark', ${JSON.stringify(m)});`).join('')}`);
+      const spot = ms[0].kind === 'spotlight';
+      await wait(spot ? 450 : 1300); await settle(win); // every mark drawn and pulsed (stagger <= 360 + draw <= 430 + pulse 450)
+      overlaps += await js('buddyLayout.countOverlaps(buddyLabels())');
+      covered += await subjectCovered();
+      const img = await win.webContents.capturePage();
+      if (!spot) leg.push(...legibility(bareBmp, img, size.width, await coreMasks(scale), scale));
+      const src = img.toBitmap();
+      for (const c of batch) paste(src, c);
+      await js(`fire('marks-clear')`); await wait(380);
+    }
+    fs.writeFileSync(out(`drawings-engine-${bg}.png`), nativeImage.createFromBitmap(base, size).toPNG());
+    say('wrote', out(`drawings-engine-${bg}.png`));
+    const strokes = leg.filter(r => r.kind !== 'highlight'), hl = leg.filter(r => r.kind === 'highlight');
+    const worst = strokes.reduce((a, r) => (r.pct != null && r.pct < a.pct ? r : a), { pct: 101 });
+    const low = strokes.filter(r => r.pct != null && r.pct < 90);
+    say(`drawings-engine-${bg}: busy cells ${Math.round(busyShare * 100)}%, label overlaps ${overlaps}, subject-covered ${covered}, legibility of strokes/pins/badges: min ${worst.pct}% (${worst.kind} ${worst.tone}) over ${strokes.length} marks, < 90 %: ${low.length ? low.map(r => `${r.kind}/${r.tone} ${r.pct}%`).join(', ') : 'none'}; highlight bars ${hl.map(r => `${r.tone} ${r.pct}%`).join(', ')}`);
+
+    // A diagram card with two marks, placed in quiet space with the cursor as anchor.
+    await load(bg);
+    const bareCard = await win.webContents.capturePage();
+    await sendSpace(bareCard);
+    const sketch = parseTag('[SKETCH:Work order flow|Open->In progress:assign|In progress->Done:verify|Open->Cancelled]');
+    await js(`fire('cursor',{x:640,y:300}); fire('state',{mode:'speaking'});
+      fire('mark', ${JSON.stringify({ kind: 'circle', x: 118, y: 77, r: 30, label: 'Inbox', seg: 1, order: 0, segMs: 2000 })});
+      fire('mark', ${JSON.stringify({ kind: 'box', x1: 246, y1: 10, x2: 576, y2: 90, label: 'Message', tone: 'ok', seg: 1, order: 1, segMs: 2000 })});
+      fire('mark', ${JSON.stringify({ ...sketch, anchorX: 640, anchorY: 300, seg: 1, order: 2, segMs: 2000 })});`);
+    await wait(1100);
+    await capture(win, `drawings-sketch-${bg}-mid.png`);
+    await wait(2500);
+    await capture(win, `drawings-sketch-${bg}.png`);
+    const sk = await js(`(() => { const s = buddyInk.marks().find(m => m.kind === 'sketch'), r = { x: s.card.x, y: s.card.y, w: s.card.W, h: s.card.H };
+      return { r, quiet: s.card.quiet, busy: buddyLayout.busyFraction(r, window.previewGrid), overlaps: buddyLayout.countOverlaps([...buddyLabels(), r]) }; })()`);
+    say(`drawings-sketch-${bg}: card ${Math.round(sk.r.w)}x${Math.round(sk.r.h)} at ${Math.round(sk.r.x)},${Math.round(sk.r.y)}, in quiet space ${sk.quiet}, busy overlap ${(sk.busy * 100).toFixed(1)}%, label/card overlaps ${sk.overlaps}, subject-covered ${await subjectCovered()}`);
+  }
+
+  // Staged reveal: one segment of 3 marks with segMs 3000 -> 0 / 600 / 1200 ms.
+  await load('light');
+  const seg3 = [{ kind: 'circle', x: 643, y: 321, r: 28, label: 'Reply' }, { kind: 'box', x1: 900, y1: 400, x2: 1300, y2: 470, label: 'Answer' }, { kind: 'circle', x: 649, y: 539, r: 30, label: 'Send' }];
+  await js(`${seg3.map((m, i) => `fire('mark', ${JSON.stringify({ ...m, seg: 1, order: i, segMs: 3000 })});`).join('')}`);
+  await wait(700);
+  await capture(win, 'drawings-reveal-mid.png');
+  await wait(1700);
+  const times = await js('buddyInk.marks().map(m => ({ planned: Math.round(m.start - m.arrive), drawn: Math.round(m.shownAt - m.arrive) }))');
+  const fps = await js('new Promise(r => { let n = 0; const t = performance.now(); (function f() { if (++n === 30) return r(Math.round(29000 / (performance.now() - t))); requestAnimationFrame(f); })(); })');
+  say(`drawings first-visible (segMs 3000): planned ${times.map(t => t.planned).join('/')} ms, first drawn ${times.map(t => t.drawn).join('/')} ms (window ~${fps} fps)`);
+
+  // Focus follows speech: the first segment's marks recede to 55 % under the second's, then marks-settle (speech
+  // done) brings them back; a 5th live mark fades the oldest out.
+  await load('light');
+  const two = (seg, ms) => ms.map((m, i) => `fire('mark', ${JSON.stringify({ ...m, seg, order: i, segMs: 1200 })});`).join('');
+  await js(`${two(1, [{ kind: 'circle', x: 643, y: 321, r: 28, label: 'Reply' }, { kind: 'circle', x: 730, y: 321, r: 30, label: 'Reply all', tone: 'no' }])}
+    setTimeout(() => { ${two(2, [{ kind: 'box', x1: 615, y1: 355, x2: 1375, y2: 505, label: 'Your answer' }, { kind: 'arrow', x1: 520, y1: 470, x2: 640, y2: 530, label: 'Send', tone: 'ok' }])} }, 1500);`);
+  await wait(3200);
+  await capture(win, 'drawings-recede.png');
+  const lv = await js('buddyInk.marks().map(m => m.level.toFixed(2)).join(" ")');
+  await js(`fire('marks-settle')`); await wait(400);
+  const lv2 = await js('buddyInk.marks().map(m => m.level.toFixed(2)).join(" ")');
+  await js(`fire('mark', ${JSON.stringify({ kind: 'underline', x1: 610, y1: 85, x2: 930, y2: 85, label: 'Sender', seg: 3, order: 0, segMs: 0 })})`); await wait(500);
+  const left = await js('buddyInk.marks().filter(m => !m.outAt).length');
+  say(`drawings recede: levels while the 2nd segment shows ${lv}; after marks-settle ${lv2}; live marks after a 5th: ${left}`);
+
+  // Calm (Focus / reduced motion): no draw-on, nib or pulse; each mark fades in over 150 ms at its staged time,
+  // so a capture at 200 ms equals one at 1500 ms.
+  await load('light');
+  await js(`fire('settings',{motion:'minimal'}); ${[{ kind: 'circle', x: 643, y: 321, r: 28, label: 'Reply' }, { kind: 'arrow', x1: 400, y1: 600, x2: 640, y2: 545, label: 'Send', tone: 'ok' }, { kind: 'underline', x1: 600, y1: 200, x2: 900, y2: 200, tone: 'no' }]
+    .map((m, i) => `fire('mark', ${JSON.stringify({ ...m, seg: i + 1, order: 0, segMs: 0 })});`).join('')} window.calmT0 = performance.now();`);
+  await wait(200);
+  const shot200 = await win.webContents.capturePage(), at = Math.round(await js('performance.now() - calmT0'));
+  await wait(1300);
+  const c200 = shot200.toBitmap(), c1500 = (await win.webContents.capturePage()).toBitmap();
+  let diff = 0;
+  for (let i = 0; i < c200.length; i += 4) if (Math.abs(c200[i] - c1500[i]) + Math.abs(c200[i + 1] - c1500[i + 1]) + Math.abs(c200[i + 2] - c1500[i + 2]) > 6) diff++;
+  say(`drawings calm: capture at ~${at} ms vs 1500 ms: ${diff} pixels differ`);
+
+  // buddyInk.draw p95 during a reveal of 8 marks (two segments) + a diagram card at 1920x1080.
+  await load('dark', 1920, 1080);
+  await js(`window.drawTimes = []; const orig = buddyInk.draw; buddyInk.draw = now => { const t = performance.now(); orig(now); drawTimes.push(performance.now() - t); }; 0`);
+  const eight = [[200, 200], [500, 260], [800, 300], [1100, 240], [300, 700], [600, 760], [900, 820], [1200, 700]].map(([x, y], i) => ({ kind: ['circle', 'box', 'arrow', 'underline'][i % 4], x, y, r: 34, x1: x - 80, y1: y - 30, x2: x + 80, y2: y + 30, label: `Mark ${i + 1}`, ...(i % 4 && { tone: ['ok', 'no', 'warn'][i % 4 - 1] }), seg: 1 + (i >> 2), order: i % 4, segMs: 2000 }));
+  await js(`${eight.slice(0, 4).map(m => `fire('mark', ${JSON.stringify(m)});`).join('')} fire('mark', ${JSON.stringify({ ...parseTag('[SKETCH:Flow|Fetch->OK?|OK?->Cache it:yes|OK?->Retry:no|Retry->Fetch]'), anchorX: 1500, anchorY: 400, seg: 1, order: 4, segMs: 2000 })});
+    setTimeout(() => { ${eight.slice(4).map(m => `fire('mark', ${JSON.stringify(m)});`).join('')} }, 900);`);
+  await wait(3200);
+  const perf = await js(`(() => { const t = drawTimes.slice().sort((a, b) => a - b); return { n: t.length, p95: t[Math.floor(t.length * 0.95)] || 0, max: t[t.length - 1] || 0 }; })()`);
+  const sw = !!process.env.BUDDY_PREVIEW_SOFTWARE;
+  say(`drawings draw p95 ${perf.p95.toFixed(2)} ms (max ${perf.max.toFixed(2)}, ${perf.n} frames) at 1920x1080, software rendering ${sw ? 'on (budget 6 ms)' : 'off (budget 3 ms)'}`);
+  await capture(win, 'drawings-perf-1920.png');
 }
