@@ -17,8 +17,6 @@ Hold a key, ask out loud, let go. Buddy looks at your screen, talks back, and po
 
 > **You:** *"How do I make a rocket in this?"* (Tinkercad open)
 > **Buddy:** *"Drag this cylinder onto the workplane for the body…"* → flies to the Cylinder shape, then the Cone, then sketches *Body → Nose · Fins · Flame* next to your cursor.
->
-> Typical latency on a warm app: **first word in ~1.5–2 s**, full answer in ~2–3 s.
 
 ---
 
@@ -29,14 +27,14 @@ Hold a key, ask out loud, let go. Buddy looks at your screen, talks back, and po
 - 🗣️ **Talks back while it thinks.** Answers stream token by token and speech starts at the first clause.
 - 👉 **Points and draws.** It flies to buttons, and draws circles, arrows, boxes, highlights, underlines and whiteboard sketches, each timed to the sentence it belongs to.
 - 🖊️ **Draw while you talk.** While the hotkey is held, drag with the left mouse button to circle or underline something ("what is *this*?"). Your ink shows in orange and Buddy sees it.
-- 🖱️ **Does it for you, if you ask, as much as you allow.** "Set the filter to Open for me": Buddy just does it, showing each click for a moment as it goes. Only the step that matters (Send, Delete, Pay, Install…) waits for **Enter** or "yes"; **Esc** stops at any time. Four **access levels** (Autopilot · Ask once per task · Ask every action · Look only) decide how much it asks, and it never types into password fields.
+- 🧠 **Fast first, deep when needed.** Luna answers at once; hard questions go to a stronger model with the same screenshots (see *How Buddy picks a brain*).
+- 🖱️ **Does it for you, if you ask, as much as you allow.** "Set the filter to Open for me": Buddy glides to each target and clicks as it says so. Only the step that matters (Send, Delete, Pay, Install…) waits for **Enter** or "yes"; **Esc** stops at any time. Four **access levels** (Autopilot · Ask once per task · Ask every action · Look only) decide how much it asks, and it never types into password fields.
 - 🎚️ **Modes.** Buddy (everyday), Learner (how-to questions become lessons), Dev (terse, hands work to agents) and Focus (captions only, no voice). Switch by voice: "switch to dev mode".
-- 🙂 **A buddy with a face.** A chunky dark pointer with a white outline and a tiny monospace face per state (`(•‿•)` idle, `(◔_◔)` thinking, `(•_•)` waiting for your OK…), or the **ASCII** style that draws Buddy itself as a tiny pointer plus `(•‿•)` on a dark plate.
+- 🙂 **A buddy with a face.** A chunky dark pointer with a white outline and a tiny monospace face per state (`(•‿•)` idle, `(◔_◔)` thinking, `(•_•)` waiting for your OK…), or an **ASCII** style.
 - 🤖 **Hands real work to an agent.** "Rename these photos by date", "fix the failing test", "clean up these CSVs": Buddy delegates to a background Codex agent that writes and runs scripts, sandboxed to a folder you pick, after you approve it.
 - 📋 **Task board.** Several agents side by side (1–3), queued, running, done or failed, with Cancel, Open folder, View summary and Retry; Buddy announces each one that finishes.
 - 🧰 **Everyday helpers.** "Summarize this", "draft a reply saying…", "clean up what I copied", "remind me in 20 minutes to…", "what was I doing yesterday?". Anything that changes something waits for your OK.
 - 🎓 **Teaches you, step by step.** "Teach me how to make a pivot table": Buddy takes the lead, plans the steps, points at where each one happens, explains why, watches you do it, corrects you, and drops pro tips along the way.
-- 💬 **Captions** next to the buddy show what you said and what it's saying.
 - 🧠 **Remembers the thread.** Short text history carries across questions. *Forget conversation* clears it.
 - 📓 **Long-term memory in your vault.** "Remember that my standup is at 9:30" goes into a Buddy profile note in your Shared Agent Brain (Obsidian) vault, and each session leaves a short summary handoff there.
 - 📊 **Insights, on your PC only.** A local event log (counts and timings, never what you said) feeds charts of turns, first-audio latency, actions, agents and lessons, plus a transcript-free **Export diagnostics** zip.
@@ -87,29 +85,46 @@ Guard rails:
 
 That's why sign-in feels effortless. If Codex is already logged in on your PC, Buddy just reuses that session.
 
-### 🧠 How Buddy picks a brain
+## 🧠 How Buddy picks a brain
 
-Buddy uses more than one model, chosen per job from the models **your** plan lists (`model/list`, checked at every start; a plan with fewer models just falls back to the closest one it has):
+Buddy uses more than one model, each chosen per job from the models **your** plan lists (`model/list`, read at every start). Speed is the product, so the fastest one answers first and the slower ones only work when the job needs them.
 
-- **Talk** (default `gpt-6-luna`, low effort, Fast tier) answers every question first. Speed is the product.
-- **Think deeper.** When a question genuinely needs careful reasoning (explaining code or a dense document on screen, planning, math, debugging, comparing options), Talk says one short sentence like "Let me think that through properly." and hands the *same* question and screenshots to the **thinker** (default `gpt-6.1-sol`, medium effort), whose answer Buddy speaks and draws as usual. "Where is…", quick facts, small talk and actions never escalate. Esc or a new question cancels it; it happens at most once per question.
-- **Act steps** stay on Talk; after a step fails or the plan changes, the next step goes to the thinker once.
-- **Agent tasks** carry a tier: *quick* (`gpt-6-luna`, medium) for small mechanical edits or a short script, *standard* (`gpt-6.1-sol`, medium) for most work, *deep* (`gpt-6-astra`, high) for architecture, tricky debugging or large refactors. The model is fixed when you approve the task, shows on its task-board card, and deep tasks say so on their pill.
+- **Talk** answers every question first: Luna at low effort on the Fast tier.
+- **Think deeper.** When a question needs real reasoning (code or a dense document on screen, planning, math, debugging, comparing options), Talk says one short line such as "Let me think that through properly." and hands the *same* question and screenshots to the **thinker**, Sol at medium effort. The buddy shows *thinking deeper* meanwhile, then speaks and draws the thinker's answer as usual. "Where is…", quick facts, small talk and actions never hand off. It happens at most once per question; Esc or a new question cancels it.
+- **Act steps** stay on Talk. After a step fails or the plan changes, the next step goes to the thinker once.
+- **Agent tasks** carry a tier the model picks: *quick* (small mechanical edits, a short script), *standard* (most work, the default) or *deep* (architecture, tricky debugging, large refactors). The model is fixed when you approve the task and shows on its task-board card; a deep task's pill says "deep".
 
 ```mermaid
 flowchart LR
-  Q[You ask] --> L[Talk: Luna, low effort, Fast]
-  L -->|easy| A[Speak + draw]
-  L -->|"bridge sentence + [DEEP]"| T[Thinker: same question, same screenshots]
+  Q[You ask] --> L["Talk: Luna, low effort, Fast"]
+  L -->|easy| A[Speak and draw]
+  L -->|"bridge line + [DEEP]"| T["Thinker: same question, same screenshots"]
   T --> A
   L -->|"[TASK:tier:...]"| G{tier}
-  G -->|quick| GL[codex exec, Luna, medium]
-  G -->|standard| GS[codex exec, Sol, medium]
-  G -->|deep| GA[codex exec, Astra, high]
-  L -->|act step| S[Luna step] -->|failed or replanned| T2[next step on the thinker, once]
+  G -->|quick| GL["codex exec: Luna, medium"]
+  G -->|standard| GS["codex exec: Sol, medium"]
+  G -->|deep| GA["codex exec: Astra, high"]
+  L -->|act step| S[Luna step]
+  S -->|failed or re-planned| T2[Next step on the thinker, once]
 ```
 
-Change any of them in **Settings → Brains** (Automatic, or any model your plan lists), or switch *Think deeper when needed* off. **Deeper models use more of your ChatGPT plan's allowance**, and a thought-through answer takes longer to start (measured: Luna's bridge in about 2 s, the thinker's first words 8–10 s after it). Every turn's model, whether it escalated and its first-audio time land in the local event log and the Insights tab's **Brains** card.
+<p align="center"><img src="docs/img/deep-state-preview.png" alt="The buddy in its thinking deeper state after the bridge line" width="640"></p>
+
+| Job | Default | Effort | Fast tier | If your plan lacks it |
+|---|---|---|---|---|
+| Talk | `gpt-6-luna` | low | yes | `gpt-5.6-luna` |
+| Think deeper | `gpt-6.1-sol` | medium | yes | `gpt-6-sol`, `gpt-6.1-terra`, `gpt-5.6-sol` |
+| Agent, quick | `gpt-6-luna` | medium | no | `gpt-5.6-luna` |
+| Agent, standard | `gpt-6.1-sol` | medium | no | `gpt-6-sol`, `gpt-5.6-sol` |
+| Agent, deep | `gpt-6-astra` | high | no | `gpt-6.1-sol`, `gpt-6-sol` |
+
+When none of a job's models is listed, Buddy uses your plan's default model, else the first one listed. An effort the model doesn't offer drops to the nearest one below it, and the Fast tier is only requested when the model lists it and *Fast replies* is on. If Talk and Think resolve to the same model, thinking deeper is off.
+
+**Settings → Brains:** *Talk*, *Fast replies*, *Think deeper when needed* (on by default) and *Think deeper with*, plus a model per agent tier. Talk is any model your plan lists; the others are *Automatic* (the table above) or any listed model.
+
+**It costs allowance.** Deeper models and the Fast tier use more of your ChatGPT plan's Codex allowance (Sol and Astra describe Fast as "2x speed, increased usage"). It is still the ChatGPT sign-in, never an API key.
+
+**Measured** (2026-11-04, the development PC, `node scripts/deep-probe.mjs` on synthetic screenshots; time to the model's first text, not to audio): easy questions answered by Luna in 2.4–3.5 s; hard ones handed off with a 6–7-word bridge after 1.6–2.2 s; the thinker's first text 8.1–9.9 s after its own start. Every turn's model, whether it handed off, and both first-audio times go to the event log and the Insights tab's **Brains** card.
 
 ## 🙂 The buddy
 
@@ -131,9 +146,17 @@ Buddy is a chunky dark pointer with a thick white outline (the look of the Windo
 
 <p align="center"><img src="docs/img/buddy-states.png" alt="Every buddy state in the Cursor and ASCII styles on dark and light backgrounds" width="820"></p>
 
-**Buddy style** (panel → Settings → Display): *Cursor* (default) or *ASCII*, which draws Buddy itself as a one-line figure on a dark plate: a small paper pointer (the hotspot) and the face. Near the right edge of a display the face pill moves to the other side of the pointer. Buddy glides to what it points at on a spring (about 380 ms, no bounce) and every label, pill, caption, card, tracker and strip is the same translucent dark plate (12 px corners, soft layered shadow, no colored stripes) that scales in gently and fades out. Captions come phrase by phrase: the phrase being spoken in full, the one before it dimmed, at most three lines, placed on the side of Buddy away from what it points at. During an Autopilot or approved-plan task a row of small dots under the face shows the steps (done filled, the current one ringed). With Windows' "reduce motion" setting or in Focus mode, flights become short fades and nothing breathes, shimmers or spins.
+**Buddy style** (Settings → Display): *Cursor* (default) or *ASCII*, a one-line figure on a dark plate (a small pointer plus the face). The access level is a thin ring just outside the white outline, so the pointer itself is never recolored. Buddy glides to what it points at on a spring (about 380 ms, no bounce), and every label, pill, caption, card and tracker is the same translucent dark plate (12 px corners, soft shadow) that scales in gently and fades out. With Windows' "reduce motion" or in Focus mode, flights become short fades and nothing breathes, shimmers or spins.
 
-**Sounds** (panel → Settings, on by default): tiny synthesized cues, very quiet: a soft rising pair when Buddy starts listening, a falling pair when it goes off to think, a gentle two-tone when it needs your OK, a soft major third when a task or an agent finishes, and a low muted double tick on an error. Never in Focus mode.
+**Captions** come phrase by phrase in step with the voice: the phrase being spoken in full, the one before it dimmed, at most three lines, on the side away from what Buddy points at.
+
+<p align="center"><img src="docs/img/caption-phrases-preview.png" alt="Two caption phrases beside the speaking buddy, the earlier one dimmed" width="640"></p>
+
+**Step dots.** During an Autopilot or approved-plan task, small dots under the face show progress (done filled, the current one ringed, "+n" past 10).
+
+<p align="center"><img src="docs/img/step-dots-preview.png" alt="Step dots under the face on Autopilot, with an approved plan, and in the ASCII style" width="820"></p>
+
+**Sounds** (Settings, on by default): tiny, very quiet synthesized cues when Buddy starts listening, goes off to think, needs your OK, finishes a task or agent, or hits an error. Never in Focus mode.
 
 ## 🖍️ Drawing on screen
 
@@ -169,11 +192,13 @@ While you hold the hotkey, **left-drag anywhere** to circle, underline or scribb
 
 ## 🖱️ Letting Buddy do it
 
-Buddy explains and points by default, even for "how do I…" questions. It only acts when you ask it to ("do it for me", "click it", "fill this in"), and then **one action at a time**. Saying and doing are one gesture: as Buddy says a short phrase ("Opening the filter."), it glides to the target and lights it up, and the click lands as the phrase ends (a beat after Buddy arrives; in Focus mode, with no voice, a beat after it arrives). At the default level, **Autopilot**, it just goes, step after step, with small dots under the face for progress and one wrap-up at the end ("Done. The filter's on Open."), and only the risky step (see below) waits for you. The first time it acts on its own in a session the caption adds "Esc stops me any time." At **Ask every action** you approve each one:
+Buddy explains and points by default, even for "how do I…" questions. It acts only when you ask ("do it for me", "click it", "fill this in"), **one action at a time**, and saying and doing are one gesture: as Buddy says a short phrase ("Opening the filter."), it glides to the target and lights it up, and the click lands as the phrase ends (in Focus mode, a beat after it arrives). On **Autopilot**, the default, it just goes, step after step, with step dots for progress and one wrap-up at the end ("Done. The filter's on Open."); only a risky step (see below) waits. The first time it acts on its own in a session it adds "Esc stops me any time." At **Ask every action** each step waits:
 
-1. Buddy asks the way a person would ("Want me to open the status filter?", "Ready to send it?"), **glides to the target** and gives it a soft blue highlight, with a pill in plain words like `Status filter` and the keycaps `Enter ✓` `Esc ✕` (keycaps only on a pill that is actually waiting for you; on Autopilot the pill just says what it's doing). A risky step gets a red ring, a small red dot and *needs your OK*. The pill never covers the target or Buddy, also in a screen corner.
+1. Buddy asks the way a person would ("Want me to open the status filter?", "Ready to send it?") and the pill names the step in plain words (`Status filter`). The keycaps `Enter ✓` `Esc ✕` appear only on a pill that is actually waiting. A risky step gets a red ring and *needs your OK*. The pill never covers the target or Buddy.
 2. Press **Enter**, or hold the hotkey and say **"yes"** / "do it" / "go ahead" (a bare "okay" counts only on its own). Say "no", "wait" or "stop", or press **Esc**, to cancel. Anything else (a question, "yes but not that one") cancels and asks that instead. When the text to type is longer than the pill shows, the caption shows all of it.
 3. Buddy clicks or types, waits a moment, takes fresh screenshots and proposes the next step, until it says it's done. It stops after 20 steps and asks before going on.
+
+<p align="center"><img src="docs/img/action-click-preview.png" alt="Buddy on the status filter with a soft highlight and a waiting pill: All statuses, Enter, Esc" width="640"></p>
 
 | Tag | Action |
 |---|---|
@@ -193,7 +218,7 @@ Buddy explains and points by default, even for "how do I…" questions. It only 
 - While an action waits, Enter and Esc go to Buddy, not to the app in front (system-wide). Enter only starts approving 0.4 s after Buddy asks, and if you type anything else meanwhile, Enter goes back to your app and only a spoken yes approves. Both are released as soon as the action is approved, cancelled or finished, and Esc is let through when the approved action itself presses Esc.
 - Buddy never types passwords, card numbers or other secrets, never pays for anything, and labels anything that sends, buys or deletes ("click Send").
 
-**Why tags and not Codex's own computer use?** Both were measured on the same five scripted tasks (a click, unicode typing, a dropdown, scrolling, a drag). Today's tags: 5/5 at ~3.6 s per step. Codex's built-in Windows computer use: 2/5 at ~14 s per action and ~200k tokens per task, and it asks only "Allow Codex to use Electron?" per chunk of code, not per action. Buddy-hosted dynamic tools: 4/5 at ~3.7 s, but only on an experimental API with Codex's code mode switched back on. Per-action approval, the risk check and the password guard need Buddy to see each action before it runs, so the tags stay. Details in [`docs/SPEC.md`](docs/SPEC.md) §8.9.
+**Why tags and not Codex's own computer use?** Both were measured on the same five scripted tasks. Today's tags: 5/5 at ~3.6 s per step. Codex's built-in Windows computer use: 2/5 at ~14 s per action and ~200k tokens per task, and it asks only "Allow Codex to use Electron?" per chunk of code, not per action. Buddy-hosted dynamic tools: 4/5 at ~3.7 s, but only on an experimental API with Codex's code mode switched back on. Per-action approval, the risk check and the password guard need Buddy to see each action before it runs, so the tags stay. Details in [`docs/SPEC.md`](docs/SPEC.md) §8.9.
 
 ## 🛡️ Access levels and guardrails
 
@@ -326,22 +351,22 @@ Buddy keeps an append-only event log at `%APPDATA%\cursor-buddy\events\events-YY
 
 - **What is logged:** per turn the speech-to-text time, time to first token and to first audio (from the key release), total time, model, which brain answered and whether Talk handed off (with the bridge's and the thinker's first-audio times), mode, access level, how many points and marks it drew, and a coarse question category (where-is, how-to, explain, act, delegate, teach, remember, reminder, summarize, reply, clipboard, recall, chit-chat, other). Per action its kind and outcome (proposed, approved by Enter or voice, rejected, auto, blocked with a reason kind, stopped, failed) and the risk flag. Agent starts (tier and model) and ends (duration, outcome, how many files changed), lesson steps (pass, fail, abandon), Codex restarts, rate limits and error codes, level and mode changes, and feature use (ink, spotlight, sketch, lesson, agent, vault remember, export).
 - **What is never logged:** what you said, what Buddy answered, action labels, typed text, task titles, folder paths or screenshots. Each event type has a field whitelist; only numbers, booleans and single-word enums pass.
-- **Insights tab:** turns per day (14 days), first-audio p50/p90, action outcomes, agent outcomes with median duration, lesson pass rate, top question categories and feature chips over the last 30 days, all inline SVG with a text summary per chart.
+- **Insights tab:** turns per day (14 days), first-audio p50/p90, **Brains** (turns and first-audio p50 per model, how often Talk handed off, agent runs per tier), action outcomes, agent outcomes with median duration, lesson pass rate, top question categories and feature chips over the last 30 days, all inline SVG with a text summary per chart.
 - **Export diagnostics…** (Settings → System) saves `cursor-buddy-diagnostics-YYYYMMDD.zip` with `buddy.log` minus every transcript line (`heard`, `answer`, `reply to`, `lesson start`, raw agent output; action labels, agent titles and lesson goals cut to `[redacted]`), the event files, and `settings.json` with folder paths blanked.
 
 ## 🎛️ Control panel
 
-**Left-click the tray icon** to open it. Right-click gives a status line (*Cursor Buddy · Ready*, or what is in the way), then **Access level ▸** and **Mode ▸** | Tasks…, Insights…, Settings… | Setup…, Open log | Quit. The panel follows Windows' light or dark theme, sits on Windows 11's mica material where it is available (22H2 and later), and is built like a settings app: grouped lists, switches, segmented controls and pop-up menus on one 8-pt grid and type scale. Four tabs:
+**Left-click the tray icon** to open it. Right-click gives a status line (*Cursor Buddy · Ready*, or what is in the way), then **Access level ▸** and **Mode ▸** | Tasks…, Insights…, Settings… | Setup…, Open log | Quit. It follows Windows' light or dark theme, sits on Windows 11's mica material (22H2 and later), and is built like a settings app: grouped lists, switches, segmented controls and pop-up menus on one 8-pt grid. Four tabs:
 
 | | |
 |---|---|
-| <img src="docs/img/panel-home.png" width="340" alt="Home tab: status, access level, mode and recent conversation"> | **Home:** one status row that says *All set* (it opens to Codex, ears, voice and plan usage on a click, and by itself when something is not ready), **Access** (Look · Ask · Plan · Auto) and **Mode** (Buddy · Learner · Dev · Focus) with a one-line description each, the current lesson with Stop, reminders, and **Recent** (Buddy's answers, your request above each; an Autopilot task shows once with its step count) with *Clear*<br>**Tasks:** the agents' work folder, *Agents at once*, *Allow network*, and the task board (Cancel, Open folder, View summary, Retry)<br>**Insights:** 30 days of turns, first-audio latency, brains, actions, agents, lessons, question categories and feature use<br>**Settings:** **Brains** (Talk model, *Fast replies*, *Think deeper when needed* and its model, a model per agent tier), **Voice** (voice, Preview, speed), **Push to talk** (Ctrl+Alt · Right Alt · Ctrl+Space), **Display** (Buddy style, captions, always show buddy), **Sounds**, **Memory** (vault memory, vault folder, Open profile) and **System** (launch at login, Setup…, Open log, Export diagnostics…, Quit) |
+| <img src="docs/img/panel-home.png" width="340" alt="Home tab: status, access level, mode and recent conversation"> | **Home:** a status row that says *All set* (it opens to Codex, ears, voice and plan usage on a click, or by itself when something is not ready), **Access** (Look · Ask · Plan · Auto) and **Mode** (Buddy · Learner · Dev · Focus) as segmented controls, the current lesson, reminders, and **Recent** (an Autopilot task shows once, with its step count)<br>**Tasks:** the agents' work folder, *Agents at once*, *Allow network*, and the task board (Cancel, Open folder, View summary, Retry)<br>**Insights:** 30 days of turns, first-audio latency, brains, actions, agents, lessons, question categories and feature use<br>**Settings:** **Brains** (Talk, *Fast replies*, *Think deeper when needed*, a model per agent tier), **Voice**, **Push to talk**, **Display** (Buddy style, captions, always show buddy), **Sounds**, **Memory** and **System** (launch at login, Setup…, Open log, Export diagnostics…, Quit) |
 
 <p align="center"><img src="docs/img/panel-settings.png" alt="Settings tab" width="340"></p>
 
 <p align="center"><img src="docs/img/onboarding.png" alt="Welcome checklist" width="520"></p>
 
-The Welcome window walks through four steps, each with the same round status glyph: the ChatGPT sign-in (with Recheck only when it failed), the microphone (a live level meter while it listens), the speech models, and a first try. Its button reads **Done** once everything is ready, else *Skip for now*.
+The Welcome window walks through four steps: ChatGPT sign-in (Recheck only when it failed), the microphone (a live level meter), the speech models, and a first try. Its button reads **Done** once everything is ready, else *Skip for now*.
 
 ## ⚡ Why it feels fast
 
@@ -351,7 +376,8 @@ The Welcome window walks through four steps, each with the same round status gly
 | Warm everything | Codex starts with the app (~1 s, state kept in `%APPDATA%\cursor-buddy\codex-state`), and a fresh thread is always pre-created |
 | Models pre-warmed | Whisper small.en and Kokoro-82M load on WebGPU at launch |
 | Parallel capture | Screenshots are taken while Whisper transcribes |
-| Fast defaults | `gpt-6-luna`, low reasoning effort, `priority` service tier; only hard questions go to a slower thinker |
+| Luna first | `gpt-6-luna`, low effort, Fast tier answers everything; only a question that needs it goes to the thinker, after a spoken bridge line |
+| Measured, not guessed | Every turn logs its model and first-audio time (a `turn talk <model> first audio <ms>` line in `buddy.log`, and the Brains card) |
 | Interruptible | Press the hotkey while Buddy talks and its voice dips at once; hold it and the speech fades out in about 80 ms (logged as `speech faded out in Nms`) along with the in-flight turn and captions |
 
 ## 🏗️ Architecture
@@ -439,8 +465,8 @@ The product spec and acceptance criteria live in [`docs/SPEC.md`](docs/SPEC.md).
 - Screenshots are taken **only on hotkey release** and go only to Codex under your ChatGPT account. Each question uses a fresh ephemeral thread, and the overlay is excluded from captures.
 - The mic opens on first use and closes after 2 minutes idle. Audio is transcribed locally.
 - On Autopilot (the default) Buddy acts on its own but asks before any risky step (sending, deleting, paying, installing, security changes) and never types into a password field; *Ask every action* makes it wait for Enter or "yes" on every step, and Look only switches acting off. Ctrl+Alt+<key> shortcuts pass through, and holds under 250 ms are ignored.
-- Agents only start after you approve them, only write inside the folder you picked, and have no network unless you allow it. Their progress is logged to `buddy.log`.
-- The event log stays on your PC and holds only counts, timings and enums (see *Insights and diagnostics*); the diagnostics zip leaves out transcripts and is only written where you save it.
+- Agents start only after you approve them (on Autopilot, unless risky, they start and say so), only write inside the folder you picked, and have no network unless you allow it. Their progress is logged to `buddy.log`.
+- The event log stays on your PC and holds only counts, timings, model names and enums, never text (see *Insights and diagnostics*); the diagnostics zip leaves out transcripts and is only written where you save it.
 - Vault memory writes only the Buddy profile and new session notes inside your vault, after a secret filter; no transcripts, screenshots or credentials. The exchanges of a session go to Codex once, as text, to be summarised.
 - The clipboard is read only when you ask about what you copied, and a pasted draft puts your clipboard back afterwards. Reminders are stored in `%APPDATA%\cursor-buddy\reminders.json`.
 - Teach mode's watcher compares tiny grayscale thumbnails in memory on your PC; screenshots only go to Codex for a lesson's plan, coaching and checks.

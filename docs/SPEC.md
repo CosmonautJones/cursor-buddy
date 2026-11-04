@@ -961,6 +961,8 @@ Build:
 
 Acceptance (no human): `npm test` passes with new `test/brains.test.js` (pick order, fallback when the catalog lacks luna/sol/astra, effort clamp to Luna's max, tier priority only when listed, empty catalog → null, routeTurn table) and new cases in prompt, agents (`-m`/`model_reasoning_effort` present only with both values; still no `danger-full-access`/`--dangerously`), settings and events tests. `node scripts/deep-probe.mjs` PASS (paste the latency lines into the commit message). `timeout 240 npx electron . --selftest` passes and its log has the `turn talk` line. `timeout 150 npx electron . --snapshot` renders the Settings tab with the Brains group; look at `test-results/panel-settings.png`. Update SPEC §9 "as built" notes if anything differed. Commit and push.
 
+*Done (3f3a356).* As built: see the §9.3 as-built list; the README and SPEC numbers are the deep-probe's first-delta times (no escalated turn had been logged in `buddy.log` yet).
+
 #### Task 2: Design-system refresh + panel, onboarding and tray polish (static surfaces)
 
 Repo `C:\Users\Travis\Desktop\Projects\cursor-buddy`, `main`, `git pull` first (Task 1 is in). Read SPEC §8.3 (identity to keep) and §9.2's defect list items 1–3, then §9.4. The bar is Apple-quality restraint: clarity, hierarchy, depth, and fewer words. Keep the cursor-set identity (ink pointer, thick white outline, soft shadow, ASCII mascot). This task touches only static surfaces; the overlay is Task 3.
@@ -974,6 +976,8 @@ Build:
 6. **Tray** (`refreshTray` in `src/main.js`): sentence case, a disabled status header ("Cursor Buddy · Ready"), separator groups (Access level ▸, Mode ▸ | Tasks…, Insights…, Settings… | Setup…, Open log | Quit). Behaviour unchanged.
 
 Acceptance (no human, SAFETY: never start the app normally, never inject input): `npm test` passes (update `onboarding`, `status`, `settings` tests; add a test that every panel `<input type=checkbox>` has `role=switch` by reading the HTML). `timeout 150 npx electron . --snapshot` and `BUDDY_SNAPSHOT_THEME=light timeout 150 npx electron . --snapshot` write `test-results/panel-home|tasks|insights|settings|settings-end.png` and `onboarding.png` (+ `-light`). Open every PNG and check against §9.2 items 1–3: no truncated control values, no native checkbox, consistent group headers, aligned dots, no act-loop lines in Recent, nothing cut off, light mode legible. Write what you checked in the commit message. Kill only the electron PIDs you started. Commit and push.
+
+*Done (c4c8c73).* As built: the panel uses **mica**, not acrylic (frameless acrylic drew nothing), onboarding keeps the solid background, and Access/Mode/Push to talk are standalone segmented controls (see §9.4 as built).
 
 #### Task 3: Overlay polish: buddy motion, captions, pills, highlight, plan card, step dots, thinking-deeper state
 
@@ -992,6 +996,8 @@ Build:
 
 Acceptance (no human, SAFETY: no app start, no input injection): `npm test` passes with new `motion.test.js`, caption wrapping/balance, faces, layout and actions label tests. `BUDDY_PREVIEW_SOFTWARE=1 timeout 300 npx electron scripts/preview/main.js` exits by itself (not by timeout) and writes all previews; `BUDDY_PREVIEW=states` refreshes `buddy-states.png` with no tofu. Open `captions-preview.png`, `caption-phrases-preview.png`, `action-click-preview.png`, `action-risky-auto-preview.png`, `plan-preview.png`, `teach-preview.png`, `levels-preview.png`, `buddy-states.png`, `deep-state-preview.png`, `step-dots-preview.png` and check them against §9.2 items 4–6: no left stripes, no keycaps on non-waiting pills, white outline intact at every level, nothing piled on the target, caption not covering the target. List what you checked in the commit message. Copy the refreshed PNGs that README uses into `docs/img/`. Commit and push.
 
+*Done (67058e3).* As built: the AUTO tag rides at the end of the face pill and the spring integrates in 1/60 s substeps (see §9.5 as built).
+
 #### Task 4: Voice and action choreography, natural phrasing, earcons, barge-in
 
 Repo `C:\Users\Travis\Desktop\Projects\cursor-buddy`, `main`, `git pull` first (Tasks 1–3 are in: the overlay has spring flights, the target highlight, `waits` on pills, step dots and phrase captions). Read SPEC §8.2 (guardrails, all must survive), §7.5 (the act loop) and §9.6. Goal: speaking and acting feel like one natural gesture, with soft sound cues and instant barge-in.
@@ -1006,6 +1012,8 @@ Build:
 
 Acceptance (no human; SAFETY: never run act loops, inject-check, helper probes or the app normally; nothing here may send real input): `npm test` passes with new `earcons.test.js` (each earcon: length ≤ 0.25 s, peak ≤ 0.12, |first|,|last| < 0.001), hints tests (≤ 48 chars, no "·"), a pure `fireAt({speechDoneAt, arrivedAt, voice})` timing helper test in `src/actions.js`, and the existing `actions`, `policy`, `prompt` tests (guardrail tests must be unchanged and green). Model-only probes (≤ 7 live turns total): `node scripts/act-probe.mjs`, `node scripts/plan-probe.mjs` and `node scripts/risk-probe.mjs` still PASS after the prompt changes; add a phrasing check to `act-probe` (the spoken sentence ≤ 8 words and does not match /\bI will now\b|button labeled/i). `timeout 240 npx electron . --selftest` passes; extend the selftest to send `duck` then `stop-speech` 300 ms after its first audio and assert the engine's fade log ≤ 120 ms. `BUDDY_PREVIEW_SOFTWARE=1 timeout 300 npx electron scripts/preview/main.js` still renders; open `action-click-preview.png` and `action-risky-auto-preview.png`. Commit (include the probe results) and push.
 
+*Done (faeb395).* As built: the glide is the overlay's own action flight (no separate `point`), action tags now come before their phrase, and a risky step's phrase is sometimes followed by a stray phrase (see §9.6 as built).
+
 #### Task 5: README pass ("How Buddy picks a brain" + refreshed screenshots)
 
 Repo `C:\Users\Travis\Desktop\Projects\cursor-buddy`, `main`, `git pull` first (Tasks 1–4 are in). Read SPEC §9 including any "as built" notes, `README.md` (sections: Highlights, Quick start, How it uses your ChatGPT plan, The buddy, Drawing on screen, Letting Buddy do it, Access levels and guardrails, Modes, Agents and scripts, Task board, Teach mode, Everyday helpers, Memory, Insights and diagnostics, Control panel, Why it feels fast, Architecture, Troubleshooting, Development, Privacy and limits, Credits) and `git log --oneline -8`. The README must describe what the code does now, with facts you verify in the code, not in this brief.
@@ -1017,3 +1025,5 @@ Write:
 4. **SPEC:** mark §9 tasks done with one "as built" line each where the code differs from the spec.
 
 Acceptance (no human; SAFETY: only `--snapshot`, the preview renderer and reading files; no app start, no input, no model calls needed): every image path in README exists (`node -e` check over `![...](docs/img/...)` links); the mermaid block follows GitHub's flowchart grammar (`flowchart LR`, every label with brackets or a colon in double quotes, no HTML); `npm test` still passes; `git diff --stat` shows README and docs/img only (plus the SPEC notes). Commit and push.
+
+*Done (Task 5, 2026-11-04).* As built: "How Buddy picks a brain" is a top-level section with a defaults/fallbacks table from `src/brains.js` (the code matches §9.3); its latencies are Task 1's deep-probe first-delta times, labelled as such, because `buddy.log` held no escalated turn; the unverified "first word in ~1.5–2 s" line under the hero was removed. Tasks and Insights screenshots are rendered with `BUDDY_SNAPSHOT_AGENTS=1 BUDDY_SNAPSHOT_EVENTS=1` (synthetic cards and events) so the tier · model and Brains card show; `marks-steps-preview.png` and `ink-preview.png` stay referenced and were refreshed too. The mermaid block was checked against the grammar rules by reading, not rendered (no mermaid renderer in the repo). Outside the new section the README is slightly shorter (8059 vs 8109 words).
