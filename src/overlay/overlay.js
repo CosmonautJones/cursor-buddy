@@ -316,7 +316,8 @@ function pill(x, y, parts, key, gap = 12, now = lastNow, grid = null) {
   let placed = key && labels.get(key);
   if (!placed || placed.text !== sig) {
     const others = [...labels].filter(([k]) => k !== key).map(([, l]) => l.rect);
-    placed = { text: sig, rect: buddyLayout.placeLabel({ x, y }, { w, h }, [...others, ...buddyInk.obstacles(), buddyBox], bounds(), gap, grid) };
+    // Another plate or a step badge under a label hides it: those weigh 4x a mark's (rough) box.
+    placed = { text: sig, rect: buddyLayout.placeLabel({ x, y }, { w, h }, [...others, ...others, ...others, ...others, ...buddyInk.obstacles(), buddyBox], bounds(), gap, grid) };
     if (key) labels.set(key, placed);
   }
   const r = placed.rect;

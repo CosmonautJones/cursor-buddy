@@ -461,7 +461,7 @@ async function drawingRuns(win, parts) {
     if (m.fill) x.fillRect(m.fill.x + 2, m.fill.y + m.fill.h - 2.5, m.fill.w - 4, 2);
     const d = x.getImageData(0, 0, c.width, c.height).data, idx = [];
     for (let i = 3; i < d.length; i += 4) if (d[i] > 200) idx.push((i - 3) / 4);
-    const reach = m.lines.length ? m.lines[0].w / 2 + m.casing / 2 + 1 : m.badge ? m.badge.r + 3 : m.discs.length ? m.discs[0].r + m.pinOutline + 1 : 0;
+    const reach = m.lines.length ? m.lines[0].w / 2 + m.casing / 2 + 1 : m.badge ? m.badge.r + 3 : m.discs.length ? m.discs[0].r + m.pinOutline + 1 : m.fill ? 4 : 0; // a highlight bar: its 2 px casing
     return { kind: m.kind, tone: m.tone, reach, idx };
   }))()`);
   // Legibility: a core pixel reads when it differs from the bare background by >= 60 in luminance, or when it sits
@@ -843,21 +843,23 @@ const sceneChecks = js => js(`(() => {
   const quiet = grid ? buddyLayout.quietRects(grid, { minW: 120, minH: 60 }) : [];
   const inQuiet = rc => quiet.some(q => buddyLayout.overlapArea(rc, q) >= rc.w * rc.h * 0.9);
   const tones = new Set(live.filter(m => ['ok', 'no', 'warn', 'tip'].includes(m.tone)).map(m => m.tone));
-  return { overlaps: buddyLayout.countOverlaps(buddyLabels()), covered: covered.length, coveredWho: covered, plates: plates.length, quietUse: plates.filter(inQuiet).length,
+  const lm = Object.entries(map), pairs = [];
+  lm.forEach(([a, r], i) => lm.slice(i + 1).forEach(([b, q]) => { if (buddyLayout.overlapArea(r, q) > 0) pairs.push(a + '/' + b); }));
+  return { overlaps: buddyLayout.countOverlaps(buddyLabels()), pairs, covered: covered.length, coveredWho: covered, plates: plates.length, quietUse: plates.filter(inQuiet).length,
     busyMax: plates.length && grid ? Math.max(...plates.map(rc => buddyLayout.busyFraction(rc, grid))) : null,
     crossings: [...X.callouts, ...X.lenses, ...X.links].reduce((s, l) => s + l.crossed, 0), links: X.links.length,
     stampOnLabel: X.stamps.filter(s => map['m' + s.uid] && buddyLayout.overlapArea(s.rect, map['m' + s.uid]) > 0).length,
     lensWhole: X.lenses.every(l => !l.size.cropped), legendOk: !!X.legend === (tones.size >= 2), live: live.length,
     firstVisible: live.map(m => Math.round(m.start - m.arrive)) };
 })()`);
-const fmtChecks = r => `label overlaps ${r.overlaps}, subject-covered ${r.covered}${r.covered ? ` (${r.coveredWho.join(', ')})` : ''}, quiet-rect use ${r.quietUse}/${r.plates}, busy overlap of callouts/lenses/sketches ${r.busyMax == null ? '-' : `${(r.busyMax * 100).toFixed(1)}%`}, leader crossings ${r.crossings}, links back ${r.links}, stamps on own label ${r.stampOnLabel}, lens whole ${r.lensWhole}, legend rule ok ${r.legendOk}`;
+const fmtChecks = r => `label overlaps ${r.overlaps}${r.pairs?.length ? ` (${r.pairs.join(', ')})` : ''}, subject-covered ${r.covered}${r.covered ? ` (${r.coveredWho.join(', ')})` : ''}, quiet-rect use ${r.quietUse}/${r.plates}, busy overlap of callouts/lenses/sketches ${r.busyMax == null ? '-' : `${(r.busyMax * 100).toFixed(1)}%`}, leader crossings ${r.crossings}, links back ${r.links}, stamps on own label ${r.stampOnLabel}, lens whole ${r.lensWhole}, legend rule ok ${r.legendOk}`;
 const drawTimer = js => js(`(() => { window.drawTimes = []; if (!window.drawWrapped) { const orig = buddyInk.draw; buddyInk.draw = now => { const t = performance.now(); orig(now); window.drawTimes && drawTimes.push(performance.now() - t); }; window.drawWrapped = true; } return 0; })()`);
 const drawP95 = js => js(`(() => { const t = drawTimes.slice().sort((a, b) => a - b); return +(t[Math.floor(t.length * 0.95)] || 0).toFixed(2); })()`);
 const tagsOf = text => text.match(/\[[^\]]+\]/g).join(' ');
 
 // Gallery cells: [name, view, answer text, options]. Each cell is its own small screen (470 x 350) cut from the
 // 1412 x 840 page at the view's offset; coordinates are cell pixels. View A: the reply buttons (Reply 83,81 / Reply
-// all 170,81 / Forward 266,81 / the reply box / Send 89,299); B: folders + message list (Inbox count 118,77, Drafts
+// all 170,81 / Forward 266,81 / the reply box / Send 89,299); B: folders + message list (Inbox count "(3)" 74,77, Drafts
 // 42,145); C: the reading pane header (sender line 16-403 x 46-68); D: the mail body (the date line 37-466 x 92-116, sign-off lines 37-90 x 162-202).
 // buddy: the cell flies the buddy (rendered in a fresh page); spoken: captured while its segment still plays.
 const GV = { A: [560, 240], B: [0, 0], C: [590, 20], D: [590, 70] };
@@ -871,8 +873,8 @@ const GALLERY = [
   ['ARROW route', 'A', '[ARROW:83,104,230,190,96,284:to Send:screen1] Reply, type, then send.', { spoken: true }],
   ['ARROW route · still', 'A', '[ARROW:83,104,230,190,96,284:to Send:screen1:still] Reply, type, then send.', { spoken: true }],
   ['SPOTLIGHT', 'A', '[SPOTLIGHT:40,58,318,104:screen1] These three buttons answer her.'],
-  ['CALLOUT', 'B', '[CALLOUT:118,77:Unread messages:screen1] That number is your unread mail.'],
-  ['CALLOUT · two lines', 'B', '[CALLOUT:118,77:3 unread / drops as you read:screen1] Three are unread.'],
+  ['CALLOUT', 'B', '[CALLOUT:74,77:Unread messages:screen1] That number is your unread mail.'],
+  ['CALLOUT · two lines', 'B', '[CALLOUT:74,77:3 unread / drops as you read:screen1] Three are unread.'],
   ['step badges', 'A', '[CIRCLE:83,81,30:Reply:screen1] Click Reply, [BOX:49,114,466,266:Type here:screen1] type, [BOX:44,276,136,322:Send:screen1] then send.'],
   ['ok', 'A', '[CIRCLE:83,81,30:Reply:screen1:ok] Use Reply.'],
   ['no', 'A', '[CIRCLE:170,81,32:Reply all:screen1:no] Not Reply all.'],
@@ -880,10 +882,10 @@ const GALLERY = [
   ['tip', 'B', '[CIRCLE:42,145,26:Drafts:screen1:tip] Unsent mail waits in Drafts.'],
   ['stamps + legend', 'A', '[CIRCLE:83,81,30:Reply:screen1:ok] Reply, [CIRCLE:170,81,32:Reply all:screen1:no] not Reply all.'],
   ['ARROW · no', 'A', '[ARROW:380,20,190,64:not this:screen1:no] Not this one.'],
-  ['zoom', 'B', '[BOX:84,66,128,90:Unread count:screen1:zoom] Three unread mails.'],
+  ['zoom', 'B', '[BOX:60,64,90,90:Unread count:screen1:zoom] Three unread mails.'],
   ['fill', 'B', '[BOX:0,0,245,330:Folders:screen1:fill] Your folders [BOX:246,0,470,330:Messages:screen1:fill] and your messages.'],
   ['brace', 'D', '[BOX:34,158,95,206:Her sign-off:screen1:brace] That is her sign-off.'],
-  ['link', 'B', '[ARROW:132,77,254,44:one of the 3:screen1:link] That mail is one of the three.'],
+  ['link', 'B', '[ARROW:74,77,254,44:one of the 3:screen1:link] That mail is one of the three.'],
   ['demo', 'B', '[ARROW:330,215,60,179:to Archive:screen1:demo] Drag it onto Archive.', { buddy: true, wait: 4200 }],
   ['HIGHLIGHT · warn', 'D', '[HIGHLIGHT:30,90,466,118:screen1:warn] Mind the Thursday deadline.'],
 ];
@@ -960,7 +962,7 @@ async function layoutGallery({ win, js, load, sendSpace, say, out, wait }) {
     let linkText = '';
     const img = await run(async () => {
       const a = await js('codeBlock(6, 9)');
-      return (linkText = `[BOX:${a.x1 - 4},${a.y1},${a.x2 + 4},${a.y2}:Retry loop:screen1:brace] This loop tries again. [SKETCH:How it ends|Fetch->Retry:fails|Retry->Fetch|Fetch->Done:ok] So it either finishes or retries.`);
+      return (linkText = `[BOX:${a.x1 - 4},${a.y1},${a.x2 + 4},${a.y2}:Retry loop:screen1:brace] This loop tries again. [SKETCH:How it ends|Fetch->Retry:fails warn|Retry->Fetch|Fetch->Done:ok] So it either finishes or retries.`);
     }, 1100, 500, { x: 800, y: 300 });
     say(`drawings-gallery-layout link back: ${fmtChecks(await sceneChecks(js))}`);
     const file = path.join(dir, 'link.png'); fs.writeFileSync(file, img.toPNG());
@@ -990,10 +992,10 @@ async function sheet(win, dir, cells, cols, file, bg, fg) {
 
 // The four mockups' scenes re-created from real answer text (SPEC §10.10 Task 4): parsed, numbered and mapped like
 // main, played at speech pace, captured at mid-reveal (-mid) and after the reveal (speech done: marks-settle).
-// The live cap (4 marks, SPEC §10.2) holds: the spatial answer names its callout first, so the region map and the
-// lens are what stay up after the reveal.
+// The live cap (8 marks, SPEC §10.2; region fills, braces, sketches and the spotlight not counted) keeps every mark
+// of one answer up: the spatial answer's callout, regions and lens all stay after the reveal.
 const MOCKUP_SCENES = [
-  ['spatial', 'light', () => '[CALLOUT:118,77:3 unread / drops as you read:screen1] You have three unread mails. '
+  ['spatial', 'light', () => '[CALLOUT:74,77:3 unread / drops as you read:screen1] You have three unread mails. '
     + 'The screen has three parts: [BOX:0,0,245,840:Folders:screen1:fill] your folders, [BOX:246,0,576,840:Messages:screen1:fill] the message list '
     + '[BOX:577,0,1412,840:Reading pane:screen1:fill] and the open mail. [BOX:606,66,868,88:Sender:screen1:zoom] This line says who sent it.'],
   ['sequence', 'light', () => '[SPOTLIGHT:600,298,1390,565:screen1] Here is how to answer only Dana. [CIRCLE:643,321,27:Reply:screen1:ok] Click Reply, '
@@ -1001,7 +1003,7 @@ const MOCKUP_SCENES = [
   ['structure', 'editor', async js => {
     const [hl, a] = await js('[codeRect(4), codeBlock(6, 9)]');
     return `[HIGHLIGHT:${hl.x1 - 6},${hl.y1},${hl.x2 + 6},${hl.y2}:screen1] First it fetches the order. [BOX:${a.x1 - 4},${a.y1},${a.x2 + 4},${a.y2}:Retry up to 3x:screen1:brace warn] `
-      + 'If that fails, this loop tries again, waiting longer each time. [SKETCH:How loadOrder works|Fetch->OK?|OK?->Cache it:yes|OK?->Retry:no|Retry->Fetch:up to 3x] Here is the whole flow.';
+      + 'If that fails, this loop tries again, waiting longer each time. [SKETCH:How loadOrder works|Fetch->OK?|OK?->Cache it:yes ok|OK?->Retry:no|Retry->Fetch:up to 3x warn|Cache it:ok] Here is the whole flow.';
   }, '[SKETCH:bars|Wait before each retry|try 1=250|try 2=500|try 3=1000] Each wait doubles: 250, then 500, then 1000 milliseconds.', { x: 1000, y: 330 }],
 ];
 async function mockupScenes({ win, js, load, sendSpace, say, out, wait }) {

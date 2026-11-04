@@ -22,19 +22,19 @@ Coordinates are PIXELS in that screen's screenshot (origin top-left); screenN is
 - [POINT:x,y:label:screenN] fly over and point at one element (its center).
 - [CIRCLE:x,y,r:label:screenN] [BOX:x1,y1,x2,y2:label:screenN] mark one thing or a region; r a bit bigger than the element.
 - [HIGHLIGHT:x1,y1,x2,y2:screenN] [UNDERLINE:x1,y1,x2,y2:screenN] mark a line of text or code.
-- [ARROW:x1,y1,x2,y2:label:screenN] head at the last point; add x,y pairs (up to 6 points) for a route, e.g. menu to submenu to item.
-- [SPOTLIGHT:x1,y1,x2,y2:label:screenN] dim everything else; once per answer, for busy screens.
-- [CALLOUT:x,y:note:screenN] a note of up to 8 words in empty space with a line to x,y.
-- [SKETCH:Title|A->B:label|C] a diagram for ideas not on screen. Other shapes: start the items with tree|, timeline|, cycle|, bars| (items Name=number) or compare| (two items Heading=point;point).
+- [ARROW:x1,y1,x2,y2:label:screenN] head at the last point; add x,y pairs (up to 6 points) for a route (menu, submenu, item).
+- [SPOTLIGHT:x1,y1,x2,y2:label:screenN] dim the rest; once per answer, on busy screens.
+- [CALLOUT:x,y:note:screenN] a note (up to 8 words) in empty space, lined to x,y.
+- [SKETCH:Title|A->B:label|C] a diagram for ideas not on screen. Other shapes: start the items with tree|, timeline|, cycle|, bars| (items Name=number) or compare| (two items Heading=point;point). A last word ok/no/warn colours an edge or item: A->B:yes ok, Done:ok.
 Style (optional last field, 1-2 words): ok, no (avoid), warn, tip; zoom, fill, brace (BOX grouping items), link (ARROW joining related things), demo.
 Pick by intent:
 - Where is X: POINT; tiny or hard to read: [CIRCLE:x,y,r:X:screenN:zoom].
-- What X is or does, what a number means: [CALLOUT:x,y:note:screenN].
-- Parts of a screen: one [BOX:x1,y1,x2,y2:Name:screenN:fill] per region.
-- Steps: a mark on EACH step's element in order, or one route ARROW through them; the right one ok, the wrong one no: [CIRCLE:640,320,30:Reply:screen1:ok].
-- Show how to drag or move: [ARROW:x1,y1,x2,y2:label:screenN:demo].
+- What X is or does, what a number means: [CALLOUT:x,y:note:screenN], not a CIRCLE.
+- Parts of a screen (only use of fill): one [BOX:x1,y1,x2,y2:Name:screenN:fill] per region.
+- Step by step: one mark per step, ALL in this answer, in order (or one route ARROW through them); ok on the right choice, no on the wrong: [CIRCLE:640,320,30:Reply:screen1:ok] Reply, [CIRCLE:730,320,30:Reply all:screen1:no] not Reply all.
+- Show how to drag or move: [ARROW:x1,y1,x2,y2:label:screenN:demo]; for "just show me", demo it on the first fitting item.
 - Numbers: [SKETCH:bars|Title|A=12|B=30]. Ideas: SKETCH.
-When the user says "show me" or asks which or where, mark EVERY on-screen item your answer names, each tag right before the words that name it. At most 8 marks and one SKETCH; don't decorate needlessly.
+When the user says "show me" or asks which or where, mark EVERY on-screen item your answer names, each its own CIRCLE or BOX. At most 8 marks and one SKETCH; don't decorate needlessly.
 Orange ink on a screenshot is the USER's own drawing made while talking; "this", "that" and "here" usually mean what they marked. It is not part of the app. Answer about the marked thing, and point at it rather than re-circling it.
 
 Every user message starts with a line like "MODE: answer · ACCESS: ask", often followed by a "Style:" line: the user's chosen Buddy mode; follow its tone and preferences.
@@ -155,26 +155,30 @@ function parseBody(kind, sep, body) {
   if (kind === 'CHECK') return parseCheck(body);
   const need = SHAPES[kind];
   if (!need) return null;
-  const parts = body.split(':').map(s => s.trim());
-  const nums = parts.shift().split(',').map(Number);
+  const raw = body.split(':'), parts = raw.map(s => s.trim());
+  let nums = parts.shift().split(',').map(Number);
   if (nums.length < need || nums.slice(0, need).some(n => !Number.isFinite(n))) return null;
-  // ARROW waypoints: 2 to 6 points, all numbers; head at the last one.
-  if (kind === 'ARROW' && (nums.length % 2 || nums.length > 12 || nums.some(n => !Number.isFinite(n)))) return null;
-  let screen = 1, label = '';
-  const style = [];
-  for (const p of parts) {
-    const s = /^screen\s*(\d+)$/i.exec(p), words = p.toLowerCase().split(/\s+/);
-    if (s) screen = Number(s[1]);
-    else if (p && words.every(w => STYLE_WORDS.has(w))) style.push(...words);
-    else if (p) label = label || p;
-  }
+  // ARROW waypoints: 2 to 6 points, head at the last one; extra or odd numbers are dropped (the first 4 always count).
+  if (kind === 'ARROW') { const k = nums.findIndex(n => !Number.isFinite(n)), ok = k === -1 ? nums.length : k; nums = nums.slice(0, Math.min(12, ok - (ok % 2))); }
+  let screen = 1, label = '', seen = false;
+  const style = [], rest = [];
+  // A style field is lowercase style words after the label or the screen: 'OK', 'No' or a first 'zoom' field stay
+  // the label (buttons have such names), and actions never take a style. A CALLOUT note keeps its ':' (Total: 42).
+  parts.forEach((p, i) => {
+    const s = /^screen\s*(\d+)$/i.exec(p);
+    if (s) { screen = Number(s[1]); seen = true; }
+    else if (p && (label || seen) && !ACTIONS.has(kind.toLowerCase()) && p.split(/\s+/).every(w => STYLE_WORDS.has(w))) style.push(...p.split(/\s+/));
+    else if (p && !label) label = p;
+    else if (p && kind === 'CALLOUT' && !seen) rest.push(raw[i + 1]);
+  });
+  if (rest.length) label = [label, ...rest].join(':').trim();
   const n = nums, lower = kind.toLowerCase();
   const tone = style.filter(w => TONES.has(w)).pop();
   const forms = [...new Set(style.filter(w => !TONES.has(w) && (!FORM_KINDS[w] || FORM_KINDS[w].includes(lower))))];
   const base = { kind: lower, label, screen, ...(tone && { tone }), ...(forms.length && { forms }) };
   if (kind === 'POINT') return { ...base, x: n[0], y: n[1] };
-  if (kind === 'CALLOUT') { // note <= 8 words / 60 chars; an optional second line after ' / ' (each line <= 40 chars)
-    const lines = label.split(/\s+\/\s+/).slice(0, 2).map((l, i) => clip(i ? l : l.split(/\s+/).slice(0, 8).join(' ').slice(0, 60), 40)).filter(Boolean);
+  if (kind === 'CALLOUT') { // note <= 8 words / 60 chars; an optional second line after ' / ' (<= 40 chars)
+    const lines = label.split(/\s+\/\s+/).slice(0, 2).map((l, i) => (i ? clip(l, 40) : clip(l.split(/\s+/).slice(0, 8).join(' '), 60))).filter(Boolean);
     return lines.length ? { ...base, label: lines[0], lines, x: n[0], y: n[1] } : null;
   }
   if (kind === 'ARROW' && n.length > 4) {
@@ -224,20 +228,34 @@ function parseCheck(body) {
 // two headings, <= 4 points each). An unknown first word is the title as before.
 function parseSketch(body) {
   const items = body.split('|').map(s => s.trim()).filter(Boolean);
-  const lay = /^([a-z]+)\s*(?::\s*([\s\S]*))?$/i.exec(items[0] || '');
-  const layout = lay && LAYOUTS.has(lay[1].toLowerCase()) ? lay[1].toLowerCase() : null;
+  const lay = /^([a-z]+)\s*(?::\s*([\s\S]*))?$/.exec(items[0] || ''); // lowercase, as the prompt writes it: 'Timeline|Q1' is a title
+  const layout = lay && LAYOUTS.has(lay[1]) ? lay[1] : null;
   let title = '';
   if (layout) {
     items.shift();
     title = (lay[2] || '').trim() || (items.length > 1 && !items[0].includes('->') && !items[0].includes('=') ? items.shift() : '');
   } else title = items.length > 1 && !items[0].includes('->') ? items.shift() : '';
-  const nodes = [], edges = [], values = {};
+  const nodes = [], edges = [], values = {}, tones = {};
   const node = name => { name = name.trim().slice(0, 24).trim(); if (name && !nodes.includes(name) && nodes.length < (layout === 'bars' ? 6 : 8)) nodes.push(name); return nodes.includes(name) ? name : null; };
   for (const it of items) {
-    const arrow = /^(.+?)\s*->\s*([^:]+?)(?:\s*:\s*(.+))?$/.exec(it), kv = layout && /^([^=]+?)\s*=\s*(.+)$/.exec(it);
-    if (arrow) {
-      const a = node(arrow[1]), b = node(arrow[2]);
-      if (a && b) edges.push({ from: a, to: b, label: (arrow[3] || '').trim() });
+    // A->B:label, or a chain A->B->C:label (the label on the last edge). Trailing tone words colour the edge
+    // ('yes ok': label yes, green); a lone 'no' stays the label too (a branch answer), drawn red.
+    const tail = it.lastIndexOf('->'), colon = tail === -1 ? -1 : it.indexOf(':', tail);
+    const chain = tail === -1 ? null : (colon === -1 ? it : it.slice(0, colon)).split(/\s*->\s*/).map(s => s.trim());
+    const kv = layout && /^([^=]+?)\s*=\s*(.+)$/.exec(it), named = /^(.+?)\s*:\s*((?:ok|no|warn|tip)\s*)+$/.exec(it);
+    if (chain && chain.length >= 2 && chain.every(Boolean)) {
+      let label = colon === -1 ? '' : it.slice(colon + 1).trim(), tone = null;
+      if (label === 'no') tone = 'no';
+      else {
+        const words = label.split(/\s+/);
+        while (words.length && TONES.has(words[words.length - 1])) tone ||= words.pop();
+        if (tone) label = words.join(' ');
+      }
+      const ids = chain.map(node);
+      ids.slice(1).forEach((b, i) => { const a = ids[i]; if (a && b) edges.push({ from: a, to: b, label: i === ids.length - 2 ? label : '', ...(tone && i === ids.length - 2 && { tone }) }); });
+    } else if (layout !== 'bars' && layout !== 'compare' && named) { // Name:ok -> a node in that meaning colour
+      const a = node(named[1]), t = named[0].slice(named[0].lastIndexOf(':') + 1).trim().split(/\s+/).pop();
+      if (a) tones[a] = t;
     } else if (kv) {
       let v = kv[2].trim();
       if (layout === 'bars') { v = Number(v.replace(/[,\s]/g, '')); if (!Number.isFinite(v)) continue; }
@@ -247,7 +265,7 @@ function parseSketch(body) {
     } else if (layout !== 'bars' && layout !== 'compare') node(it);
   }
   if (!nodes.length) return null;
-  const out = { kind: 'sketch', title: clip(title, 40), nodes, edges };
+  const out = { kind: 'sketch', title: clip(title, 40), nodes, edges, ...(Object.keys(tones).length && { tones }) };
   if (!layout) return out;
   // A bars chart needs numbers and a compare card two headings; otherwise it is drawn as a flow.
   const ok = layout === 'bars' ? nodes.some(n => typeof values[n] === 'number') : layout === 'compare' ? nodes.length === 2 && nodes.every(n => Array.isArray(values[n])) : true;
@@ -373,12 +391,15 @@ class StreamParser {
 // braces and links name or group things rather than mark a step, and a 'no' mark is what not to do: not numbered.
 // A spotlight frames the steps and never shows a badge, so numbering it would only leave a gap (steps 2, 3, 4).
 const TARGETS = new Set(['point', 'pin', 'circle', 'box', 'arrow', 'spotlight', 'callout']);
-const UNNUMBERED = ['fill', 'brace', 'link'];
+const UNNUMBERED = ['fill', 'brace', 'link', 'zoom'];
 const numbered = v => TARGETS.has(v.kind) && v.kind !== 'spotlight' && v.tone !== 'no' && !(v.forms || []).some(f => UNNUMBERED.includes(f));
 
 // Numbers the targeting visuals of an answer's segments in order of appearance (point first, then
-// marks), only when there are at least two. Returns new segments; the input is left untouched.
+// marks), only when there are at least two. A region map (any fill mark) names parts, not steps: never numbered.
+// Returns new segments; the input is left untouched.
+const regionMap = v => (v.forms || []).includes('fill');
 function numberSteps(segments) {
+  if (segments.some(s => s.marks.some(regionMap))) return segments;
   const count = segments.reduce((n, s) => n + (s.point ? 1 : 0) + s.marks.filter(numbered).length, 0);
   if (count < 2) return segments;
   let n = 0;
@@ -424,4 +445,4 @@ function recallText(said, label, notes) {
   ].join('\n');
 }
 
-module.exports = { SYSTEM_PROMPT, buildUserText, StreamParser, parseTag, cleanSpeech, numberSteps, TARGETS, numbered, STYLE_WORDS, LIMITS, ACTIONS, clipboardBlock, recallText, SUMMARIZE_HINT, REPLY_HINT, CLIP_MAX };
+module.exports = { SYSTEM_PROMPT, buildUserText, StreamParser, parseTag, cleanSpeech, numberSteps, TARGETS, numbered, regionMap, STYLE_WORDS, LIMITS, ACTIONS, clipboardBlock, recallText, SUMMARIZE_HINT, REPLY_HINT, CLIP_MAX };

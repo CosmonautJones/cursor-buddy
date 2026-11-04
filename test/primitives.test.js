@@ -100,7 +100,7 @@ const fits = (C, what) => assert.ok(C.W <= 560 && C.H <= 420, `${what}: ${C.W}x$
 const sk = s => parseTag(s);
 
 test('layoutTree: top-down by depth, children under parents', () => {
-  for (const s of ['[SKETCH:tree|Org|CEO->CTO|CEO->CFO|CTO->Dev team|CTO->QA|CFO->Payroll]', '[SKETCH:tree|A->B|B->C|C->D]', '[SKETCH:tree|Root->One|Root->Two|Root->Three|Root->Four|Root->Five|Root->Six|Root->Seven]']) {
+  for (const s of ['[SKETCH:tree|Org|CEO->CTO|CEO->CFO|CTO->Dev team|CTO->QA|CFO->Payroll]', '[SKETCH:tree|A->B|B->C|C->D]', '[SKETCH:tree|Root->One|Root->Two|Root->Three|Root->Four]']) {
     const C = L.layoutSketch(sk(s), measure);
     fits(C, s); noOverlap(C.nodes, s);
     assert.strictEqual(C.kind, 'tree');
@@ -108,6 +108,46 @@ test('layoutTree: top-down by depth, children under parents', () => {
   }
   const deep = L.layoutSketch(sk('[SKETCH:tree|A->B|B->C|C->D|D->E|E->F|F->G|G->H]'), measure); // too deep: a flow
   fits(deep, 'deep'); noOverlap(deep.nodes, 'deep');
+});
+
+test('layoutTree: a row too crowded to read falls back to a flow; every tree label has room', () => {
+  for (const s of ['[SKETCH:tree|Settings|Settings->General|Settings->Privacy|Settings->Accounts|Settings->Network|Settings->Display|Settings->Updates]', '[SKETCH:tree|Root->One|Root->Two|Root->Three|Root->Four|Root->Five|Root->Six|Root->Seven]']) {
+    const C = L.layoutSketch(sk(s), measure);
+    fits(C, s); noOverlap(C.nodes, s);
+    assert.strictEqual(C.kind, 'flow', s);
+    for (const n of C.nodes) assert.ok(n.w - 42 >= Math.min(60, measure(n.name)), `${n.name}: ${n.w - 42} px of label room`);
+  }
+  const ok = L.layoutSketch(sk('[SKETCH:tree|Org|CEO->CTO|CEO->CFO|CTO->Dev team|CTO->QA|CFO->Payroll]'), measure);
+  assert.strictEqual(ok.kind, 'tree');
+  for (const n of ok.nodes) assert.ok(n.w - 42 >= Math.min(60, measure(n.name)), `${n.name}: ${n.w - 42} px`);
+  assert.ok(ok.pos.CEO.w >= Math.round(measure('CEO') + 44) - 1 || ok.pos.CEO.w >= 88, 'the root row keeps its natural width');
+});
+
+test('placeStamp: a box stamp keeps off busy text when the other side is quiet (only a ring corner is exempt)', () => {
+  const cell = 16, cols = 64, rows = 40, bits = new Uint8Array(cols * rows);
+  for (let r = 0; r < rows; r++) for (let c = 25; c < cols; c++) bits[r * cols + c] = 1; // busy right of x = 400
+  const grid = { cell, cols, rows, bits }, box = { x: 300, y: 200, w: 90, h: 40 }, bounds = { x: 0, y: 0, w: 1024, h: 640 };
+  const s = L.placeStamp(box, 20, [], bounds, 6, grid, false);
+  assert.ok(s.x < box.x, `left side, got ${s.x},${s.y}`);
+  assert.strictEqual(L.busyArea({ x: s.x - 20, y: s.y - 20, w: 40, h: 40 }, grid), 0);
+});
+
+test('placeLabel: beside a busy text row the label picks the quiet side', () => {
+  const cell = 16, cols = 64, rows = 40, bits = new Uint8Array(cols * rows);
+  for (let r = 10; r < 14; r++) for (let c = 31; c < cols; c++) bits[r * cols + c] = 1; // a text row right of the anchor at y 160-224
+  const grid = { cell, cols, rows, bits }, r = L.placeLabel({ x: 500, y: 200 }, { w: 120, h: 36 }, [], { x: 0, y: 0, w: 1024, h: 640 }, 10, grid);
+  assert.strictEqual(L.busyArea(r, grid), 0, JSON.stringify(r));
+});
+
+test('quietTip: an arrow head backs off the text it points at, at most 36 px', () => {
+  const cell = 16, cols = 64, rows = 40, bits = new Uint8Array(cols * rows);
+  for (let c = 25; c < 35; c++) bits[12 * cols + c] = 1; // a word at x 400-560, y 192-208
+  const grid = { cell, cols, rows, bits };
+  const cut = L.quietTip([[200, 200], [420, 200]], grid), tip = cut[cut.length - 1];
+  assert.ok(tip[0] <= 394 && tip[0] >= 420 - 36, `tip at ${tip[0]}`);
+  assert.deepStrictEqual(L.quietTip([[200, 200], [500, 200]], grid), [[200, 200], [500, 200]]); // deep inside the word: out of reach, unchanged
+  assert.deepStrictEqual(L.quietTip([[200, 300], [450, 300]], grid), [[200, 300], [450, 300]]); // already quiet
+  assert.deepStrictEqual(L.quietTip([[200, 200], [450, 200]], null), [[200, 200], [450, 200]]);
 });
 
 test('layoutTimeline: ticks on one axis, labels and dates in their slots', () => {

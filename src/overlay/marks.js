@@ -5,14 +5,15 @@
 // test greps this file).
 (function () {
   const T = buddyTheme, K = T.marks, KM = K.motion, M = buddyMotion;
-  const { placeSketch, markBoxes, placeInQuiet, quietRects, placeLabel, placeCallout, placeStamp, legendTones, zoomSource, lensSize, regionBox, bracketArms, braceSide, bracePath, trimPolyline, routeLeader, sharedWord, layoutSketch, overlapArea, busyArea, segHits } = buddyLayout;
+  const { placeSketch, markBoxes, placeInQuiet, quietRects, placeLabel, placeCallout, placeStamp, legendTones, zoomSource, lensSize, regionBox, bracketArms, braceSide, bracePath, trimPolyline, quietTip, routeLeader, sharedWord, layoutSketch, overlapArea, busyArea, segHits } = buddyLayout;
   const FAR = 10000; // shadow-only passes draw the shape this far off-canvas and offset the shadow back
   let g, pill, reserve, forget, labelRects, buddyBox, calm, plate, drawParts, shown, demo;
   let marks = [], uid = 0, group = 0, lastSeg, breakGroup = false, settled = false, held = false, space = null, quiet = [], lastNow = 0, fills = 0, legend = null;
   const steps = new Map(); // step numbers sent by id, possibly before their mark arrives
-  const exempt = m => m.kind === 'sketch' || m.kind === 'spotlight'; // not counted in the live cap, never recede
-  const PIN_MAX = 8; // "keep it" (SPEC §10.7): pinned marks skip the fade, the live cap and later clears
   const formOf = (m, f) => !!m.forms && m.forms.includes(f);
+  const exempt = m => m.kind === 'sketch' || m.kind === 'spotlight'; // never recede, not counted in the live cap
+  const structure = m => exempt(m) || formOf(m, 'fill') || formOf(m, 'brace'); // background structure: not counted in the live cap either
+  const PIN_MAX = 8; // "keep it" (SPEC §10.7): pinned marks skip the fade, the live cap and later clears
   // Meaning colour: the tone; a region map's category colour by the order of its fill marks; else the accent.
   const toneOf = m => K.tones[m.tone] || (formOf(m, 'fill') ? K.cats[(m.cat || 0) % K.cats.length] : K.tones.accent);
   const STAMPED = new Set(['ok', 'no', 'warn', 'tip']);
@@ -32,9 +33,12 @@
     if (formOf(m, 'fill')) mk.cat = fills++;
     if (m.crop) fetch(m.crop).then(r => r.blob()).then(b => createImageBitmap(b)).then(b => { mk.lensImg = b; }).catch(() => {}); // the zoom lens: decoded once
     marks.push(mk);
-    if (marks.length > K.cap) { const first = marks.find(x => !x.pinned) || marks[0]; drop(x => x === first); }
+    if (marks.length > K.cap) { const first = marks.find(x => x.outAt) || marks.find(x => !x.pinned) || marks[0]; drop(x => x === first); } // a fading one first
   });
-  buddy.on('mark-step', s => { steps.set(s.id, s.step); for (const m of marks) if (m.id === s.id && m.step !== s.step) { m.step = s.step; m.bmp = null; } });
+  buddy.on('mark-step', s => { // step 0: the badge comes off (the answer turned out to be a region map)
+    steps.set(s.id, s.step);
+    for (const m of marks) if (m.id === s.id && m.step !== s.step) { m.step = s.step; m.bmp = null; if (!s.step) forget(k => k === `b${m.uid}`); }
+  });
   // A new turn clears: every live mark fades out over 350 ms (pinned ones only with {all: true}); marks that arrive
   // after keep showing.
   const fadeOut = (pred, now = performance.now()) => { for (const m of marks) if (!m.outAt && pred(m)) { m.outAt = now; m.outMs = KM.fadeMs; } };
@@ -80,7 +84,9 @@
         for (let i = 0; i <= n; i++) { const u = i / n, a = a0 + sweep * u, k = 1 + u * 0.05; pts.push([m.x + Math.cos(a) * (rx * k + jit(u)), m.y + Math.sin(a) * (ry * k + jit(u))]); }
         line(pts, K.core);
         G.labelAt = STAMPED.has(m.tone) ? [m.x, m.y - ry - 6] : [m.x + rx * 0.8, m.y - ry * 0.75]; // the stamp takes the top-right of the ring
-        G.badgeAt = freeBadge([-2.5, -0.64, 2.5, 0.64].map(a => [m.x + Math.cos(a) * rx * 1.08, m.y + Math.sin(a) * ry * 1.08])); // upper left unless a plate is there
+        const BR = K.badge.r + K.badge.gap + K.badge.ring + 4, ox = rx * 1.1 + BR, oy = ry * 1.1 + BR;
+        G.badgeAt = freeBadge(m, [[m.x - ox, m.y], [m.x + Math.cos(-2.36) * ox, m.y + Math.sin(-2.36) * oy], [m.x + ox, m.y], // outside the ring: off what it circles
+          ...[-2.5, -0.64, 2.5, 0.64].map(a => [m.x + Math.cos(a) * rx * 1.08, m.y + Math.sin(a) * ry * 1.08])]);
         break;
       }
       case 'callout': { // a hollow 11 px target ring: the target stays readable
@@ -111,7 +117,8 @@
           for (let j = i === 1 ? 0 : 1; j <= n; j++) { const u = j / n, e = (j === 0 || j === n) ? 0 : jit(i + u); pts.push([ax + (bx - ax) * u - (by - ay) / len * e, ay + (by - ay) * u + (bx - ax) / len * e]); }
         }
         line(pts, K.thin);
-        G.labelAt = [x + w, y]; G.badgeAt = freeBadge([[x, y], [x, y + h], [x + w, y + h]]);
+        const BR = K.badge.r + K.badge.gap + K.badge.ring + 2;
+        G.labelAt = [x + w, y]; G.badgeAt = freeBadge(m, [[x - BR - 2, y + h / 2], [x - BR, y - BR], [x - BR, y + h + BR], [x + BR, y + h + BR + 2], [x + BR, y - BR - 2], [x + w + BR + 2, y + h / 2], [x, y], [x, y + h], [x + w, y + h]], m.label ? [{ x: x + w, y: y - 48, w: 130, h: 96 }] : []); // outside: left first, then below or above its left end (the label takes the top right: kept free)
         break;
       }
       case 'underline': {
@@ -132,13 +139,16 @@
           pts[pts.length - 1] = [m.x2, m.y2];
         }
         const link = formOf(m, 'link');
+        if (!link) pts = quietTip(pts, space); // the head stops short of the text it points at
         line(pts, link ? K.thin : K.core);
         const tip = pts[pts.length - 1], cum = G.lines[0].cum, back = M.partialPolyline(pts, Math.max(0, 1 - 14 / (cum[cum.length - 1] || 1)), cum);
         const b = back[back.length - 1];
         if (link) G.discs.push({ x: pts[0][0], y: pts[0][1], r: 5 }, { x: tip[0], y: tip[1], r: 5 }); // headless, a dot at both ends
         else G.head = { tip, ang: Math.atan2(tip[1] - b[1], tip[0] - b[0]) };
-        const mid = M.partialPolyline(pts, 0.5, cum);
-        G.labelAt = mid[mid.length - 1]; G.badgeAt = [pts[0][0], pts[0][1]];
+        const mid = M.partialPolyline(pts, m.pts && m.pts.length >= 3 ? 0.88 : 0.5, cum); // a route's label ("to Send") by its head
+        const [sx, sy] = pts[0], nx0 = pts[Math.min(3, pts.length - 1)], dl = Math.hypot(nx0[0] - sx, nx0[1] - sy) || 1, ux = (nx0[0] - sx) / dl, uy = (nx0[1] - sy) / dl, BR = K.badge.r + K.badge.gap + K.badge.ring + 6;
+        G.labelAt = mid[mid.length - 1];
+        G.badgeAt = freeBadge(m, [[sx - ux * BR, sy - uy * BR], [sx - uy * BR, sy + ux * BR], [sx + uy * BR, sy - ux * BR], [sx, sy]]); // behind the tail, off what it starts on
         if (m.pts && m.pts.length >= 3) { // a route: badges beside its interior waypoints (when nothing else is numbered)
           G.route = true;
           G.ways = m.pts.slice(1, -1).map((p, i) => {
@@ -176,11 +186,22 @@
     return (m.G = G);
   }
 
-  // The first badge spot clear of the plates placed so far (labels of earlier marks, stamps, callouts), on screen.
-  function freeBadge(spots) {
-    const R = K.badge.r + K.badge.gap + K.badge.ring, placed = labelRects(), B = bounds();
-    const ok = ([x, y]) => x - R >= B.x - 12 && y - R >= B.y - 12 && x + R <= B.x + B.w + 12 && !placed.some(r => overlapArea(r, { x: x - R, y: y - R, w: R * 2, h: R * 2 }) > 0);
-    return spots.find(ok) || spots[0];
+  // The first badge spot (in preference order) on screen and clear of the plates placed so far, of what mark m
+  // itself marks (its box shrunk by 4), of other marks and of the screen's text (at most 15 % over busy cells);
+  // else the cheapest such spot.
+  function freeBadge(m, spots, keep = []) {
+    const R = K.badge.r + K.badge.gap + K.badge.ring, placed = [...labelRects(), ...keep], B = bounds();
+    const own = markBoxes(m).map(b => ({ x: b.x + 4, y: b.y + 4, w: Math.max(0, b.w - 8), h: Math.max(0, b.h - 8) })), others = subjects([m]);
+    let best = spots[0], bc = Infinity;
+    for (const [sx, sy] of spots) {
+      const x = Math.max(B.x - 12 + R, Math.min(sx, B.x + B.w + 12 - R)), y = Math.max(B.y - 12 + R, Math.min(sy, B.y + B.h + 12 - R)); // pushed back on screen
+      const d = { x: x - R, y: y - R, w: R * 2, h: R * 2 };
+      const hit = [...placed, ...own, ...others].reduce((s, r) => s + overlapArea(r, d), 0), busy = busyArea(d, space);
+      if (!hit && busy <= d.w * d.h * 0.15) return [x, y];
+      const c = hit * 8 + busy;
+      if (c < bc) { best = [x, y]; bc = c; }
+    }
+    return best;
   }
 
   // ---------- painting ----------
@@ -234,6 +255,8 @@
       if (mode === 'shadow') return;
       const f = G.fill, w = f.w * p;
       x.fillStyle = K.highlight.fill; x.beginPath(); x.roundRect(f.x, f.y, w, f.h, 4); x.fill();
+      // the bar is cased ink like every stroke: a 2 px white casing, then the marker core (reads on white and on colour)
+      x.fillStyle = K.casingColor; x.beginPath(); x.roundRect(f.x - 2, f.y + f.h - 5, w + 4, 7, 3.5); x.fill();
       x.fillStyle = m.tone && m.tone !== 'accent' ? color : K.highlight.bar; x.beginPath(); x.roundRect(f.x, f.y + f.h - 3, w, 3, 1.5); x.fill();
     }
     if (G.lines.length) strokeAll(x, strokesAt(m, G, p, hp), color, dash, mode, widen);
@@ -322,7 +345,9 @@
       m.dim = { key, c };
     }
     const fa = a * clamp01(el / (calm() ? KM.calmMs : 250));
-    g.save(); g.globalAlpha *= fa; g.drawImage(m.dim.c, 0, 0, W, H); g.restore();
+    g.save(); g.globalAlpha *= fa; g.drawImage(m.dim.c, 0, 0, W, H);
+    g.strokeStyle = S.rim; g.lineWidth = 2; g.beginPath(); g.roundRect(x, y, w, h, S.radius); g.stroke(); // the rim: the hole reads on dark screens too
+    g.restore();
     if (fa >= a * 0.99) label(m, { labelAt: [x + w + S.feather / 2, y], badgeAt: [x, y] }, a);
   }
 
@@ -352,7 +377,7 @@
   }
   const ellipsize = (x, text, maxW) => { if (x.measureText(text).width <= maxW) return text; let t = text; while (t.length > 1 && x.measureText(t + '…').width > maxW) t = t.slice(0, -1); return t + '…'; };
 
-  // The card's plate: overlayPlate fill at .95, r 16, --shadow-2, title in type.title; card-local coordinates.
+  // The card's plate: overlayPlate fill at .985 (opaque: code never shows through), r 16, --shadow-2, title in type.title; card-local coordinates.
   function cardPlate(x, C) {
     for (const s of T.shadows[2]) {
       x.save(); x.shadowColor = s.color; x.shadowBlur = s.blur * x.getTransform().a; x.shadowOffsetX = FAR * x.getTransform().a; x.shadowOffsetY = s.y * x.getTransform().a;
@@ -415,19 +440,21 @@
   function cardContent(x, m, C, el) {
     let done = true;
     const still = calm(), color = K.tones.accent, U = n => clamp01((el - C.shownAt[n]) / (still ? KM.calmMs : 220));
-    const edge = (pts, from, to, label) => { if (!cardEdge(x, pts, Math.max(C.shownAt[from], C.shownAt[to]) + 220, el, color, label, still, (C.edgeLabels ||= {}))) done = false; };
+    // Meaning colours (Fetch->Done:ok, Done:ok): an edge or node tone, else the accent.
+    const toned = t => K.tones[t] || color, nodeColor = name => toned((m.tones || {})[name]);
+    const edge = (pts, from, to, label, tone) => { if (!cardEdge(x, pts, Math.max(C.shownAt[from], C.shownAt[to]) + 220, el, toned(tone), label, still, (C.edgeLabels ||= {}))) done = false; };
     if (C.kind === 'flow') {
       (m.edges || []).forEach(e => {
         const a = C.pos[e.from], b = C.pos[e.to];
         if (!a || !b || a === b) return;
         if (C.loopY != null && (C.back || []).includes(e.from + '->' + e.to)) { // a back edge: a loop under the nodes
           const ax = a.x + a.w / 2, bx = b.x + b.w / 2, r = 14, s = Math.sign(bx - ax) || 1, Y = C.loopY;
-          return edge([[ax, a.y + a.h + 4], [ax, Y - r], [ax + s * r * 0.3, Y - r * 0.3], [ax + s * r, Y], [bx - s * r, Y], [bx - s * r * 0.3, Y - r * 0.3], [bx, Y - r], [bx, b.y + b.h + 4]], e.from, e.to, e.label);
+          return edge([[ax, a.y + a.h + 4], [ax, Y - r], [ax + s * r * 0.3, Y - r * 0.3], [ax + s * r, Y], [bx - s * r, Y], [bx - s * r * 0.3, Y - r * 0.3], [bx, Y - r], [bx, b.y + b.h + 4]], e.from, e.to, e.label, e.tone);
         }
         const [x1, y1, x2, y2] = edgeEnds(a, b);
-        edge([[x1, y1], [x2, y2]], e.from, e.to, e.label);
+        edge([[x1, y1], [x2, y2]], e.from, e.to, e.label, e.tone);
       });
-    } else for (const e of C.edges) edge(e.pts, e.from, e.to, e.label);
+    } else for (const e of C.edges) edge(e.pts, e.from, e.to, e.label, e.tone);
     if (C.kind === 'timeline') { // the axis draws first, then each event's tick, label and date
       const A = C.axis, u = still ? 1 : M.easeOutQuint(clamp01(el / 400));
       x.save(); x.lineCap = 'round';
@@ -444,19 +471,19 @@
       if (C.kind === 'timeline') {
         x.save(); x.globalAlpha *= u;
         x.fillStyle = T.paper; x.beginPath(); x.arc(n.cx, C.axis.y, 8.5 * (0.6 + 0.4 * e), 0, Math.PI * 2); x.fill();
-        x.fillStyle = color; x.beginPath(); x.arc(n.cx, C.axis.y, 6 * (0.6 + 0.4 * e), 0, Math.PI * 2); x.fill();
+        x.fillStyle = nodeColor(n.name); x.beginPath(); x.arc(n.cx, C.axis.y, 6 * (0.6 + 0.4 * e), 0, Math.PI * 2); x.fill();
         textAt(x, n.name, n.cx, n.y + n.h / 2, T.type.headline[0], T.text, n.max);
         if (n.date) textAt(x, n.date, n.cx, n.dateRect.y + 9, T.type.body[0], T.muted, n.max);
         x.restore();
       } else if (C.kind === 'bars') { // bars grow from the baseline; value above, name below
         const h = n.h * e, r = Math.min(8, n.w / 4, h / 2);
         x.save(); x.globalAlpha *= u;
-        x.fillStyle = K.cats[0]; x.beginPath(); x.roundRect(n.x, C.base - h, n.w, h, [r, r, 2, 2]); x.fill();
+        x.fillStyle = color; x.beginPath(); x.roundRect(n.x, C.base - h, n.w, h, [r, r, 2, 2]); x.fill();
         x.strokeStyle = T.paper; x.lineWidth = 2.5; x.stroke();
         textAt(x, String(n.value), n.cx, C.base - h - 12, T.type.headline[0], T.text, n.max);
         textAt(x, n.name, n.cx, n.nameY, T.type.body[0], T.muted, n.max);
         x.restore();
-      } else if (C.kind === 'compare') { // two columns in accent and violet: heading node, bulleted points
+      } else if (C.kind === 'compare') { // two columns in the first two category colours: heading node, bulleted points
         const col = K.cats[n.cat];
         cardNode(x, n, n.name, col, u, still, col);
         x.save(); x.globalAlpha *= u;
@@ -467,7 +494,7 @@
           x.restore();
         });
         x.restore();
-      } else cardNode(x, n, n.name, color, u, still);
+      } else cardNode(x, n, n.name, nodeColor(n.name), u, still);
     }
     if (C.kind === 'compare' && !still && el < Math.max(...Object.values(C.shownAt)) + 90 * 5 + 200) done = false;
     return done;
@@ -599,7 +626,11 @@
       const src = m.cropBox || zoomSource(m), S = lensSize(src, { w: innerWidth, h: innerHeight }), own = markBoxes(m)[0];
       const W = S.w + EDGE * 2, H = S.h + EDGE * 2, others = subjects([m]), anchor = { x: src.x + src.w / 2, y: src.y + src.h / 2 };
       const avoid = [...others, ...markBoxes(m), ...labelRects(), buddyBox()], size = { w: W, h: H + CAP };
-      const r = placeCallout(size, anchor, quiet, avoid, bounds(), space, 480, others);
+      // Inside the source's own region (a fill mark around it) when that has a clean quiet spot: never across a region edge.
+      const reg = marks.map(o => formOf(o, 'fill') && !o.outAt && regionBox(o)).find(b => b && anchor.x >= b.x && anchor.x <= b.x + b.w && anchor.y >= b.y && anchor.y <= b.y + b.h);
+      const qIn = reg ? quiet.map(q => { const x0 = Math.max(q.x, reg.x), y0 = Math.max(q.y, reg.y), x1 = Math.min(q.x + q.w, reg.x + reg.w), y1 = Math.min(q.y + q.h, reg.y + reg.h); return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }; }).filter(q => q.w >= size.w && q.h >= size.h) : [];
+      const rIn = qIn.length ? placeInQuiet(size, anchor, qIn, avoid, bounds(), space) : null;
+      const r = rIn && !busyArea(rIn, space) && !avoid.some(o => overlapArea(o, rIn) > 0) ? rIn : placeCallout(size, anchor, quiet, avoid, bounds(), space, 480, others);
       const body = { x: r.x, y: r.y, w: W, h: H };
       // from the side of the source ring that gives the cheapest path through empty space
       const starts = [[own.x - 4, own.y + own.h / 2], [own.x + own.w + 4, own.y + own.h / 2], [own.x + own.w / 2, own.y - 4], [own.x + own.w / 2, own.y + own.h + 4]];
@@ -738,8 +769,10 @@
     const tones = legendTones(live), sig = tones.join(' ');
     if (!tones.length) { if (legend) { forget(k => k === 'legend'); legend = null; } return; }
     const P = T.overlayPlate, r = 9, GAP = 14, [, , hw] = T.type.headline;
-    // placed again when the meanings change or a later mark lands under it
-    if (!legend || legend.sig !== sig || (legend.n !== marks.length && subjects().some(b => overlapArea(b, legend.rect) > 0))) {
+    // placed again when the meanings change, a later mark lands under it or a later plate (a new label) touches it
+    const plates = labelRects();
+    if (!legend || legend.sig !== sig || (legend.n !== marks.length && subjects().some(b => overlapArea(b, legend.rect) > 0))
+      || (legend.k !== plates.length && plates.some(r => r !== legend.rect && overlapArea(r, legend.rect) > 0))) {
       forget(k => k === 'legend');
       const items = tones.map(t => ({ t, w: r * 2 + 6 + partW(WORDS[t], 13, hw) }));
       const w = items.reduce((s, i) => s + i.w, 0) + GAP * (items.length - 1) + P.padX * 2, h = 20 + P.padY * 2;
@@ -748,7 +781,7 @@
       reserve('legend', rect);
       legend = { sig, tones, items, rect, t0: legend && legend.sig === sig ? legend.t0 : now, n: marks.length };
     }
-    legend.n = marks.length;
+    legend.n = marks.length; legend.k = labelRects().length;
     const L = legend, rc = L.rect;
     popped(rc, popAt(now - L.t0), () => {
       plate(rc.x, rc.y, rc.w, rc.h);
@@ -774,18 +807,22 @@
         if (o.start == null || o.outAt || exempt(o) || !o.label) continue;
         const n = C.nodes.find(nd => sharedWord(o.label, nd.name));
         if (!n) continue;
-        const rect = { x: C.x + n.x, y: C.y + n.y, w: n.w, h: n.h }, sb = markBoxes(o)[0], cx = rect.x + rect.w / 2, cy = rect.y + rect.h / 2;
+        // The connector ends at the card's edge (never through the card) and the shared node gets a soft ring.
+        const rect = { x: C.x + n.x, y: C.y + n.y, w: n.w, h: n.h }, card = { x: C.x, y: C.y, w: C.W, h: C.H }, sb = markBoxes(o)[0], cx = rect.x + rect.w / 2, cy = rect.y + rect.h / 2;
         const from = { x: Math.max(sb.x, Math.min(cx, sb.x + sb.w)), y: Math.max(sb.y, Math.min(cy, sb.y + sb.h)) };
-        const pad = (r, k) => ({ x: C.x + r.x - k, y: C.y + r.y - k, w: r.w + k * 2, h: r.h + k * 2 }); // the card's other nodes and edge labels: never through them
-        const inCard = [...C.nodes.filter(nd => nd !== n).map(nd => pad(nd, 6)), ...Object.values(C.edgeLabels || {}).map(r => pad(r, 4))];
-        const L = routeLeader(from, rect, space, [...subjects([o, m]), ...inCard]);
+        const L = routeLeader(from, card, space, subjects([o, m]));
         if (L.crossed || L.cost - M.polyLengths(L.pts).at(-1) / 100 > K.link.busy) continue; // only through empty space: never across the screen's text or another mark (busy cells, not length)
         const pts = trimPolyline(L.pts, 4, 4);
-        out.push({ pts, cum: M.polyLengths(pts), crossed: L.crossed, t0: el });
+        out.push({ pts, cum: M.polyLengths(pts), crossed: L.crossed, t0: el, node: rect });
       }
       m.links = out;
     }
-    for (const l of m.links) leaderLine(l.pts, l.cum, calm() ? 1 : (el - l.t0) / leaderDur(l.cum), K.tones.accent, K.dots, a * K.link.alpha);
+    for (const l of m.links) {
+      const p = calm() ? 1 : (el - l.t0) / leaderDur(l.cum), r = l.node;
+      leaderLine(l.pts, l.cum, p, K.tones.accent, K.dots, a * K.link.alpha);
+      if (p < 1) continue;
+      g.save(); g.globalAlpha *= a * 0.7; g.strokeStyle = K.tones.accent; g.lineWidth = 2; g.beginPath(); g.roundRect(r.x - 4, r.y - 4, r.w + 8, r.h + 8, 13); g.stroke(); g.restore();
+    }
   }
 
   // ---------- gesture demo (SPEC §10.7) ----------
@@ -816,9 +853,9 @@
       if (now < at) continue;
       m.start = at; m.shownAt = now;
       if (m.kind !== 'sketch' && shown) shown(m.label || (m.lines && m.lines[0]) || '', toneOf(m)); // the caption tints the words that name it
-      if (exempt(m)) continue;
-      const live = marks.filter(x => !exempt(x) && !x.pinned && x.start != null && !x.outAt);
-      if (live.length > K.live) { live[0].outAt = now; live[0].outMs = KM.recedeMs; } // a 5th live mark: the oldest fades out
+      if (structure(m)) continue;
+      const live = marks.filter(x => !structure(x) && !x.pinned && x.start != null && !x.outAt);
+      if (live.length > K.live) { live[0].outAt = now; live[0].outMs = KM.recedeMs; } // one past the cap: the oldest fades out
     }
     // Focus follows speech: older segments recede to 55 % (not in calm, not after speech is done).
     // Held (the user is talking) everything dims; pinned marks recede while newer marks show.
@@ -841,7 +878,7 @@
   window.buddyInk = {
     init(ctx, helpers) { g = ctx; ({ pill, reserve, forget, labelRects, calm, plate, drawParts, shown, demo } = helpers); buddyBox = helpers.box; },
     stepFor: id => steps.get(id),
-    obstacles: () => marks.flatMap(markBoxes),
+    obstacles: () => marks.filter(m => m.kind !== 'spotlight').flatMap(markBoxes), // a spotlight frames the marks: labels may sit inside it
     grid: () => space,
     draw,
     // For the preview: the live marks, and each one's core strokes / discs (legibility masks).

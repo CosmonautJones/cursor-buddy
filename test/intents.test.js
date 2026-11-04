@@ -114,3 +114,16 @@ test('drawing commands: replay, keep, clear, next as whole short phrases', () =>
   assert.strictEqual(I.clearIntent('next'), false);
   assert.strictEqual(I.nextIntent(''), false);
 });
+
+test('drawingCommand: "again" only replays a drawing of the latest answer, "next" only moves on from kept drawings', () => {
+  assert.strictEqual(I.drawingCommand('Say that again?', { replayable: true }), 'replay');
+  assert.strictEqual(I.drawingCommand('Say that again?', { replayable: false }), null); // a question for the model
+  assert.strictEqual(I.drawingCommand("What's next?"), null);
+  assert.strictEqual(I.drawingCommand('next', { persistent: false }), null);
+  assert.strictEqual(I.drawingCommand('next', { persistent: true }), 'next');
+  assert.strictEqual(I.drawingCommand('next', { persistent: true, lesson: true }), null); // the lesson's own next
+  assert.strictEqual(I.drawingCommand('clear it'), 'clear');
+  assert.strictEqual(I.drawingCommand('clear it', { lesson: true }), null);
+  assert.strictEqual(I.drawingCommand('keep it', { lesson: true }), 'keep');
+  assert.strictEqual(I.drawingCommand('where is the save button'), null);
+});

@@ -11,8 +11,8 @@
   // Best spot for a label of `size` next to `anchor`: 8 candidates in preference order, then 4 a step further
   // above and below (for a crowded corner), least overlap with `obstacles` wins, off-screen candidates are
   // rejected (clamped only if every one is off-screen).
-  // grid (optional, a busy grid in the same units): busy cells under a candidate cost too (1/128 of an obstacle, so
-  // labels still keep off each other and the marks first).
+  // grid (optional, a busy grid in the same units): busy cells under a candidate cost half as much as an obstacle,
+  // so a label keeps off the screen's text where it can (callers weigh plates higher by listing them more than once).
   function placeLabel(anchor, size, obstacles, bounds, gap = 10, grid = null) {
     const { x, y } = anchor, { w, h } = size, far = gap + h + 30;
     const cands = [
@@ -23,7 +23,7 @@
     let best = null, bestCost = Infinity;
     for (const r of cands) {
       if (!inside(r, bounds)) continue;
-      const c = 8 * cost(r, obstacles) + (grid ? busyArea(r, grid) / 16 : 0);
+      const c = 8 * cost(r, obstacles) + (grid ? 4 * busyArea(r, grid) : 0);
       if (c < bestCost) { best = r; bestCost = c; if (!c) break; }
     }
     return best || clampRect(cands[0], bounds);
@@ -323,7 +323,7 @@
       const rect = { x: x - r, y: y - r, w: r * 2, h: r * 2 };
       if (!inside(rect, bounds)) continue;
       const ov = cost(rect, avoid), busy = busyArea(rect, grid);
-      if (!ov && (i === 0 || busy <= rect.w * rect.h / 2)) return { x, y }; // free (the corner on the target always is; elsewhere at most half over busy cells)
+      if (!ov && ((round && i === 0) || busy <= rect.w * rect.h / 2)) return { x, y }; // free (the corner on a ring always is; elsewhere at most half over busy cells)
       const c = (ov > 0 ? 1e6 : 0) + ov + busy / 24; // a plate under it only when every spot has one
       if (c < bc) { best = { x, y }; bc = c; }
     }
@@ -401,6 +401,22 @@
     return { pts: local.map(map), tip: map([m, d]), out: vertical ? [sign, 0] : [0, sign] };
   }
 
+  // An arrow's head ends just short of the text it points at: the polyline cut back (2 DIP steps, at most `max`)
+  // until a 12 DIP square at its tip is off busy cells. Unchanged when no grid, the tip is quiet already or no such
+  // spot is within reach.
+  function quietTip(pts, grid, max = 36) {
+    if (!grid || pts.length < 2) return pts;
+    const quietAt = ([x, y]) => !busyArea({ x: x - 6, y: y - 6, w: 12, h: 12 }, grid);
+    if (quietAt(pts[pts.length - 1])) return pts;
+    let L = 0;
+    for (let i = 1; i < pts.length; i++) L += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+    for (let d = 2; d <= Math.min(max, L / 2); d += 2) {
+      const cut = trimPolyline(pts, 0, d);
+      if (quietAt(cut[cut.length - 1])) return cut;
+    }
+    return pts;
+  }
+
   // Cuts d0 DIPs off the start and d1 off the end of a polyline (leaders start outside the target ring).
   function trimPolyline(pts, d0 = 0, d1 = 0) {
     const cum = [0];
@@ -439,8 +455,12 @@
     if (PADC * 2 + TITLE + filled.length * BHC + (filled.length - 1) * GY > maxH) return flowLayout(m, measure, { maxW, maxH });
     // children under their parent: each row ordered by its parents' order
     for (let r = 1; r < filled.length; r++) { const prev = filled[r - 1]; filled[r].sort((a, b) => prev.indexOf(parent[a]) - prev.indexOf(parent[b])); }
-    const widest = Math.max(...filled.map(r => r.length)), cap = Math.floor((maxW - PADC * 2 - GX * (widest - 1)) / widest);
-    const w = n => Math.min(cap, nodeWidth(n, measure));
+    // Each row shares the card width among its own nodes; a row too crowded to read (under 60 px of label room
+    // where a label needs more) is drawn as a flow instead.
+    const capOf = r => Math.floor((maxW - PADC * 2 - GX * (r.length - 1)) / r.length), rowOf = {};
+    filled.forEach(r => r.forEach(n => { rowOf[n] = r; }));
+    if (filled.some(r => capOf(r) - 42 < 60 && r.some(n => nodeWidth(n, measure) > capOf(r)))) return flowLayout(m, measure, { maxW, maxH });
+    const w = n => Math.min(capOf(rowOf[n]), nodeWidth(n, measure));
     const rowW = filled.map(r => r.reduce((s, n) => s + w(n), 0) + GX * (r.length - 1));
     const W = fitTitle(PADC * 2 + Math.max(...rowW), m, measure, maxW), H = PADC * 2 + TITLE + filled.length * BHC + (filled.length - 1) * GY;
     const out = [];
@@ -450,7 +470,7 @@
       const a = L.pos[e.from], b = L.pos[e.to];
       if (!a || !b || depth[e.to] !== depth[e.from] + 1) continue;
       const ax = a.x + a.w / 2, bx = b.x + b.w / 2, y1 = a.y + a.h + 4, y2 = b.y - 6, mid = (y1 + y2) / 2;
-      L.edges.push({ from: e.from, to: e.to, label: e.label, pts: Math.abs(ax - bx) < 2 ? [[ax, y1], [bx, y2]] : [[ax, y1], [ax, mid], [bx, mid], [bx, y2]] });
+      L.edges.push({ from: e.from, to: e.to, label: e.label, tone: e.tone, pts: Math.abs(ax - bx) < 2 ? [[ax, y1], [bx, y2]] : [[ax, y1], [ax, mid], [bx, mid], [bx, y2]] });
     }
     return L;
   }
@@ -495,7 +515,7 @@
             if (!L.nodes.some(r => p[0] > r.x - 7 && p[0] < r.x + r.w + 7 && p[1] > r.y - 7 && p[1] < r.y + r.h + 7)) pts.push(p);
             else if (pts.length) break;
           }
-          if (pts.length >= 2) L.edges.push({ from: e.from, to: e.to, label: e.label || '', pts });
+          if (pts.length >= 2) L.edges.push({ from: e.from, to: e.to, label: e.label || '', tone: e.tone, pts });
         }
         return L;
       }
@@ -540,7 +560,7 @@
   }
 
   const api = { overlapArea, placeLabel, placeSketch, placeCaption, markBoxes, countOverlaps, smoothPath, busyGrid, busyArea, busyFraction, quietRects, placeInQuiet, routeLeader, segHits, layoutFlow,
-    placeCallout, placeStamp, legendTones, zoomSource, cropRect, lensSize, regionBox, bracketArms, braceSide, bracePath, trimPolyline, sharedWord,
+    placeCallout, placeStamp, legendTones, quietTip, zoomSource, cropRect, lensSize, regionBox, bracketArms, braceSide, bracePath, trimPolyline, sharedWord,
     layoutTree, layoutTimeline, layoutCycle, layoutBars, layoutCompare, layoutSketch };
   globalThis.buddyLayout = api;
   if (typeof module !== 'undefined') module.exports = api;

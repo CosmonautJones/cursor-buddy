@@ -552,10 +552,12 @@ test('style field: a tone with no label, a label plus a form, forms filtered by 
   assert.strictEqual(parseTag('[BOX:1,2,3,4:no entry:screen1]').label, 'no entry'); // not every word is a style word: a label
 });
 
-test('ARROW waypoints: a 3-point route; odd counts and 7 points are rejected', () => {
+test('ARROW waypoints: a 3-point route; extra or odd numbers are dropped, as before routes', () => {
   assert.deepStrictEqual(parseTag('[ARROW:10,20,30,40,50,60:to Send:screen1]'), { kind: 'arrow', label: 'to Send', screen: 1, x1: 10, y1: 20, x2: 50, y2: 60, pts: [[10, 20], [30, 40], [50, 60]] });
-  assert.strictEqual(parseTag('[ARROW:1,2,3,4,5,6,7,8,9,10,11,12,13,14:x:screen1]'), null);
-  assert.strictEqual(parseTag('[ARROW:1,2,3,4,5:x:screen1]'), null);
+  assert.strictEqual(parseTag('[ARROW:1,2,3,4,5,6,7,8,9,10,11,12,13,14:x:screen1]').pts.length, 6);
+  assert.deepStrictEqual(parseTag('[ARROW:1,2,3,4,5:x:screen1]'), { kind: 'arrow', label: 'x', screen: 1, x1: 1, y1: 2, x2: 3, y2: 4 });
+  assert.deepStrictEqual(parseTag('[ARROW:1,2,3,4,5,6,x:y:screen1]').pts, [[1, 2], [3, 4], [5, 6]]);
+  assert.strictEqual(parseTag('[ARROW:1,2,3:x:screen1]'), null);
   assert.strictEqual(parseTag('[ARROW:1,2,3,4,5,6,7,8,9,10,11,12:x:screen1]').pts.length, 6);
 });
 
@@ -612,8 +614,53 @@ test('per-answer limits: 8 marks, 1 sketch, 1 spotlight, 1 zoom; extras land in 
 
 test('visual-tag prompt block stays within budget and the prompt got no longer', () => {
   const a = SYSTEM_PROMPT.indexOf('Visual tags.'), b = SYSTEM_PROMPT.indexOf('Orange ink on');
-  assert.ok(b - a <= 1915, `block ${b - a} chars`);
-  assert.ok(SYSTEM_PROMPT.length <= 13384, `prompt ${SYSTEM_PROMPT.length} chars (13384 before v0.6)`);
+  assert.ok(b - a <= 2115, `block ${b - a} chars`);
+  assert.ok(SYSTEM_PROMPT.length <= 13584, `prompt ${SYSTEM_PROMPT.length} chars (13384 before v0.6, + 200 for the review's prompt fixes)`);
   assert.match(SYSTEM_PROMPT, /\[CALLOUT:x,y:note:screenN\]/);
   assert.match(SYSTEM_PROMPT, /compare\| \(two items Heading=point;point\)/);
+});
+
+test('style words never eat a label: OK, No, Zoom or Link buttons keep their names; actions take no style', () => {
+  assert.deepStrictEqual(parseTag('[CLICK:100,200:OK:screen1]'), { kind: 'click', label: 'OK', screen: 1, x: 100, y: 200 });
+  assert.deepStrictEqual(parseTag('[CLICK:100,200:No:screen1]'), { kind: 'click', label: 'No', screen: 1, x: 100, y: 200 });
+  assert.strictEqual(parseTag('[CLICK!:1,2:ok:screen1]').label, 'ok');
+  assert.strictEqual(parseTag('[CLICK:1,2:Save:screen1:ok]').tone, undefined);
+  assert.strictEqual(parseTag('[POINT:100,200:No:screen1]').label, 'No');
+  assert.strictEqual(parseTag('[POINT:100,200:OK:screen1]').label, 'OK');
+  assert.deepStrictEqual(parseTag('[CIRCLE:10,10,20:Zoom:screen1]'), { kind: 'circle', label: 'Zoom', screen: 1, x: 10, y: 10, r: 20 });
+  assert.strictEqual(parseTag('[BOX:1,2,30,40:Link:screen1]').label, 'Link');
+  // the style field after the label or the screen still works
+  assert.deepStrictEqual(parseTag('[CIRCLE:1,2,3:Reply:screen1:ok]').tone, 'ok');
+  assert.deepStrictEqual(parseTag('[HIGHLIGHT:1,2,3,4:screen1:warn]').tone, 'warn');
+  assert.deepStrictEqual(parseTag('[BOX:1,2,3,4:Retry:screen1:brace warn]').forms, ['brace']);
+});
+
+test('CALLOUT: an 8-word note keeps up to 60 chars and its own colons', () => {
+  assert.strictEqual(parseTag('[CALLOUT:10,10:Click here to change your default printer settings:screen1]').label, 'Click here to change your default printer settings');
+  assert.strictEqual(parseTag('[CALLOUT:10,10:Total: 42 items:screen1]').label, 'Total: 42 items');
+  const t = parseTag('[CALLOUT:10,10:Meeting at 10:30:screen1:tip]');
+  assert.deepStrictEqual([t.label, t.tone], ['Meeting at 10:30', 'tip']);
+  assert.ok(parseTag(`[CALLOUT:1,2:${'abcdefghij'.repeat(8)}:screen1]`).label.length <= 60);
+});
+
+test('SKETCH: chained arrows, meaning colours, and capitalised layout words stay titles', () => {
+  const c = parseTag('[SKETCH:cycle|Work order|Open->In progress->Done]');
+  assert.deepStrictEqual([c.nodes, c.edges.map(e => `${e.from}>${e.to}`)], [['Open', 'In progress', 'Done'], ['Open>In progress', 'In progress>Done']]);
+  assert.deepStrictEqual(parseTag('[SKETCH:A->B->C:done]').edges, [{ from: 'A', to: 'B', label: '' }, { from: 'B', to: 'C', label: 'done' }]);
+  assert.deepStrictEqual(parseTag('[SKETCH:A->B:label]'), { kind: 'sketch', title: '', nodes: ['A', 'B'], edges: [{ from: 'A', to: 'B', label: 'label' }] });
+  const f = parseTag('[SKETCH:F|OK?->Cache:yes ok|OK?->Retry:no|Fetch->Done:ok|Done:ok]');
+  assert.deepStrictEqual(f.edges, [{ from: 'OK?', to: 'Cache', label: 'yes', tone: 'ok' }, { from: 'OK?', to: 'Retry', label: 'no', tone: 'no' }, { from: 'Fetch', to: 'Done', label: '', tone: 'ok' }]);
+  assert.deepStrictEqual(f.tones, { Done: 'ok' });
+  assert.deepStrictEqual(parseTag('[SKETCH:Timeline|Q1|Q2|Q3]'), { kind: 'sketch', title: 'Timeline', nodes: ['Q1', 'Q2', 'Q3'], edges: [] });
+  assert.strictEqual(parseTag('[SKETCH:Flow|Plan->Build]').title, 'Flow');
+  assert.strictEqual(parseTag('[SKETCH:Tree|Root->A]').title, 'Tree');
+  assert.strictEqual(parseTag('[SKETCH:timeline|Q|A=1|B=2]').layout, 'timeline');
+});
+
+test('numberSteps: a region map (fill) and a zoom are never numbered', () => {
+  const segs = [seg('Unread.', null, [{ kind: 'callout', x: 1, y: 1, label: 'n' }]), seg('Parts.', null, [{ kind: 'box', forms: ['fill'], x1: 0, y1: 0, x2: 9, y2: 9 }, { kind: 'box', forms: ['fill'], x1: 10, y1: 0, x2: 19, y2: 9 }, { kind: 'box', forms: ['fill'], x1: 20, y1: 0, x2: 29, y2: 9 }]), seg('Sender.', null, [{ kind: 'box', forms: ['zoom'], x1: 1, y1: 1, x2: 5, y2: 5 }])];
+  assert.ok(numberSteps(segs).every(s => s.marks.every(m => m.step == null)));
+  const zoomed = [seg('a', null, [{ kind: 'callout', x: 1, y: 1 }, { kind: 'circle', forms: ['zoom'], x: 1, y: 1, r: 3 }])];
+  assert.ok(numberSteps(zoomed)[0].marks.every(m => m.step == null));
+  assert.deepStrictEqual(numberSteps([seg('a', null, [{ kind: 'circle', x: 1, y: 1, r: 3 }, { kind: 'box', x1: 1, y1: 1, x2: 2, y2: 2 }])])[0].marks.map(m => m.step), [1, 2]);
 });

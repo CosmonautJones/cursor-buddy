@@ -183,7 +183,7 @@ Every stroke is **cased ink** (a coloured core inside a white casing with a soft
 
 Buddy keeps it calm: at most four marks at once, earlier ones fade back to 55 % while Buddy moves on, and per answer at most 8 marks, one diagram, one spotlight and one lens. Labels, notes, lenses and cards go to empty parts of your screen (Buddy reads where the screenshot has text and icons) and never sit on each other; stamps sit beside what they judge.
 
-In the tags the model writes, an optional last field of one or two **style words** picks the look: `ok` `no` `warn` `tip` (meaning), `zoom` (lens), `fill` (region), `brace` (group), `link` (related), `demo` (act out a drag), `still` (no chevrons). For example `[CIRCLE:640,320,30:Reply:screen1:ok]`.
+In the tags the model writes, an optional last field of one or two **style words** picks the look: `ok` `no` `warn` `tip` (meaning), `zoom` (lens), `fill` (region), `brace` (group), `link` (related), `demo` (act out a drag), `still` (no chevrons). For example `[CIRCLE:640,320,30:Reply:screen1:ok]`. Style words count only after the label or the screen, in lowercase, so a button called *OK*, *No* or *Zoom* keeps its name, and actions (`CLICK`…) never take a style.
 
 <details><summary>All drawing tags</summary>
 
@@ -195,7 +195,7 @@ In the tags the model writes, an optional last field of one or two **style words
 | `[ARROW:x1,y1,x2,y2:label:screenN]` | an arrow; with 3 to 6 points one smooth route (menu → submenu → item) |
 | `[SPOTLIGHT:x1,y1,x2,y2:label:screenN]` | dims the rest of the screen around a rounded, feathered cutout |
 | `[CALLOUT:x,y:note:screenN]` | a note of up to 8 words (`3 unread / drops as you read`: a second line after ` / `) |
-| `[SKETCH:Title\|A->B:label\|C]` | a diagram card; start the items with `tree\|`, `timeline\|` (`Shipped=Tue 4`), `cycle\|`, `bars\|` (`Open=12\|Done=30`) or `compare\|` (`Free=2 apps;Ads\|Pro=Unlimited;No ads`) |
+| `[SKETCH:Title\|A->B:label\|C]` | a diagram card; start the items with `tree\|`, `timeline\|` (`Shipped=Tue 4`), `cycle\|`, `bars\|` (`Open=12\|Done=30`) or `compare\|` (`Free=2 apps;Ads\|Pro=Unlimited;No ads`); chains like `Open->In progress->Done` work, and a last `ok` `no` `warn` colours an edge or a node (`OK?->Save:yes ok`, `Done:ok`) |
 
 </details>
 
@@ -203,10 +203,10 @@ In the tags the model writes, an optional last field of one or two **style words
 
 **Go at your own pace.** Say (hold the hotkey, as always; handled on your PC, no model call):
 
-- **"show me again"** ("again", "replay that", "one more time"): Buddy replays the last drawing with the same timing.
+- **"show me again"** ("again", "replay that", "one more time"): Buddy replays the last answer's drawing with the same timing (when that answer drew nothing, the model just answers).
 - **"keep it"** ("keep that", "pin it", "leave it there"): the marks stay up for up to 10 minutes, through later answers (they dim while newer marks show).
 - **"clear it"** ("clear the drawings", "never mind", "that's enough"): everything goes, kept marks too.
-- **"next"**: clears the drawings (during a lesson it still means "check my step").
+- **"next"**: clears drawings that stay up (Learner mode, "keep it"); otherwise "what's next?" is a question for Buddy (during a lesson it still means "check my step").
 
 Otherwise marks clear on your next question or about 9 s after Buddy goes quiet; while you hold the hotkey they dim instead of vanishing, so you can still see what you are asking about. In **Learner** mode they don't fade on their own: they stay until you do something on screen (Buddy notices the screen changed and settled), say "next", Buddy runs an action, the next answer draws, or 10 minutes pass.
 

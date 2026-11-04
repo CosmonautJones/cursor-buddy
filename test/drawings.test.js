@@ -161,7 +161,8 @@ test('layoutFlow: no node overlap and within 560 x 420 for every shape up to 8 n
 test('theme.marks: meaning colours, never the user ink', () => {
   const K = theme.marks;
   assert.deepStrictEqual(K.tones, { accent: '#3A8DFF', ok: '#30D080', no: '#FF6666', warn: '#FFB224', tip: '#FFB224' });
-  assert.deepStrictEqual(K.cats, ['#3A8DFF', '#A78BFA', '#2DD4BF', '#F472B6']);
+  assert.deepStrictEqual(K.cats, ['#A78BFA', '#2DD4BF', '#F472B6', '#94A3B8']);
+  assert.ok(!K.cats.includes(K.tones.accent), 'blue only means "look here": no region colour is the accent');
   assert.strictEqual(K.tones.ok, theme.success);
   assert.strictEqual(K.tones.no, theme.danger);
   assert.ok(!JSON.stringify(K).includes(theme.userInk));

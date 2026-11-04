@@ -10,7 +10,7 @@ const { uIOhook, UiohookKey } = require('uiohook-napi');
 const { CodexBrain, backoffMs } = require('./codex');
 const { pick, routeTurn } = require('./brains');
 const { HINTS, waitingHint, hintFor, micHint, turnFailureHint, usageLine, panelBounds, trayStatus, windowMaterial } = require('./status');
-const { SYSTEM_PROMPT, buildUserText, StreamParser, cleanSpeech, numbered, recallText, SUMMARIZE_HINT, REPLY_HINT } = require('./prompt');
+const { SYSTEM_PROMPT, buildUserText, StreamParser, cleanSpeech, numbered, regionMap, recallText, SUMMARIZE_HINT, REPLY_HINT } = require('./prompt');
 const { createStore, createHistory, snapshotHistory } = require('./settings');
 const { createHotkey } = require('./hotkey');
 const { pathLength, inkThumbnail } = require('./ink');
@@ -27,7 +27,7 @@ const vault = require('./vault');
 const { createEventLog, categorize, redactLog, localDate } = require('./events');
 const { aggregate, weeklyRollup, sampleEvents } = require('./insights');
 const { zip } = require('./zip');
-const { replayIntent, keepIntent, clearIntent, nextIntent, reminderIntent, cancelReminderIntent, reminderSpeech, reminderLine, clipboardIntent, summarizeIntent, replyIntent, recallIntent } = require('./intents');
+const { drawingCommand, reminderIntent, cancelReminderIntent, reminderSpeech, reminderLine, clipboardIntent, summarizeIntent, replyIntent, recallIntent } = require('./intents');
 const { createReminders } = require('./reminders');
 
 const ROOT = path.join(__dirname, '..');
@@ -452,9 +452,10 @@ ipcMain.on('transcript', async (_e, { text, ms, error, micError, turn }) => {
   voiceStat = { turn, transcriptMs: ms, start: releasedAt || Date.now() - (ms || 0), category: categorize(text) };
   caption('user', text);
   // Drawing commands (SPEC §10.7), local: no model call. Not while an action waits for its yes or no; during a
-  // lesson "next" and "that's enough" keep their lesson meaning.
+  // lesson "next" and "that's enough" keep their lesson meaning. "again" replays only the latest answer's drawing
+  // and "next" only moves on from drawings that stay up (Learner, "keep it"); otherwise both are questions.
   if (act.state !== 'awaiting') {
-    const local = keepIntent(text) ? 'keep' : replayIntent(text) ? 'replay' : !lesson.active() && clearIntent(text) ? 'clear' : !lesson.active() && nextIntent(text) ? 'next' : null;
+    const local = drawingCommand(text, { lesson: lesson.active(), replayable: !!lastDrawing, persistent: marksKept || !!pinTimer });
     if (local) {
       log(`drawings: ${local}`); toOverlays('ink-clear');
       if (local === 'keep') return pinMarks();
@@ -531,12 +532,19 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
   const drawn = []; // what this turn spoke and drew, for "show me again" (lastDrawing)
   // Step badges (numberSteps, but incremental): numbering starts once a second targeting visual
   // arrives, and the first one is numbered after the fact with 'mark-step'.
-  let visuals = 0, firstVisual = null;
+  // A region map (a fill mark) names parts, not steps: once one arrives, the answer's badges come off again.
+  let visuals = 0, firstVisual = null, regions = false;
+  const stepped = [];
   const number = v => {
     v.id = `${turn}.${++visuals}`;
+    if (regions) return;
     if (visuals === 1) { firstVisual = v; return; }
-    v.step = visuals;
-    if (visuals === 2) { firstVisual.step = 1; toOverlays('mark-step', { id: firstVisual.id, step: 1 }); }
+    v.step = visuals; stepped.push(v);
+    if (visuals === 2) { firstVisual.step = 1; stepped.push(firstVisual); toOverlays('mark-step', { id: firstVisual.id, step: 1 }); }
+  };
+  const unnumber = () => {
+    regions = true;
+    for (const v of stepped.splice(0)) { delete v.step; toOverlays('mark-step', { id: v.id, step: 0 }); }
   };
   const emit = segs => {
     for (const s of segs) {
@@ -544,6 +552,7 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
       if (first && s.text) { first = false; log(`first speakable chunk after ${Date.now() - t0}ms`); }
       const point = s.point ? mapPoint(s.point, screens) : null;
       const marks = s.marks.map(m => withCrop(m, mapMark(m, screens), screens)).filter(Boolean);
+      if (!regions && marks.some(regionMap)) unnumber();
       for (const v of [point, ...marks]) if (v && (v === point || numbered(v))) number(v);
       if (turnStat?.turn === turn) { turnStat.points += point ? 1 : 0; turnStat.marks += marks.length; }
       for (const m of marks) if (m.kind === 'spotlight' || m.kind === 'sketch') track('feature', { name: m.kind });
@@ -610,6 +619,7 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
     if (!firstTurnDone && r.text?.trim()) { firstTurnDone = true; broadcast('first-turn', { text }); }
     toEngine('speak-end', { turn });
     if (drawn.some(d => d.point || d.marks.length)) lastDrawing = JSON.parse(JSON.stringify(drawn)); // step numbers are final now
+    else if (drawn.some(d => d.text)) lastDrawing = null; // a spoken answer without drawings: "say that again" is for the model
     log(`answer (${r.status}, first token ${r.firstDeltaMs}ms, total ${r.totalMs}ms): ${r.text}`);
     history.add({ user: mode === 'act' || mode === 'act-plan' ? `(continuing) ${opts.goal ?? act.goal}` : mode === 'review' || mode === 'recall' ? opts.said || `(${mode})` : text || `(${mode})`, assistant: cleanSpeech(r.text || ''), at: new Date().toISOString() });
     sessionTurn(history.recent(1)[0]);

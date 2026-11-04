@@ -158,5 +158,15 @@ const replayIntent = text => REPLAY.test(markText(text));
 const keepIntent = text => KEEP.test(markText(text));
 const clearIntent = text => CLEAR.test(markText(text));
 const nextIntent = text => NEXT.test(markText(text));
+// The local drawing command for a transcript, or null (a question for the model). lesson: a lesson runs ("next"
+// and "that's enough" keep their lesson meaning); replayable: the latest answer drew something; persistent: drawings
+// that stay up are showing (Learner, "keep it"), the only ones "next" moves on from.
+function drawingCommand(text, { lesson = false, replayable = false, persistent = false } = {}) {
+  if (keepIntent(text)) return 'keep';
+  if (replayIntent(text)) return replayable ? 'replay' : null;
+  if (lesson) return null;
+  if (clearIntent(text)) return 'clear';
+  return persistent && nextIntent(text) ? 'next' : null;
+}
 
-module.exports = { replayIntent, keepIntent, clearIntent, nextIntent, reminderIntent, cancelReminderIntent, reminderSpeech, reminderLine, clipboardIntent, summarizeIntent, replyIntent, recallIntent, durationMs, localDate };
+module.exports = { replayIntent, keepIntent, clearIntent, nextIntent, drawingCommand, reminderIntent, cancelReminderIntent, reminderSpeech, reminderLine, clipboardIntent, summarizeIntent, replyIntent, recallIntent, durationMs, localDate };

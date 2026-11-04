@@ -3,7 +3,7 @@
 // y~330, WO-1043 at y~390), the flow question draws a sketch, a zoom covers the status filter (115,211), a chart is a
 // bars SKETCH, "just show me" a move is a demo or route ARROW with no action. On the mail fixture (1412x840: folders
 // x < 245, message list 246-576, reading pane > 577): the parts are three fill BOXes, replying to Dana is ordered
-// Reply -> reply box -> Send (or one route to Send) with ok/no, the Inbox count (118,77) gets a CALLOUT.
+// Reply -> reply box -> Send (or one route to Send) with ok/no, the Inbox count "(3)" (74,77) gets a CALLOUT.
 // No tag or style word is ever spoken.
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
@@ -39,7 +39,7 @@ const QUESTIONS = [
     return { 'Reply -> reply box -> Send (or a route to Send)': (r >= 0 && b > r && s > b) || route,
       'ok near Reply or no near Reply all': vs.some(v => (v.tone === 'ok' && near(v, ...REPLY, 40)) || (v.tone === 'no' && near(v, ...REPLY_ALL, 40))) };
   }],
-  ['mail', 'What does the number next to Inbox mean?', vs => ({ 'callout on the Inbox count': vs.some(v => v.kind === 'callout' && Math.hypot(v.x - 118, v.y - 77) <= 60) })],
+  ['mail', 'What does the number next to Inbox mean?', vs => ({ 'callout on the Inbox count': vs.some(v => v.kind === 'callout' && Math.hypot(v.x - 74, v.y - 77) <= 60) })],
   ['work', "I can't read the filter dropdown, zoom in.", vs => ({ 'zoom covers the filter': vs.some(v => ['circle', 'box'].includes(v.kind) && forms(v).includes('zoom') && inBox(v, 115, 211, 10)) })],
   ['work', 'Make me a quick chart of how many orders are in each status.', vs => ({ 'bars sketch with 3+ numbers': vs.some(v => v.kind === 'sketch' && v.layout === 'bars' && Object.values(v.values || {}).filter(n => typeof n === 'number').length >= 3) })],
   ['work', "How do I move this work order to Done? Just show me, don't do it.", (vs, segs) => ({
