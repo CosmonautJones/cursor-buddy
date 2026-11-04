@@ -88,4 +88,16 @@ function typeRefusal(focus, { label = '', goal = '', text = '' } = {}) {
   return null;
 }
 
-module.exports = { LEVELS, LEVEL_NAMES, riskOf, decide, stepMatches, levelCommand, credentialLike, typeRefusal, command };
+// Dev mode's batch of agent tasks -> {first, rest}: first is offered now, rest one at a time after it (in order).
+// Ask once per task: the tasks that aren't risky share one approval (a 'task' action with `batch`); risky ones
+// are still asked one by one. Every other level offers each task on its own (decide then asks, starts or blocks).
+function splitTasks(tasks, level, risky = t => riskOf(t).risky) {
+  const list = tasks.slice();
+  if (level === 'plan') {
+    const safe = list.filter(t => !risky(t));
+    if (safe.length >= 2) return { first: { kind: 'task', batch: safe, title: `${safe.length} agent tasks`, instructions: '', folder: safe[0].folder, network: safe[0].network }, rest: list.filter(t => risky(t)) };
+  }
+  return { first: list.shift() || null, rest: list };
+}
+
+module.exports = { splitTasks, LEVELS, LEVEL_NAMES, riskOf, decide, stepMatches, levelCommand, credentialLike, typeRefusal, command };

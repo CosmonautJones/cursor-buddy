@@ -143,6 +143,41 @@ async function scenes(win) {
   const [planRect, capRect] = await win.webContents.executeJavaScript('[window.buddyPlanRect, window.buddyCaptionRect]');
   const hit = planRect && capRect && planRect.x < capRect.x + capRect.w && capRect.x < planRect.x + planRect.w && planRect.y < capRect.y + capRect.h && capRect.y < planRect.y + planRect.h;
   console.log(`plan-preview plan ${JSON.stringify(planRect)} caption ${JSON.stringify(capRect)} overlap: ${!!hit}`);
+
+  // Agent strip by the buddy: two running and one done (any mode), Dev mode with only finished tasks, the
+  // ASCII buddy, and a caption under it; cropped side by side over the light fixture and a dark strip.
+  const strips = [
+    ['running', { access: 'ask', mode: 'buddy', badge: 'B', boardVisible: false }, { running: 2, queued: 0, done: 1, failed: 0 }, 'cursor', ''],
+    ['dev, all finished', { access: 'plan', mode: 'dev', badge: 'D', boardVisible: true }, { running: 0, queued: 0, done: 2, failed: 1 }, 'cursor', ''],
+    ['queued, ascii', { access: 'auto', mode: 'dev', badge: 'D', boardVisible: true }, { running: 3, queued: 1, done: 0, failed: 0 }, 'ascii', ''],
+    ['with caption', { access: 'ask', mode: 'dev', badge: 'D', boardVisible: true }, { running: 1, queued: 0, done: 1, failed: 0 }, 'cursor', 'Agent finished fix tests. Two tests were fixed.'],
+    ['hidden: buddy mode, none running', { access: 'ask', mode: 'buddy', badge: 'B', boardVisible: false }, { running: 0, queued: 0, done: 2, failed: 0 }, 'cursor', ''],
+  ];
+  const stripCrops = [];
+  for (const [name, set, board, style, said] of strips) {
+    for (const bg of ['#ffffff', '#1e1e1e']) {
+      await win.loadFile(path.join(__dirname, 'preview.html'));
+      await win.webContents.executeJavaScript(`document.body.style.background = '${bg}';
+        fire('settings', ${JSON.stringify({ ...set, motion: 'full', buddyStyle: style })}); fire('cursor',{x:120,y:90});
+        fire('state', ${JSON.stringify({ mode: said ? 'speaking' : 'idle', agents: board.running, board })});
+        ${said ? `fire('caption',{role:'buddy',text:${JSON.stringify(said)}});` : ''}`);
+      await new Promise(r => setTimeout(r, 900));
+      await settle(win);
+      const rect = await win.webContents.executeJavaScript('window.buddyBoardRect || null');
+      await win.webContents.executeJavaScript('window.buddyBoardRect = null');
+      console.log(`board-strip ${name} on ${bg}: ${rect ? `strip at ${Math.round(rect.x)},${Math.round(rect.y)} ${Math.round(rect.w)}x${rect.h}` : 'no strip'}`);
+      stripCrops.push((await win.webContents.capturePage({ x: 60, y: 30, width: 400, height: 150 })).toDataURL());
+    }
+  }
+  win.setContentSize(1000, strips.length * 176);
+  await win.loadURL(`data:text/html,${encodeURIComponent(`<meta charset="utf-8"><body style="margin:0;background:#888;font:12px Segoe UI;color:#eee">
+    <div style="display:grid;grid-template-columns:repeat(2,400px);gap:4px">
+    ${strips.map(([name], i) => `<div><img src="${stripCrops[i * 2]}" style="display:block"><div style="padding:2px 4px;background:#222">${name} · light</div></div><div><img src="${stripCrops[i * 2 + 1]}" style="display:block"><div style="padding:2px 4px;background:#222">${name} · dark</div></div>`).join('')}</div></body>`)}`);
+  await new Promise(r => setTimeout(r, 500));
+  const bs = await win.webContents.capturePage({ x: 0, y: 0, width: 804, height: strips.length * 176 });
+  fs.writeFileSync(path.join(__dirname, '..', '..', 'test-results', 'board-strip-preview.png'), bs.toPNG());
+  win.setContentSize(1000, 650);
+  console.log('wrote board-strip-preview.png');
 }
 
 async function buddyStates(win) {

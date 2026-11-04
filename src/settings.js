@@ -6,7 +6,7 @@ const { EventEmitter } = require('node:events');
 const DEFAULTS = {
   model: 'gpt-6-luna', fast: true, voice: 'af_heart', speed: 1.05, sttModel: 'onnx-community/whisper-small.en',
   hotkey: 'ctrl-alt', captions: true, alwaysShow: true, launchAtLogin: false, onboardingDone: false,
-  agentFolder: '', agentNetwork: false, access: 'ask', mode: 'buddy', buddyStyle: 'cursor',
+  agentFolder: '', agentNetwork: false, agentMaxRunning: 2, access: 'ask', mode: 'buddy', buddyStyle: 'cursor',
   vaultMemory: true, vaultPath: '',
 };
 const HOTKEYS = ['ctrl-alt', 'right-alt', 'ctrl-space'];
@@ -27,6 +27,8 @@ function normalize(obj) {
   if (!HOTKEYS.includes(out.hotkey)) out.hotkey = DEFAULTS.hotkey;
   if (typeof out.agentFolder !== 'string') out.agentFolder = '';
   if (typeof out.vaultPath !== 'string') out.vaultPath = '';
+  const running = Math.round(Number(out.agentMaxRunning));
+  out.agentMaxRunning = Number.isFinite(running) ? Math.max(1, Math.min(3, running)) : DEFAULTS.agentMaxRunning;
   if (!ACCESS.includes(out.access)) out.access = DEFAULTS.access;
   if (!MODES.includes(out.mode)) out.mode = DEFAULTS.mode;
   if (!STYLES.includes(out.buddyStyle)) out.buddyStyle = DEFAULTS.buddyStyle;

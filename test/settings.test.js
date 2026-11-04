@@ -86,6 +86,8 @@ test('agent settings: no folder and no network by default, normalised', () => {
   assert.strictEqual(normalize({ agentFolder: null }).agentFolder, '');
   assert.strictEqual(normalize({ agentNetwork: 'yes' }).agentNetwork, true);
   assert.strictEqual(normalize({ agentNetwork: 0 }).agentNetwork, false);
+  assert.strictEqual(DEFAULTS.agentMaxRunning, 2);
+  for (const [v, want] of [[1, 1], [3, 3], [2.4, 2], ['3', 3], [0, 1], [9, 3], ['x', 2], [undefined, 2]]) assert.strictEqual(normalize({ agentMaxRunning: v }).agentMaxRunning, want, String(v));
 });
 
 test('set saves, emits changed keys, and round-trips through a new store', () => {

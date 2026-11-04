@@ -184,29 +184,37 @@ Independent of the access level (Dev + Ask once per task is fine). Panel, tray (
 |---|---|
 | **Buddy** (B, default) | everyday companion: short spoken answers, points and draws |
 | **Learner** (L) | any how-to question starts a lesson (see Teach mode); Buddy coaches and prefers showing over doing |
-| **Dev** (D) | technical and terse; prefers handing real work (scripts, code edits, research in your folder) to an agent |
+| **Dev** (D) | technical and terse; hands real work (scripts, code edits, research in your folder) to agents, up to 3 at once from one answer; the agent strip stays by the buddy while there are tasks, earlier agent handoffs for your folder go into each turn, and "review the last agent's diff" gets a spoken review |
 | **Focus** (F) | captions only, no voice, no flights: for meetings and calls |
 
 ## 🤖 Agents and scripts
 
 For work inside files (editing code, running commands, digging through a folder, or a **script** for a batch rename, data cleanup or automation), Buddy hands the job to a background **Codex agent**:
 
-1. Pick a work folder once: panel → **Tasks** → **Choose…**. If none is set when you ask, Buddy says "pick a folder for me to work in first", opens the panel at the Agent card on the Tasks tab, and offers the task again as soon as you choose one. Drive roots, your whole user folder, Windows and Program Files are refused, also when the folder is a junction or symlink that leads there. A pending task starts in the folder its pill showed, even if you pick another one meanwhile.
+1. Pick a work folder once: panel → **Tasks** → **Choose…**. If none is set when you ask, Buddy says "pick a folder for me to work in first", opens the panel at the Work folder card on the Tasks tab, and offers the task again as soon as you choose one. Drive roots, your whole user folder, Windows and Program Files are refused, also when the folder is a junction or symlink that leads there. A pending task starts in the folder its pill showed, even if you pick another one meanwhile.
 2. Buddy says what it'll hand off and shows a pill like `start agent: rename photos · in Trip · Enter ✓ · Esc ✕`. **Enter** or "yes" starts it; **Esc** or "no" never does. (On Autopilot it starts right away and says so; on Look only Buddy never starts agents.)
-3. The agent works in the background. Captions show `agent: running …` / `agent: edited 3 files` (at most every 3 s while Buddy is quiet), and the panel lists each task with its status, elapsed time, last step and a **Cancel** button.
-4. When it's done, Buddy says "Agent finished rename photos." plus the first two sentences of the agent's summary, as soon as it isn't talking or listening. If it fails: "the agent couldn't finish …".
+3. The agent works in the background. Captions show `agent: running …` / `agent: edited 3 files` (at most every 3 s while Buddy is quiet), and a small strip above the buddy reads `⚙ 2 running · 1 done` while any task runs (in Dev mode whenever there are tasks today).
+4. When it's done, Buddy says "Agent finished rename photos." plus the first two sentences of the agent's summary, as soon as it isn't talking or listening (Focus mode: caption only). If it fails: "the agent couldn't finish …".
+5. With vault memory on, every task that started leaves one handoff note in the vault: `02-Shared Work/Handoffs/YYYY-MM-DD HHmm Cursor Buddy - agent <title>.md` in the Handoff Template shape (agent `Cursor Buddy (codex exec)`, status, the folder's **name** only, duration, changed files, the agent's summary, "Next: review the changes"). Notes are sanitized and never overwrite another note.
+
+**Task board** (panel → Tasks): tasks grouped Running · Queued · Done · Failed / cancelled, each with its status chip, elapsed time, last line and folder name, plus **Cancel**, **Open folder**, **View summary** (the agent's summary and the files it changed, by name inside the folder) and **Retry** (the same instructions in the same folder, approved again per the access level). **Agents at once** sets how many run side by side (1–3, default 2; the rest queue). The last 50 tasks are kept in `%APPDATA%\cursor-buddy\agents.json`; a task still queued or running when Buddy closed shows as cancelled ("Buddy was closed").
+
+**Several at once (Dev mode).** One answer may carry up to 3 TASK tags for independent jobs. At *Ask every action* each is asked in turn (a "no" skips to the next; Esc drops the rest); at *Ask once per task* one approval starts the whole batch, shown as a list, while any risky task is still asked on its own; on *Autopilot* they start unless risky; on *Look only* none do.
+
+**Review.** Say "review the last agent's diff": for a git repo Buddy reads `git diff --stat`, the new untracked files and `git diff` (read-only: `--no-optional-locks`, never a command that writes), cut to 8 KB; otherwise the changed-file list. That goes to Codex as a text-only `MODE: review` turn and Buddy speaks a short review.
 
 | Tag | Action |
 |---|---|
-| `[TASK:short title\|full instructions]` | start a background agent in your work folder (counts as the answer's one action) |
+| `[TASK:short title\|full instructions]` | start a background agent in your work folder (counts as the answer's one action; in Dev mode up to 3 per answer) |
 
 How it's sandboxed (measured on Windows with codex-cli 0.162):
 - `codex exec --sandbox workspace-write -C <your folder>` with `windows.sandbox="unelevated"` and `sandbox_workspace_write.exclude_tmpdir_env_var/exclude_slash_tmp=true`: writes inside the folder work, writes elsewhere (including `%TEMP%`, which workspace-write otherwise opens) are denied. Measured with codex-cli 0.166.
 - `allow_login_shell=false`: the agent's PowerShell doesn't load your profile, so its output stays clean.
 - `--ignore-user-config --ignore-rules`, `mcp_servers={}`, web search, apps, hooks and sub-agents off. Your own Codex config and MCP servers are **not** loaded. This matters: in testing, with the user config loaded, the sandboxed shell failed and the agent simply ran its commands through a user-installed MCP tool (`node_repl`), which is not sandboxed. `--ignore-user-config` closes that hole.
-- **No network** unless you tick *Allow network* in the Agent card. It's best effort: HTTPS may still fail inside the Windows sandbox.
+- **No network** unless you tick *Allow network* on the Tasks tab. It's best effort: HTTPS may still fail inside the Windows sandbox.
 - Scripts are written into the folder (e.g. `scripts\rename.ps1`), run, and kept, so you can read or rerun them.
-- At most 2 agents run at once (the rest queue), each is stopped after 15 minutes, and Cancel kills the whole process tree. Quitting Buddy cancels running agents.
+- At most *Agents at once* (default 2, max 3) run at a time (the rest queue), each is stopped after 15 minutes, and Cancel kills the whole process tree. Quitting Buddy cancels running agents.
+- The agent layer talks to one backend object (`codexBackend` in `src/agents.js`: executable, arguments, environment, prompt, event parser), so another CLI could be added later; only Codex is built.
 - A small task takes about 20 s and 35–50k input tokens of your plan's Codex usage.
 
 ## 🎓 Teach mode
@@ -264,7 +272,7 @@ Buddy keeps an append-only event log at `%APPDATA%\cursor-buddy\events\events-YY
 
 | | |
 |---|---|
-| <img src="docs/img/panel.png" width="340" alt="control panel"> | **Home:** Codex, ears and voice status plus your plan usage, the **Access level** and **Mode** selectors, the current lesson's checklist with Stop, and the last 20 exchanges with *Forget conversation*<br>**Tasks:** the agent's work folder, *Allow network*, and the live task list with Cancel<br>**Insights:** 30 days of turns, first-audio latency, actions, agents, lessons, question categories and feature use, plus **Export diagnostics…**<br>**Settings:** model (plus a *Fast* priority-tier toggle), voice with speed and **Preview**, push-to-talk key (Ctrl+Alt · Right Alt · Ctrl+Space), **Buddy style**, captions, *always show buddy*, launch at login, **Memory** (vault memory toggle, vault folder with Choose…, Open profile), and Run setup again · Open log · Quit |
+| <img src="docs/img/panel.png" width="340" alt="control panel"> | **Home:** Codex, ears and voice status plus your plan usage, the **Access level** and **Mode** selectors, the current lesson's checklist with Stop, and the last 20 exchanges with *Forget conversation*<br>**Tasks:** the agents' work folder, *Agents at once*, *Allow network*, and the task board (Cancel, Open folder, View summary, Retry)<br>**Insights:** 30 days of turns, first-audio latency, actions, agents, lessons, question categories and feature use, plus **Export diagnostics…**<br>**Settings:** model (plus a *Fast* priority-tier toggle), voice with speed and **Preview**, push-to-talk key (Ctrl+Alt · Right Alt · Ctrl+Space), **Buddy style**, captions, *always show buddy*, launch at login, **Memory** (vault memory toggle, vault folder with Choose…, Open profile), and Run setup again · Open log · Quit |
 
 <p align="center"><img src="docs/img/onboarding.png" alt="Welcome checklist" width="520"></p>
 
@@ -306,7 +314,7 @@ flowchart LR
 | `src/modes.js` | The four Buddy modes as data (style line, voice, motion, lessons) and spoken mode switches |
 | `src/vault.js` | Vault memory: vault detection, the path guard (inside the vault, no generated folders, junctions followed), the secret filter, note names, "remember" parsing, the memory block and the session note |
 | `src/events.js`, `src/insights.js`, `src/zip.js` | Event log (field whitelist, daily files, rotation and pruning), question categories and log redaction; the Insights aggregation and weekly rollup; a store-only zip writer for the diagnostics export |
-| `src/agents.js` | Background `codex exec` agents: sandbox flags, JSONL progress parsing, folder checks, a queue of at most 2 with timeout and cancel |
+| `src/agents.js` | Background agents: the `codex exec` backend (sandbox flags, allowlisted env, prompt, JSONL progress parsing), folder checks, a queue of 1–3 with timeout, cancel and `agents.json` persistence, the read-only review diff |
 | `src/input.js` | Runs approved actions through the PowerShell helper (lazy start, queued commands with timeouts, idle shutdown) |
 | `src/engine/` | Hidden window: mic, Whisper and Kokoro Web Workers, gapless playback |
 | `src/ui/tokens.css`, `src/overlay/theme.js` | Design tokens (colors, levels, radius, spacing, motion, fonts) for the HTML windows and the canvas |
@@ -335,8 +343,8 @@ If something is wrong, Buddy says so next to your cursor when you press the hotk
 npm test                              # unit tests: parser and tags, actions, policy, modes, agents, teach, ink, layout, faces, vault, events, insights, zip, settings, hotkey, status, captions, onboarding
 npx electron . --selftest             # Kokoro→Whisper round trip + one real Codex turn, spoken, → test-results/selftest.json (with the 'turn' event it logged)
 #   with BUDDY_SESSION_IDLE_MS=60000 the selftest turn counts as a session: Buddy waits for it to go idle, writes the session note into the vault, then quits (point vaultPath at a test vault first)
-npx electron . --snapshot             # renders onboarding.png and panel-home/tasks/insights/settings.png with live status (BUDDY_SNAPSHOT_THEME=light writes -light variants; BUDDY_SNAPSHOT_AGENTS=1 / BUDDY_SNAPSHOT_LESSON=1 add sample agent tasks / a lesson; snapshots chart an empty temp event log, BUDDY_SNAPSHOT_EVENTS=1 seeds it with sample events, BUDDY_SNAPSHOT_EXPORT=<file.zip> writes the diagnostics zip)
-npx electron scripts/preview/main.js  # renders annotation, numbered-step, user-ink, step-tracker, caption, action-ghost, access-level and plan previews, plus buddy-states.png (every state x Cursor/ASCII x dark/light; logs label overlaps and missing glyphs; BUDDY_PREVIEW=states renders only that grid)
+npx electron . --snapshot             # renders onboarding.png and panel-home/tasks/insights/settings.png with live status (BUDDY_SNAPSHOT_THEME=light writes -light variants; BUDDY_SNAPSHOT_AGENTS=1 fills the task board and adds panel-tasks-end.png scrolled down; BUDDY_SNAPSHOT_LESSON=1 adds a lesson; snapshots chart an empty temp event log, BUDDY_SNAPSHOT_EVENTS=1 seeds it with sample events, BUDDY_SNAPSHOT_EXPORT=<file.zip> writes the diagnostics zip)
+npx electron scripts/preview/main.js  # renders annotation, numbered-step, user-ink, step-tracker, caption, action-ghost, access-level, plan and agent-strip (board-strip-preview.png) previews, plus buddy-states.png (every state x Cursor/ASCII x dark/light; logs label overlaps and missing glyphs; BUDDY_PREVIEW=states renders only that grid)
 npm run probe                         # Codex streaming latency on a synthetic screenshot
 node scripts/draw-probe.mjs           # checks that the model emits drawing tags
 npx electron scripts/point-probe/render.js  # renders the dense 3440x1440 pointing fixture → test-results/point-probe/
@@ -348,7 +356,8 @@ node scripts/make-icon.js tray        # regenerates the tray icons (rounded poin
 node scripts/teach-probe.mjs          # three Codex calls: a lesson plan that points at the filter, a check that fails on the unchanged screen, a check that passes on a rendered "done" screen
 node scripts/events-check.mjs         # offline: 3 days of synthetic events through src/events.js with tiny caps (rotation, age and size pruning, no free text), then a diagnostics zip read back with Expand-Archive (intact, no transcript lines)
 node scripts/vault-check.mjs          # offline: temp vault skeleton, remember + session write through src/vault.js, only allowed files written, other notes byte-identical, planted secret absent
-node scripts/agent-probe.mjs          # two real codex exec runs in a temp folder: script written and run, outside write and network blocked, cancel leaves no codex.exe
+node scripts/agent-probe.mjs          # three real codex exec runs at maxRunning 2: two side by side reach done (script written and run, outside write and network blocked), a third waits queued and is cancelled before it starts, a running one is cancelled with no codex.exe left; handoffs go into a temp vault skeleton and agents.json round-trips
+node scripts/fanout-probe.mjs         # three Codex calls, no agents started: Dev mode returns 2-3 TASK tags for two jobs, Buddy mode keeps one action, MODE: review speaks a review of a truncated diff
 npx electron scripts/inject-check/main.js  # real input through the real overlay: tracer ink, every action, Enter swallowing, a scripted act loop, then the guardrails (password field refused via UI Automation, Autopilot loop with no Enter, risky click waits, Esc stops Autopilot, Look only runs nothing) → test-results/inject-check.json (moves your mouse and types for ~25 s)
 ```
 

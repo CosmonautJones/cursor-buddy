@@ -60,21 +60,32 @@ input[type=range] { width: 160px; }
 #history li:first-child { border-top: none; }
 #history .u, #history .b { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 #history .u { color: var(--accent); }
-#history .empty, #agent-tasks .empty { color: var(--muted); border: none; font-family: var(--font-mono); }
+#history .empty { color: var(--muted); border: none; font-family: var(--font-mono); }
 #agent-folder, #vault-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #agent-folder.unset, #vault-path.unset { color: var(--muted); }
 .bad { color: var(--danger); }
 .flash { box-shadow: 0 0 0 2px var(--accent); }
-#agent-tasks { list-style: none; margin: var(--space-1) 0 0; padding: 0; flex: 1; overflow-y: auto; }
-#agent-tasks li { border-top: 1px solid var(--line); padding: 5px 0; display: grid; grid-template-columns: auto 1fr auto; gap: 2px 6px; align-items: center; }
-#agent-tasks .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#agent-tasks .last { grid-column: 1 / 4; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#agent-tasks .empty { display: block; white-space: normal; }
-.chip { font: 600 10px/16px var(--font-mono); padding: 0 6px; border-radius: 8px; background: var(--surface-2); color: var(--muted); border: 1px solid var(--line); }
+/* Task board: groups of tasks, each a head line (chip, title, time), the last line, then meta and actions. */
+#agent-tasks { margin: var(--space-1) 0 0; flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: var(--space-2); padding-right: 2px; }
+#agent-tasks .group h3 { margin: 0 0 2px; font: 600 10.5px/16px var(--font-mono); color: var(--muted); letter-spacing: .04em; text-transform: uppercase; }
+#agent-tasks .group.running h3 { color: var(--accent); }
+#agent-tasks ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+#agent-tasks .task { background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius-s); padding: 5px 8px; min-width: 0; }
+#agent-tasks .task.running { border-left: 3px solid var(--accent); }
+#agent-tasks .head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+#agent-tasks .title { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#agent-tasks .time { flex: none; font: 11px var(--font-mono); }
+#agent-tasks .last { color: var(--muted); margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#agent-tasks .acts { display: flex; align-items: center; gap: 4px; margin-top: 4px; min-width: 0; }
+#agent-tasks .meta { flex: 1; min-width: 0; font: 10.5px var(--font-mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#agent-tasks button { flex: none; padding: 0 7px; font-size: 11px; min-height: 20px; }
+#agent-tasks .detail { margin-top: 5px; padding-top: 5px; border-top: 1px dashed var(--line); font-size: 11.5px; }
+#agent-tasks .detail p { margin: 0 0 3px; user-select: text; }
+#agent-tasks .files { margin: 2px 0 0; padding-left: 16px; font: 10.5px/15px var(--font-mono); user-select: text; overflow-wrap: anywhere; }
+.chip { flex: none; font: 600 10px/16px var(--font-mono); padding: 0 6px; border-radius: 8px; background: var(--surface); color: var(--muted); border: 1px solid var(--line); }
 .chip.running { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
 .chip.done { color: var(--success); border-color: var(--success); background: none; }
 .chip.failed { color: var(--danger); border-color: var(--danger); background: none; }
-#agent-tasks button { padding: 0 6px; font-size: 11px; min-height: 20px; }
 #lesson-goal { margin-bottom: 2px; }
 #lesson-steps { margin: 2px 0 0; padding-left: 22px; color: var(--muted); }
 #lesson-steps li { padding: 1px 0; }

@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
-const { buildExecArgs, agentPrompt, parseEvent, unwrapShell, validateAgentFolder, firstSentences, AgentManager } = require('../src/agents');
+const { buildExecArgs, agentPrompt, parseEvent, unwrapShell, validateAgentFolder, firstSentences, relName, reviewIntent, AgentManager } = require('../src/agents');
 
 test('buildExecArgs: the measured sandbox flags, folder, prompt on stdin', () => {
   const args = buildExecArgs({ folder: 'D:\\work\\proj', network: false });
@@ -221,4 +221,101 @@ test('validateAgentFolder checks where a junction or symlink really points', () 
   assert.match(validateAgentFolder('D:\\link', via('\\\\?\\C:\\')), /drive/);
   assert.strictEqual(validateAgentFolder('D:\\link', via('E:\\real\\proj')), null);
   assert.strictEqual(validateAgentFolder('D:\\proj', via('D:\\proj')), null);
+});
+
+test('AgentManager is backend-agnostic: exe, args, env, prompt and events all come from the backend', async () => {
+  const children = [], seen = [];
+  const backend = {
+    id: 'fake',
+    exe: () => 'fake-cli.exe',
+    args: task => ['run', '--dir', task.folder],
+    env: env => ({ ONLY: 'this', PATH: env.PATH || '' }),
+    prompt: task => `do: ${task.instructions}`,
+    parseEvent: line => { seen.push(line); const i = line.indexOf(':'), kind = line.slice(0, i), text = line.slice(i + 1); return kind === 'files' ? { kind: 'progress', text: 'edited', files: text.split(',') } : { kind, text }; },
+  };
+  const m = new AgentManager({ backend, spawnFn: fakeSpawn(children), kill: () => {} });
+  const id = m.start({ title: 'x', instructions: 'the thing', folder: 'D:\\w' });
+  const c = children[0];
+  assert.strictEqual(c.exe, 'fake-cli.exe');
+  assert.deepStrictEqual(c.args, ['run', '--dir', 'D:\\w']);
+  assert.deepStrictEqual(Object.keys(c.opts.env).sort(), ['ONLY', 'PATH']);
+  await tick();
+  assert.strictEqual(c.stdinText, 'do: the thing');
+  c.finish(0, ['progress:working', 'files:D:\\w\\src\\a.js,b.txt', 'message:Did it.', 'done:']);
+  await tick();
+  const t = m.list().find(x => x.id === id);
+  assert.deepStrictEqual([t.status, t.summary, t.backend, t.files], ['done', 'Did it.', 'fake', ['src\\a.js', 'b.txt']]);
+  assert.strictEqual(seen.length, 4);
+  assert.strictEqual(new AgentManager({ exe: () => 'c', spawnFn: fakeSpawn([]) }).backend.id, 'codex');
+});
+
+test('AgentManager persists tasks; queued and running ones load as cancelled', async () => {
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'cb-agents-')), file = path.join(dir, 'agents.json');
+  try {
+    const children = [];
+    const m = new AgentManager({ exe: () => 'codex.exe', spawnFn: fakeSpawn(children), kill: () => {}, file, maxRunning: 1 });
+    const a = m.start({ title: 'one', instructions: 'first', folder: 'D:\\w', network: true });
+    m.start({ title: 'two', instructions: 'second', folder: 'D:\\w' });
+    children[0].finish(0, [JSON.stringify({ type: 'item.completed', item: { type: 'file_change', changes: [{ path: 'D:\\w\\x.txt' }] } }), ...ok]);
+    await tick();
+    m.start({ title: 'three', instructions: 'third', folder: 'D:\\w' }); // queued behind 'two'
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    assert.deepStrictEqual(saved.tasks.map(t => t.status), ['done', 'running', 'queued']);
+    assert.ok(!('child' in saved.tasks[0]) && !('timer' in saved.tasks[0]));
+    // A new run (Buddy restarted without cancelAll, e.g. a crash): nothing from before is still running.
+    const m2 = new AgentManager({ exe: () => 'codex.exe', spawnFn: fakeSpawn([]), kill: () => {}, file });
+    const list = m2.list();
+    assert.deepStrictEqual(list.map(t => [t.title, t.status]), [['one', 'done'], ['two', 'cancelled'], ['three', 'cancelled']]);
+    assert.strictEqual(list[1].last, 'Buddy was closed');
+    assert.deepStrictEqual(list[0].files, ['x.txt']);
+    assert.strictEqual(list[0].summary, 'All tests pass. Nothing changed. Bye.');
+    assert.deepStrictEqual(m2.get(a), { ...list[0], instructions: 'first', network: true });
+    assert.strictEqual(m2.get('nope'), null);
+    assert.strictEqual(m2.start({ title: 'four', instructions: 'x', folder: 'D:\\w' }), 'a4'); // ids keep counting
+    m2.cancelAll(); m.cancelAll();
+    assert.deepStrictEqual(new AgentManager({ file: path.join(dir, 'missing.json') }).list(), []);
+    fs.writeFileSync(path.join(dir, 'bad.json'), '{not json');
+    assert.deepStrictEqual(new AgentManager({ file: path.join(dir, 'bad.json') }).list(), []);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('AgentManager.setMaxRunning applies live', () => {
+  const children = [];
+  const m = new AgentManager({ exe: () => 'codex.exe', spawnFn: fakeSpawn(children), kill: () => {}, maxRunning: 1 });
+  for (const i of [1, 2, 3]) m.start({ title: `t${i}`, instructions: 'x', folder: 'D:\\w' });
+  assert.strictEqual(children.length, 1);
+  m.setMaxRunning(3);
+  assert.strictEqual(children.length, 3);
+  m.cancelAll();
+});
+
+test('relName and reviewIntent', () => {
+  assert.strictEqual(relName('D:\\w', 'D:\\w\\src\\a.js'), 'src\\a.js');
+  assert.strictEqual(relName('D:\\w\\', 'd:\\w\\b.txt'), 'b.txt');
+  assert.strictEqual(relName('D:\\w', 'E:\\other\\c.txt'), 'c.txt');
+  assert.strictEqual(relName('D:\\w', './rel/d.md'), 'rel/d.md');
+  for (const t of ["review the last agent's diff", 'Review the agents changes please', "can you review the agent's work", 'what did the agent change?', 'review the diff'])
+    assert.ok(reviewIntent(t), t);
+  for (const t of ['review my email', 'start an agent to fix the tests', 'what is a diff', ''])
+    assert.ok(!reviewIntent(t), t);
+});
+
+test('gitDiff runs only read-only git commands; reviewText truncates to 8 KB or lists files', async () => {
+  const { gitDiff, reviewText } = require('../src/agents');
+  const calls = [];
+  const repo = args => { calls.push(args); const sub = args[3]; return Promise.resolve(sub === 'rev-parse' ? 'true\n' : sub === 'ls-files' ? 'new.txt\n' : args.includes('--stat') ? ' a.js | 2 +-\n' : 'diff --git a/a.js b/a.js\n-old\n+new\n'); };
+  const d = await gitDiff('D:\\w', repo);
+  assert.match(d, /^git diff --stat:\na\.js \| 2 \+-\n\nNew files not yet in git:\nnew\.txt\n\ngit diff:\ndiff --git/);
+  for (const a of calls) {
+    assert.deepStrictEqual(a.slice(0, 3), ['--no-optional-locks', '-C', 'D:\\w']);
+    assert.ok(['rev-parse', 'diff', 'ls-files'].includes(a[3]), a.join(' '));
+  }
+  assert.strictEqual(await gitDiff('D:\\w', () => Promise.reject(new Error('not a git repository'))), null);
+  assert.strictEqual(await gitDiff('D:\\w', args => Promise.resolve(args[3] === 'rev-parse' ? 'true' : '')), 'git shows no changes');
+  const t = { title: 'fix tests', status: 'done', summary: 'Fixed it.', files: ['a.js', 'b.js'] };
+  assert.match(reviewText(t, null), /not a git repository\. Files the agent changed:\na\.js\nb\.js$/);
+  const long = reviewText(t, 'x'.repeat(20000));
+  assert.match(long, /^Review what the background agent changed for the task "fix tests" \(done\)\.\nIts summary: Fixed it\.\n\n/);
+  assert.match(long, /… \(truncated at 8 KB: review what is shown\)$/);
+  assert.ok(long.length < 8300);
 });

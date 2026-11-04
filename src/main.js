@@ -5,7 +5,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
 const { pathToFileURL } = require('node:url');
-const { spawn } = require('node:child_process');
+const { spawn, execFile } = require('node:child_process');
 const { uIOhook, UiohookKey } = require('uiohook-napi');
 const { CodexBrain, backoffMs } = require('./codex');
 const { hintFor, micHint, turnFailureHint, usageLine, panelBounds } = require('./status');
@@ -14,10 +14,10 @@ const { createStore, createHistory } = require('./settings');
 const { createHotkey } = require('./hotkey');
 const { pathLength, inkThumbnail } = require('./ink');
 const { actionPoint, actionLabel, classifyReply, createActLoop, actGoalText, planGoalText } = require('./actions');
-const { LEVELS, LEVEL_NAMES, riskOf, decide, stepMatches, levelCommand, typeRefusal } = require('./policy');
+const { LEVELS, LEVEL_NAMES, riskOf, decide, stepMatches, levelCommand, typeRefusal, splitTasks } = require('./policy');
 const { MODES, MODE_IDS, modeFor, modeCommand } = require('./modes');
 const { createInput } = require('./input');
-const { AgentManager, validateAgentFolder, firstSentences } = require('./agents');
+const { AgentManager, validateAgentFolder, firstSentences, reviewIntent, gitDiff, reviewText } = require('./agents');
 const { teachIntent, isHowTo, teachCommand, createLesson, frameDiff, grayscale, shouldAutoCheck } = require('./teach');
 const vault = require('./vault');
 const { createEventLog, categorize, redactLog, localDate } = require('./events');
@@ -212,13 +212,13 @@ function buddyState() {
     acting: ['executing', 'settling', 'observing'].includes(act.state) || (act.state === 'awaiting' && act.action?.decision !== 'ask'),
     awaiting: act.state === 'awaiting' && act.action?.decision === 'ask',
     teaching: lesson.state !== 'off',
-    agents: agents ? agents.list().filter(t => t.status === 'running').length : 0,
+    agents: boardCounts().running, board: boardCounts(),
   };
 }
 function pushState() { toOverlays('state', buddyState()); }
 function caption(role, text, append = false) { if (text && overlaySettings(store.get()).captions) toOverlays('caption', { role, text, append }); }
 // What the overlays draw from the settings: Focus mode forces captions on (it has no voice).
-const overlaySettings = s => ({ captions: s.captions || s.mode === 'focus', alwaysShow: s.alwaysShow, access: s.access, mode: s.mode, badge: modeFor(s.mode).badge, motion: modeFor(s.mode).motion, buddyStyle: s.buddyStyle });
+const overlaySettings = s => ({ captions: s.captions || s.mode === 'focus', alwaysShow: s.alwaysShow, access: s.access, mode: s.mode, badge: modeFor(s.mode).badge, motion: modeFor(s.mode).motion, buddyStyle: s.buddyStyle, boardVisible: modeFor(s.mode).boardVisible });
 
 // The one way into the event log (src/events.js keeps only whitelisted counts and enums per type, so labels
 // and text in `data` never reach it). audit also logs; track only records (it is already logged elsewhere).
@@ -389,7 +389,10 @@ ipcMain.on('transcript', async (_e, { text, ms, error, micError, turn }) => {
     log(`reply to "${act.action.label}": ${reply}${early ? ' (press began before the proposal, not counted as yes)' : ''}`);
     if (reply === 'approve' && !early) return approveAction('voice');
     track('action', { outcome: 'rejected', by: reply === 'reject' ? 'voice' : 'moved-on', kind: act.action.kind, risky: !!act.action.risk?.risky, access: store.get().access });
+    const skip = reply === 'reject' && act.action.kind === 'task' && taskQueue.length; // "no" to one task of a batch: offer the next
     act.dispatch('reject'); endAct();
+    if (skip) return offerNextTask('Okay, skipped.');
+    taskQueue = [];
     if (reply === 'reject') return say('okay, cancelled');
   }
   const level = levelCommand(text), newMode = level ? null : modeCommand(text);
@@ -397,6 +400,7 @@ ipcMain.on('transcript', async (_e, { text, ms, error, micError, turn }) => {
   if (newMode) { toOverlays('ink-clear'); setBuddyMode(newMode, 'voice'); return say(`${MODES[newMode].name} mode.`); }
   const fact = vault.rememberIntent(text);
   if (fact) { toOverlays('ink-clear'); return rememberFact(fact); }
+  if (reviewIntent(text)) { toOverlays('ink-clear'); return reviewLastAgent(text, turn); }
   const screens = capture?.turn === turn ? await capture.promise : [];
   if (turn !== turnSeq) return;
   if (lesson.active()) return teachTurn(text, screens, turn);
@@ -410,7 +414,9 @@ ipcMain.on('transcript', async (_e, { text, ms, error, micError, turn }) => {
 async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
   currentScreens = screens;
   let offered = false; // an action went to the engine, to be proposed when its segment plays
-  const parser = new StreamParser();
+  const buddyMode = modeFor(store.get().mode);
+  if (mode === 'answer') taskQueue = []; // a new request: tasks of an earlier batch are no longer offered
+  const parser = new StreamParser({ maxTasks: mode === 'answer' ? buddyMode.maxTasks : 1 }); // Dev mode: several TASKs
   const t0 = Date.now();
   beginTurnStat(turn, mode, voiceStat?.turn === turn ? { transcriptMs: voiceStat.transcriptMs, start: voiceStat.start, category: voiceStat.category } : {});
   let first = true;
@@ -433,15 +439,18 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
       if (turnStat?.turn === turn) { turnStat.points += point ? 1 : 0; turnStat.marks += marks.length; }
       for (const m of marks) if (m.kind === 'spotlight' || m.kind === 'sketch') track('feature', { name: m.kind });
       let action = null, speech = s.text;
-      if (s.action && store.get().access === 'look') audit('action', { outcome: 'blocked', kind: s.action.kind, why: 'look only', reason: 'look', access: 'look', risky: !!s.action.risky });
-      else if (s.action) action = mapAction(s.action, screens, mode === 'act' || mode === 'act-plan' ? (opts.goal ?? act.goal) : text);
+      const goal = mode === 'act' || mode === 'act-plan' ? (opts.goal ?? act.goal) : text;
+      if (s.action && mode === 'review') log(`review: action ${s.action.kind} ignored`);
+      else if (s.action && store.get().access === 'look') audit('action', { outcome: 'blocked', kind: s.action.kind, why: 'look only', reason: 'look', access: 'look', risky: !!s.action.risky });
+      else if (s.action?.kind === 'tasks') action = taskBatch(s.action.tasks.map(t => mapAction(t, screens, goal)), goal);
+      else if (s.action) action = mapAction(s.action, screens, goal);
       if (action) { // under an approved plan: which plan step it says it is, and whether the answer re-planned
         action.step = parser.teach.filter(t => t.kind === 'step').pop() || null;
         action.replanned = parser.teach.some(t => t.kind === 'plan');
       }
       if (action?.kind === 'task' && agentFolderProblem()) { // kept, and offered again once a folder is chosen
-        pendingTask = action; action = null;
-        log(`agent task waits for a folder (${agentFolderProblem()}): ${pendingTask.title}`);
+        pendingTasks = [...(action.batch || [action]), ...taskQueue]; taskQueue = []; action = null;
+        log(`agent task${pendingTasks.length > 1 ? 's' : ''} wait${pendingTasks.length > 1 ? '' : 's'} for a folder (${agentFolderProblem()}): ${pendingTasks.map(t => t.title).join(', ')}`);
         speech = `${speech} Pick a folder for me to work in first.`.trim();
         openAgentCard();
       }
@@ -450,7 +459,8 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
     }
   };
   try {
-    const prompt = buildUserText(text, history.recent(10), screens, mode, opts.lesson, { access: store.get().access, style: modeFor(store.get().mode).styleLine });
+    const handoffs = mode === 'answer' && store.get().mode === 'dev' ? devHandoffs() : [];
+    const prompt = buildUserText(text, history.recent(10), screens, mode, opts.lesson, { access: store.get().access, style: buddyMode.styleLine, handoffs });
     const r = await brain.ask({ text: prompt, images: screens.map(s => s.url), onDelta: d => emit(parser.push(d)) });
     if (turn !== turnSeq) return;
     if (turnStat?.turn === turn) Object.assign(turnStat, { firstTokenMs: r.firstDeltaMs, totalMs: r.totalMs, model: brain.model, ended: true });
@@ -472,7 +482,7 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
     if (!firstTurnDone && r.text?.trim()) { firstTurnDone = true; broadcast('first-turn', { text }); }
     toEngine('speak-end', { turn });
     log(`answer (${r.status}, first token ${r.firstDeltaMs}ms, total ${r.totalMs}ms): ${r.text}`);
-    history.add({ user: mode === 'act' || mode === 'act-plan' ? `(continuing) ${opts.goal ?? act.goal}` : text || `(${mode})`, assistant: cleanSpeech(r.text || ''), at: new Date().toISOString() });
+    history.add({ user: mode === 'act' || mode === 'act-plan' ? `(continuing) ${opts.goal ?? act.goal}` : mode === 'review' ? opts.said || '(review)' : text || `(${mode})`, assistant: cleanSpeech(r.text || ''), at: new Date().toISOString() });
     sessionTurn(history.recent(1)[0]);
     broadcast('history', history.list());
   } catch (err) {
@@ -581,6 +591,7 @@ function proposeAction(a) {
   const unasked = a.decision !== 'ask';
   toOverlays('action-clear');
   if (kind === 'plan') overlays.get(displayId)?.win.webContents.send('plan-pending', { title: a.title, steps: a.steps });
+  else if (a.batch) overlays.get(displayId)?.win.webContents.send('plan-pending', { title: label.replace(/:.*?(?= · in |$)/, ''), steps: a.batch.map(t => t.title) });
   else overlays.get(displayId)?.win.webContents.send('action-pending', { kind, label: unasked ? `doing: ${label}` : label, auto: unasked, risky: risk.risky, x, y, x2, y2, notches, displayId });
   shortcut('Escape', true, () => abortAct('esc', 'stopped'));
   actProposedAt = Date.now();
@@ -614,6 +625,7 @@ function awaitApproval() {
   const level = store.get().access;
   const why = a.risk?.risky && (level === 'plan' || level === 'auto') ? `needs your OK (${a.risk.why}) · ` : '';
   if (a.kind === 'plan') caption('buddy', `Enter to run this plan (${a.steps.length} step${a.steps.length === 1 ? '' : 's'}) · Esc to cancel`);
+  else if (a.batch) caption('buddy', `Enter to start these ${a.batch.length} agents · Esc to cancel`);
   else if (a.kind === 'level') caption('buddy', `Enter to switch to ${a.name} · Esc to cancel`);
   else caption('buddy', `${why}Enter to do it (Buddy holds Enter and Esc until you answer) · Esc to cancel${typed}`);
   clearTimeout(actTimer);
@@ -645,7 +657,7 @@ function runAction(a) {
     case 'key': return input.keys(a.vks);
     case 'scroll': return input.scroll({ ...p, delta: -a.notches * 120 });
     case 'drag': return input.drag({ x1: p.x, y1: p.y, x2: a.at.to.physical.x, y2: a.at.to.physical.y });
-    case 'task': return startAgent(a);
+    case 'task': return a.batch ? Promise.all(a.batch.map(startAgent)) : startAgent(a);
     case 'plan': return Promise.resolve(); // approving it is all: the loop keeps it
     case 'level': setAccess(a.to, 'voice'); return Promise.resolve();
     default: return Promise.reject(new Error(`unknown action ${a.kind}`));
@@ -681,14 +693,18 @@ async function approveAction(by) {
   try { await runAction(a); } catch (err) {
     log(`action failed: ${err.message}`);
     if (!/^refused/.test(err.message)) track('action', { outcome: 'failed', kind: a.kind, risky: !!a.risk?.risky, access: store.get().access });
-    if (act.state === 'executing') { act.dispatch('abort'); endAct(); showHint(err.hint || "couldn't do that", 2500, true); }
+    if (act.state === 'executing') { taskQueue = []; act.dispatch('abort'); endAct(); showHint(err.hint || "couldn't do that", 2500, true); }
     return;
   } finally {
     if (escKey && act.active()) shortcut('Escape', true, () => abortAct('esc', 'stopped'));
   }
   if (!META_KINDS.has(a.kind)) sessionCount(a.kind === 'task' ? 'agents' : 'actions');
   if (!act.dispatch('executed', { result: a.kind === 'task' ? 'agent started' : 'done' })) return; // stopped while it ran
-  if (a.kind === 'task') { act.dispatch('settled'); act.dispatch('finish'); endAct(); setMode('idle'); return caption('buddy', `agent: started ${a.title}`); } // it runs in the background
+  if (a.kind === 'task') { // it runs in the background; a Dev mode batch offers its next task
+    act.dispatch('settled'); act.dispatch('finish'); endAct(); setMode('idle');
+    caption('buddy', a.batch ? `agents: started ${a.batch.map(t => t.title).join(', ')}` : `agent: started ${a.title}`);
+    return offerNextTask();
+  }
   if (a.kind === 'level') { act.dispatch('settled'); act.dispatch('finish'); endAct(); setMode('idle'); return say(`${LEVEL_NAMES[a.to]} on. Esc stops me any time.`); }
   if (a.kind === 'plan') log(`plan approved: ${a.title} (${a.steps.length} steps)`);
   if (act.state === 'capped') { log('act loop capped'); endAct(); return say(`I've done ${ACT_MAX} steps, want me to keep going?`); }
@@ -712,6 +728,7 @@ function endAct() {
 const ABORT_BY = { esc: 'esc', 'no answer in 60 s': 'timeout', 'hotkey press': 'hotkey', 'look only': 'level' };
 function abortAct(why, hint) {
   const was = act.state, a = act.action;
+  taskQueue = []; // Esc and every other stop end a Dev mode batch too
   if (act.dispatch('abort')) {
     log(`act loop aborted from ${was}: ${why}`);
     const asked = (was === 'proposed' || was === 'awaiting') && a?.decision === 'ask';
@@ -872,7 +889,7 @@ ipcMain.handle('lesson:stop', () => { if (lesson.state !== 'off') { lessonEvent(
 // action. Progress goes to captions (at most every 3 s, only while Buddy is idle) and the panel; the result
 // is spoken once Buddy is idle.
 const AGENT_CAPTION_MS = 3000;
-let pendingTask = null, agentCaptionAt = 0;
+let pendingTasks = null, taskQueue = [], agentCaptionAt = 0; // pendingTasks: waiting for a folder; taskQueue: a batch's next tasks
 const agentNews = [];
 const agentFolderProblem = (folder = store.get().agentFolder) => validateAgentFolder(folder, { home: app.getPath('home'), env: process.env });
 
@@ -891,24 +908,80 @@ function openAgentCard() {
   panel.webContents.send('panel-focus', 'agent');
 }
 
-// A folder was just chosen: offer the task that was waiting for one, like any other action.
-function reofferTask() {
-  if (!pendingTask || act.active() || listening) return;
-  const a = { ...pendingTask, folder: store.get().agentFolder, network: store.get().agentNetwork };
-  pendingTask = null;
+// Dev mode's TASK tags of one answer -> the action offered now; the rest wait in taskQueue (policy.splitTasks).
+function taskBatch(tasks, goal) {
+  const { first, rest } = splitTasks(tasks.filter(Boolean), store.get().access);
+  taskQueue = rest;
+  if (!first?.batch) return first;
+  const a = { ...first, goal, displayId: screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id };
+  a.label = actionLabel(a);
+  return a;
+}
+
+// Offers a task outside a model turn (a batch's next one, a waiting one, Retry) through the same policy.
+function offerTask(a, ask, tell) {
   a.label = actionLabel(a);
   proposeAction(a);
-  if (!act.active()) return; // blocked (Look only)
+  if (!act.active()) { taskQueue = []; return false; } // blocked (Look only)
   awaitApproval();
-  say(a.decision === 'ask' ? `Got it. Shall I start the agent on ${a.title}?` : `Got it. Starting the agent on ${a.title}.`);
+  say(a.decision === 'ask' ? ask : tell);
+  return true;
+}
+function offerNextTask(before = '') {
+  if (!taskQueue.length || act.active()) return before ? say(before) : null;
+  const a = taskQueue.shift();
+  offerTask(a, `${before} Next: shall I start the agent on ${a.title}?`.trim(), `${before} Next: starting the agent on ${a.title}.`.trim());
+}
+
+// A folder was just chosen: offer the task(s) that were waiting for one, like any other action.
+function reofferTask() {
+  if (!pendingTasks || act.active() || listening) return;
+  const list = pendingTasks.map(t => ({ ...t, folder: store.get().agentFolder, network: store.get().agentNetwork }));
+  pendingTasks = null;
+  const a = taskBatch(list, list[0].goal);
+  offerTask(a, a.batch ? `Got it. Shall I start these ${a.batch.length} agents?` : `Got it. Shall I start the agent on ${a.title}?`, `Got it. Starting the agent on ${a.title}.`);
+}
+
+// The board strip and the panel: running and queued now, done and failed since midnight.
+function boardCounts() {
+  const c = { running: 0, queued: 0, done: 0, failed: 0 }, today = new Date().setHours(0, 0, 0, 0);
+  for (const t of agents ? agents.list() : []) {
+    if (t.status === 'running' || t.status === 'queued') c[t.status]++;
+    else if ((t.status === 'done' || t.status === 'failed') && t.endedAt >= today) c[t.status]++;
+  }
+  return c;
+}
+
+// Dev mode: the newest agent handoffs for the work folder go into the turn, from the vault (the coordination
+// layer); without vault memory, from Buddy's own task list.
+function devHandoffs() {
+  const folder = store.get().agentFolder;
+  if (!folder) return [];
+  if (vaultRoot) return vault.agentHandoffs(vaultRoot, folder, 3);
+  return agents.list().filter(t => t.folder === folder && ['done', 'failed', 'cancelled'].includes(t.status)).slice(-3).reverse()
+    .map(t => ({ title: `${t.title} (${t.status})`, lines: [firstSentences(t.summary), t.files.length ? `Files changed (${t.filesChanged}): ${t.files.slice(0, 10).join(', ')}` : ''].filter(Boolean) }));
+}
+
+// "review the last agent's diff": a text-only MODE: review turn over the last finished task's changes. git is
+// only ever asked to read (gitDiff); outside a git repo the changed-file list stands in.
+const runGit = args => new Promise((resolve, reject) => execFile('git', args, { windowsHide: true, timeout: 10_000, maxBuffer: 4 << 20 }, (err, out) => (err ? reject(err) : resolve(out))));
+async function reviewLastAgent(said, turn) {
+  const t = agents.list().filter(x => x.status === 'done' || x.status === 'failed').sort((a, b) => a.endedAt - b.endedAt).pop();
+  if (!t) return say("There's no finished agent task to review yet.");
+  const diff = fs.existsSync(t.folder) ? await gitDiff(t.folder, runGit) : null;
+  if (turn !== turnSeq) return;
+  log(`review: ${t.id} (${diff == null ? 'changed-file list' : 'git diff'})`);
+  track('feature', { name: 'review' });
+  await runTurn(reviewText(t, diff), [], turn, 'review', { said });
 }
 
 const agentsTracked = new Set();
 function onAgentUpdate(u) {
-  if (u.status === 'running' && !agentsTracked.has(`${u.id}:start`)) { agentsTracked.add(`${u.id}:start`); track('agent', { phase: 'start', backend: 'codex' }); }
+  if (u.status === 'running' && !agentsTracked.has(`${u.id}:start`)) { agentsTracked.add(`${u.id}:start`); audit('agent', { phase: 'start', backend: u.backend }); }
   if (['done', 'failed', 'cancelled'].includes(u.status) && !agentsTracked.has(`${u.id}:end`)) {
     agentsTracked.add(`${u.id}:end`);
-    track('agent', { phase: 'end', outcome: u.status, durationMs: u.startedAt ? u.endedAt - u.startedAt : 0, filesChanged: u.filesChanged || 0, cancelled: u.status === 'cancelled', backend: 'codex' });
+    audit('agent', { phase: 'end', outcome: u.status, durationMs: u.startedAt ? u.endedAt - u.startedAt : 0, filesChanged: u.filesChanged || 0, cancelled: u.status === 'cancelled', backend: u.backend });
+    if (u.status !== 'cancelled' || u.startedAt) agentHandoff(u);
   }
   broadcast('agents', agents.list());
   pushState();
@@ -921,6 +994,13 @@ function onAgentUpdate(u) {
   flushAgentNews();
 }
 
+// Each finished task (done, failed, or cancelled after it started) leaves one new handoff note in the vault.
+function agentHandoff(u) {
+  if (!vaultRoot) return;
+  try { log(`vault write ${vault.writeAgentNote(vaultRoot, u)} ok (agent ${u.id})`); track('vault', { kind: 'agent', ok: true }); }
+  catch (err) { log(`vault write agent ${u.id} failed: ${err.message}`); track('vault', { kind: 'agent', ok: false }); }
+}
+
 // Speaks the next finished-agent line once Buddy is free (not listening, thinking, speaking or acting).
 function flushAgentNews() {
   if (!agentNews.length || mode !== 'idle' || listening || act.active()) return;
@@ -929,6 +1009,24 @@ function flushAgentNews() {
 
 ipcMain.handle('agents:list', () => agents.list());
 ipcMain.handle('agents:cancel', (_e, id) => { log(`agent ${id} cancel requested`); return agents.cancel(id); });
+ipcMain.handle('agents:open-folder', async (_e, id) => {
+  const t = agents.get(id);
+  if (!t) return { error: 'no such task' };
+  const error = await shell.openPath(t.folder);
+  return error ? { error } : {};
+});
+// Retry: the same instructions in the same folder, offered again through the access level like a new TASK.
+ipcMain.handle('agents:retry', (_e, id) => {
+  const t = agents.get(id);
+  if (!t || t.status === 'queued' || t.status === 'running' || !t.instructions) return { error: 'nothing to retry' };
+  if (store.get().access === 'look') return { error: 'Look only: Buddy never starts agents' };
+  if (act.active() || listening || mode !== 'idle') return { error: 'Buddy is busy, try again in a moment' }; // a turn may still propose its own action
+  log(`agent ${id} retry requested`);
+  taskQueue = [];
+  const a = { kind: 'task', title: t.title, instructions: t.instructions, folder: t.folder, network: t.network, goal: `retry the agent task ${t.title}`, displayId: screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id };
+  offerTask(a, `Retry ${t.title}? Press Enter to start it.`, `Retrying ${t.title}.`);
+  return {};
+});
 ipcMain.handle('agents:pick-folder', async () => {
   const current = store.get().agentFolder;
   pickingFolder = true;
@@ -1141,6 +1239,7 @@ function onSettingsChange(keys, s) {
   changeBy = null;
   if (has('captions') || has('alwaysShow') || has('access') || has('mode')) toOverlays('settings', overlaySettings(s));
   if (has('vaultMemory') || has('vaultPath')) loadVault();
+  if (has('agentMaxRunning')) agents.setMaxRunning(s.agentMaxRunning);
   if (has('launchAtLogin')) {
     const login = { path: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath, args: app.isPackaged ? [] : [ROOT] }; // portable exe runs from a temp copy
     app.setLoginItemSettings({ ...login, openAtLogin: s.launchAtLogin });
@@ -1265,6 +1364,7 @@ async function runSelftest() {
 // the panel's settings:set first, BUDDY_SNAPSHOT_PREVIEW=1 plays the voice preview and
 // BUDDY_SNAPSHOT_THEME=light renders the light theme into <name>-light.png. BUDDY_SNAPSHOT_EVENTS=1 seeds
 // sample events for the Insights tab, BUDDY_SNAPSHOT_EXPORT=<file.zip> writes the diagnostics zip there.
+// BUDDY_SNAPSHOT_AGENTS=1 fills the task board with samples and adds panel-tasks-end.png (scrolled down).
 const SNAPSHOT_LIGHT = process.env.BUDDY_SNAPSHOT_THEME === 'light';
 const PANEL_TABS = ['home', 'tasks', 'insights', 'settings'];
 let panelPrepared = null;
@@ -1280,7 +1380,8 @@ const SNAPSHOTS = [['onboarding', async () => {
   await win.loaded;
   log(`snapshot onboarding codex step: ${await win.webContents.executeJavaScript("document.querySelector('#step-codex .icon').className + ' | ' + document.getElementById('codex-detail').textContent")}`);
   return win;
-}], ...PANEL_TABS.map(t => [`panel-${t}`, () => snapshotPanel(t)])];
+}], ...PANEL_TABS.map(t => [`panel-${t}`, () => snapshotPanel(t)]),
+  ...(process.env.BUDDY_SNAPSHOT_AGENTS ? [['panel-tasks-end', async () => { await snapshotPanel('tasks'); await panel.webContents.executeJavaScript("document.getElementById('agent-tasks').scrollTop = 1e6"); return panel; }]] : [])];
 async function preparePanelSnapshot() {
   await panelLoaded;
   await refreshUsage().catch(() => {});
@@ -1289,11 +1390,15 @@ async function preparePanelSnapshot() {
   if (set) log(`snapshot settings:set -> ${JSON.stringify(await panel.webContents.executeJavaScript(`window.buddy.invoke('settings:set', ${JSON.stringify(JSON.parse(set))})`))}`);
   if (process.env.BUDDY_SNAPSHOT_AGENTS) { // sample task list, to check its rendering
     const now = Date.now();
-    panel.webContents.send('agents', [
-      { id: 's1', title: 'rename trip photos', folder: 'D:\\Photos', status: 'done', startedAt: now - 64_000, endedAt: now - 41_000, last: '', summary: 'Renamed 214 photos with the date first and kept scripts/rename.ps1.' },
-      { id: 's2', title: 'fix failing tests', folder: 'D:\\code\\app', status: 'running', startedAt: now - 19_000, endedAt: null, last: 'running npm test', summary: '' },
-      { id: 's3', title: 'clean up csv exports', folder: 'D:\\data', status: 'queued', startedAt: null, endedAt: null, last: 'queued', summary: '' },
-    ]);
+    const sample = [
+      { id: 's1', title: 'rename trip photos', folder: 'D:\\Photos', status: 'done', startedAt: now - 64_000, endedAt: now - 41_000, last: '', summary: 'Renamed 214 photos with the date first and kept scripts/rename.ps1.', files: ['scripts\\rename.ps1', 'README.md'], filesChanged: 2 },
+      { id: 's2', title: 'fix failing tests', folder: 'D:\\code\\app', status: 'running', startedAt: now - 19_000, endedAt: null, last: 'running npm test', summary: '', files: [], filesChanged: 0 },
+      { id: 's3', title: 'update the changelog', folder: 'D:\\code\\app', status: 'running', startedAt: now - 7_000, endedAt: null, last: 'edited 1 file', summary: '', files: ['CHANGELOG.md'], filesChanged: 1 },
+      { id: 's4', title: 'clean up csv exports', folder: 'D:\\data', status: 'queued', startedAt: null, endedAt: null, last: 'queued', summary: '', files: [], filesChanged: 0 },
+      { id: 's5', title: 'download the reports', folder: 'D:\\data', status: 'failed', startedAt: now - 300_000, endedAt: now - 290_000, last: 'failed: network is off for agents', summary: '', files: [], filesChanged: 0 },
+      { id: 's6', title: 'tidy the notes folder', folder: 'D:\\notes', status: 'cancelled', startedAt: now - 900_000, endedAt: now - 880_000, last: 'Buddy was closed', summary: '', files: [], filesChanged: 0 },
+    ].map(t => ({ backend: 'codex', ...t }));
+    await panel.webContents.executeJavaScript(`setTasks(${JSON.stringify(sample)}); expandTask('s1');`);
   }
   if (process.env.BUDDY_SNAPSHOT_LESSON) { // sample lesson, to check the Lesson card
     const steps = ['Click the status filter', 'Choose Open', 'Check that only open orders show'];
@@ -1359,7 +1464,7 @@ if (primary) app.whenReady().then(async () => {
   store.on('change', onSettingsChange);
 
   input = createInput({ log });
-  agents = new AgentManager({ log });
+  agents = new AgentManager({ log, keep: 50, maxRunning: settings.agentMaxRunning, file: SNAPSHOT ? null : path.join(app.getPath('userData'), 'agents.json') });
   agents.on('update', onAgentUpdate);
   agents.on('line', (t, line) => log(`agent ${t.id} | ${line.length > 400 ? `${line.slice(0, 400)}…` : line}`));
   createEngine();

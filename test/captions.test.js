@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { wrapLines, buddyWanted } = require('../src/overlay/text');
+const { wrapLines, buddyWanted, boardText } = require('../src/overlay/text');
 
 const measure = s => s.length * 7;
 
@@ -37,4 +37,13 @@ test('buddyWanted: transient buddy hides when idle and quiet, shows when busy', 
   assert.strictEqual(buddyWanted({ ...base, lesson: true }), true, 'stays while a lesson runs');
   assert.strictEqual(buddyWanted({ ...base, quietSince: 9500 }), true, 'holds for 1 s after going quiet');
   assert.strictEqual(buddyWanted({ ...base, quietSince: 8900 }), false);
+});
+
+test('boardText: the agent strip while a task runs, and always in Dev mode while tasks exist', () => {
+  assert.strictEqual(boardText({ running: 2, queued: 0, done: 1, failed: 0 }, false), '⚙ 2 running · 1 done');
+  assert.strictEqual(boardText({ running: 1, queued: 2, done: 0, failed: 1 }, false), '⚙ 1 running · 2 queued · 1 failed');
+  assert.strictEqual(boardText({ running: 0, queued: 0, done: 3, failed: 0 }, false), '');
+  assert.strictEqual(boardText({ running: 0, queued: 0, done: 3, failed: 0 }, true), '⚙ 3 done');
+  assert.strictEqual(boardText({ running: 0, queued: 0, done: 0, failed: 0 }, true), '');
+  assert.strictEqual(boardText(null, true), '');
 });

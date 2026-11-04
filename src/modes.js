@@ -3,7 +3,8 @@
 const { command } = require('./policy');
 
 // styleLine goes into every turn as "Style: ...". voice false: captions only. motion 'minimal': no flights.
-// lessonOnHowTo: a how-to question starts a lesson. maxTasks / boardVisible are for the agent board (Task 5).
+// lessonOnHowTo: a how-to question starts a lesson. maxTasks: TASK tags one answer may carry; boardVisible: the
+// agent strip by the buddy shows whenever there are tasks, not only while one runs.
 const MODES = {
   buddy: {
     id: 'buddy', name: 'Buddy', badge: 'B', voice: true, motion: 'full', lessonOnHowTo: false, maxTasks: 1, boardVisible: false,
@@ -15,7 +16,7 @@ const MODES = {
   },
   dev: {
     id: 'dev', name: 'Dev', badge: 'D', voice: true, motion: 'full', lessonOnHowTo: false, maxTasks: 3, boardVisible: true,
-    styleLine: 'dev: technical and terse; prefer delegating real work (scripts, code edits, research in the work folder) to a background agent; short status updates.',
+    styleLine: 'dev: technical and terse; prefer delegating real work (scripts, code edits, research in the work folder) to background agents, up to 3 independent TASKs at once; short status updates.',
   },
   focus: {
     id: 'focus', name: 'Focus', badge: 'F', voice: false, motion: 'minimal', lessonOnHowTo: false, maxTasks: 1, boardVisible: false,

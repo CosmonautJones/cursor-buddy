@@ -176,6 +176,86 @@ ${bullets(followUps, 'None.')}
 `;
 }
 
+// ---------- agent task handoffs ----------
+const one = (x, max) => sanitizeText(x, max).replace(/\s*\n\s*/g, ' ');
+const folderName = folder => String(folder || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || '';
+const duration = ms => { const s = Math.max(0, Math.round((ms || 0) / 1000)); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`; };
+const NOTE_STATUS = { done: 'completed', failed: 'failed', cancelled: 'cancelled' };
+
+// One finished agent task (done, failed, or cancelled after it started) as a handoff in the Handoff Template
+// shape. Only the folder's name goes in, never its path; every free-text field is sanitized.
+function agentNote(task, end = new Date(task.endedAt || Date.now())) {
+  const title = one(task.title, 80) || 'task', where = one(folderName(task.folder), 80) || 'the work folder';
+  const files = (task.files || []).map(f => one(f, 120)).filter(Boolean).slice(0, 20);
+  const count = Math.max(task.filesChanged || 0, files.length);
+  const agent = task.backend && task.backend !== 'codex' ? `Cursor Buddy (${one(task.backend, 30)})` : 'Cursor Buddy (codex exec)';
+  const problem = task.status !== 'done' && task.last ? `- Problem: ${one(task.last, 200)}` : '- None recorded.';
+  return `---
+type: ai-handoff
+created: ${day(end)} ${clock(end)} ${tz(end)}
+agent: ${agent}
+model: ${task.backend && task.backend !== 'codex' ? one(task.backend, 30) : 'codex exec'}
+project: Cursor Buddy
+status: ${NOTE_STATUS[task.status] || 'completed'}
+---
+
+# Cursor Buddy — Agent task — ${title}
+
+## Scope
+- Objective: background agent task "${title}"
+- Work folder: ${where}
+- Owned territory/files: files inside the work folder only (sandboxed agent)
+- Explicit non-goals: no transcripts, screenshots, credentials or full paths are stored
+
+## Actions and artifacts
+- Status: ${task.status}
+- Duration: ${duration(task.startedAt ? (task.endedAt || end.getTime()) - task.startedAt : 0)}
+- Files changed (${count}): ${files.length ? files.join(', ') : 'none reported'}
+- Summary: ${one(task.summary, 1200) || 'no summary'}
+
+## Decisions and risks
+${problem}
+
+## Next authorized action
+- Next: review the changes in ${where}
+
+## Canonical links
+- [[${BRAIN_NOTE.replace(/\.md$/, '')}|Shared Agent Brain]]
+- [[${PROFILE_NOTE.replace(/\.md$/, '')}|Cursor Buddy profile]]
+`;
+}
+
+// Writes a finished task's handoff (never overwriting a note) and returns its file name.
+function writeAgentNote(root, task, end = new Date(task.endedAt || Date.now())) {
+  return writeSession(root, agentNote(task, end), end, `agent ${one(task.title, 50) || 'task'}`);
+}
+
+// {title, status, folder, lines} from an agent handoff note (agentNote's shape), or null.
+function parseAgentNote(text) {
+  const s = String(text || '');
+  const get = re => (re.exec(s)?.[1] || '').trim();
+  const title = get(/^# Cursor Buddy — Agent task — (.+)$/m);
+  if (!title) return null;
+  const summary = get(/^- Summary: (.+)$/m), files = get(/^- (Files changed \(\d+\): .+)$/m);
+  return { title, status: get(/^- Status: (\S+)/m), folder: get(/^- Work folder: (.+)$/m), lines: [summary, files].filter(Boolean).map(l => (l.length > 200 ? `${l.slice(0, 199)}…` : l)) };
+}
+
+// The newest n agent handoffs for the work folder `folder` (matched by its name), newest first: [{title, lines}].
+// Reads at most `scan` of the newest agent notes.
+function agentHandoffs(root, folder, n = 3, scan = 20) {
+  const want = folderName(folder).toLowerCase();
+  if (!want) return [];
+  let names = [];
+  try { names = fs.readdirSync(safePath(root, HANDOFFS)); } catch { return []; }
+  const out = [];
+  for (const name of names.filter(x => / Cursor Buddy - agent .+\.md$/.test(x)).sort().reverse().slice(0, scan)) {
+    const note = parseAgentNote(readNote(root, `${HANDOFFS}/${name}`));
+    if (note && note.folder.toLowerCase() === want) out.push({ title: `${name.slice(0, 15).replace(/^(\d{4}-\d\d-\d\d) (\d\d)(\d\d)$/, '$1 $2:$3')} ${note.title} (${note.status})`, lines: note.lines });
+    if (out.length >= n) break;
+  }
+  return out;
+}
+
 // ---------- session summary ----------
 const countsText = c => `${c.turns} questions, ${c.actions} screen actions, ${c.agents} agent tasks, ${c.lessons} lessons`;
 const countsLine = c => `Counts: ${countsText(c)}.`;
@@ -253,7 +333,7 @@ function writeSession(root, note, now = new Date(), kind = 'session') {
 }
 
 module.exports = {
-  resolveVault, safePath, looksSecret, sanitizeText, noteName, uniqueName, rememberIntent, memoryBlock, sessionNote,
+  resolveVault, safePath, looksSecret, sanitizeText, noteName, uniqueName, rememberIntent, memoryBlock, sessionNote, agentNote, writeAgentNote, parseAgentNote, agentHandoffs,
   summaryPrompt, parseSummary, fallbackSummary, countsLine, readMemory, ensureProfile, remember, writeSession,
   PROFILE_NOTE, CONTEXT_NOTE, HANDOFFS, MEMORY_HEADER,
 };

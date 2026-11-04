@@ -24,7 +24,17 @@
     return now - quietSince < 1000;
   }
 
+  // The agent strip by the buddy: '⚙ 2 running · 1 queued · 1 done'. Shown while a task runs, and in Dev mode
+  // (boardVisible) whenever there are tasks; '' when hidden. board: counts {running, queued, done, failed}.
+  function boardText(board, boardVisible) {
+    const b = board || {}, n = k => Number(b[k]) || 0;
+    if (!n('running') && !(boardVisible && (n('queued') || n('done') || n('failed')))) return '';
+    const parts = [['running', 'running'], ['queued', 'queued'], ['done', 'done'], ['failed', 'failed']].filter(([k]) => n(k)).map(([k, w]) => `${n(k)} ${w}`);
+    return `⚙ ${parts.join(' · ')}`;
+  }
+
   globalThis.wrapLines = wrapLines;
   globalThis.buddyWanted = buddyWanted;
-  if (typeof module !== 'undefined') module.exports = { wrapLines, buddyWanted };
+  globalThis.boardText = boardText;
+  if (typeof module !== 'undefined') module.exports = { wrapLines, buddyWanted, boardText };
 })();

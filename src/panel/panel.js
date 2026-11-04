@@ -57,6 +57,7 @@ function renderSettings() {
   $('agent-folder').textContent = settings.agentFolder || 'not set';
   $('agent-folder').title = settings.agentFolder || '';
   $('agent-folder').classList.toggle('unset', !settings.agentFolder);
+  $('agentMaxRunning').value = String(settings.agentMaxRunning || 2);
   $('speed').value = settings.speed;
   $('speed-val').textContent = `${Number(settings.speed).toFixed(2)}x`;
   for (const r of document.querySelectorAll('input[name=hotkey]')) r.checked = r.value === settings.hotkey;
@@ -69,26 +70,58 @@ function renderHistory(items) {
   $('history').replaceChildren(...(recent.length ? recent.map(h => li(`you: ${h.user}`, h.assistant)) : [Object.assign(document.createElement('li'), { className: 'empty', textContent: '(•‿•) nothing yet' })]));
 }
 
-// Agent tasks: status chip, elapsed time, last progress line and Cancel while queued or running.
+// Agent task board: groups Running · Queued · Done · Failed / cancelled, newest first. Each task: status chip,
+// title, folder, elapsed time, last line and its actions; View summary expands the summary and changed files.
 const elapsed = t => { const s = Math.max(0, Math.round(((t.endedAt || Date.now()) - (t.startedAt || Date.now())) / 1000)); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`; };
-function renderTasks() {
-  const items = tasks.slice().reverse().map(t => {
-    const li = document.createElement('li');
-    li.innerHTML = '<span class="chip"></span><span class="title"></span><span class="side"></span><span class="last"></span>';
-    li.querySelector('.chip').textContent = t.status; li.querySelector('.chip').classList.add(t.status);
-    li.querySelector('.title').textContent = t.title; li.querySelector('.title').title = t.folder;
-    li.querySelector('.last').textContent = t.status === 'done' && t.summary ? t.summary : t.last;
-    const side = li.querySelector('.side');
-    if (t.startedAt) side.append(Object.assign(document.createElement('span'), { className: 'muted', textContent: `${elapsed(t)} ` }));
-    if (t.status === 'queued' || t.status === 'running') {
-      const b = Object.assign(document.createElement('button'), { textContent: 'Cancel' });
-      b.onclick = () => buddy.invoke('agents:cancel', t.id);
-      side.append(b);
-    }
-    return li;
-  });
-  $('agent-tasks').replaceChildren(...(items.length ? items : [Object.assign(document.createElement('li'), { className: 'empty', textContent: '(•‿•) no agent tasks yet. Ask Buddy for code, file or script work.' })]));
+const folderName = f => String(f || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop();
+const GROUPS = [['running', 'Running', s => s === 'running'], ['queued', 'Queued', s => s === 'queued'], ['done', 'Done', s => s === 'done'], ['ended', 'Failed / cancelled', s => s === 'failed' || s === 'cancelled']];
+const expanded = new Set();
+const el = (tag, className, text) => Object.assign(document.createElement(tag), className ? { className } : {}, text != null ? { textContent: text } : {});
+function taskButton(label, fn) { const b = el('button', '', label); b.onclick = fn; return b; }
+function taskItem(t) {
+  const li = el('li', `task ${t.status}`);
+  const head = el('div', 'head');
+  head.append(el('span', `chip ${t.status}`, t.status), Object.assign(el('span', 'title', t.title), { title: t.title }), el('span', 'time muted', t.startedAt ? elapsed(t) : ''));
+  const ended = !['queued', 'running'].includes(t.status);
+  const meta = [folderName(t.folder), t.filesChanged ? `${t.filesChanged} file${t.filesChanged === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ');
+  li.append(head, Object.assign(el('div', 'last', t.status === 'done' && t.summary ? t.summary : t.last), { title: t.folder }));
+  const acts = el('div', 'acts');
+  acts.append(el('span', 'meta', meta));
+  if (!ended) acts.append(taskButton('Cancel', () => buddy.invoke('agents:cancel', t.id)));
+  if (t.status !== 'queued') acts.append(taskButton('Open folder', () => buddy.invoke('agents:open-folder', t.id)));
+  if (ended) {
+    acts.append(taskButton(expanded.has(t.id) ? 'Hide summary' : 'View summary', () => { expanded.has(t.id) ? expanded.delete(t.id) : expanded.add(t.id); renderTasks(); }));
+    acts.append(taskButton('Retry', async () => { const r = await buddy.invoke('agents:retry', t.id).catch(err => ({ error: err.message })); $('board-sum').textContent = r?.error || 'retry offered: Enter to start'; }));
+  }
+  li.append(acts);
+  if (ended && expanded.has(t.id)) {
+    const d = el('div', 'detail');
+    d.append(el('p', '', t.summary || (t.status === 'done' ? 'No summary.' : t.last)));
+    d.append(el('div', 'muted', t.files?.length ? `Changed files${t.filesChanged > t.files.length ? ` (first ${t.files.length} of ${t.filesChanged})` : ''}:` : 'No changed files reported.'));
+    if (t.files?.length) { const ul = el('ul', 'files'); for (const f of t.files) ul.append(el('li', '', f)); d.append(ul); }
+    li.append(d);
+  }
+  return li;
 }
+function renderTasks() {
+  const newest = tasks.slice().reverse();
+  const groups = GROUPS.map(([id, name, match]) => [id, name, newest.filter(t => match(t.status))]).filter(([, , list]) => list.length);
+  $('board-sum').textContent = ['running', 'queued', 'done', 'failed', 'cancelled'].map(s => [s, tasks.filter(t => t.status === s).length]).filter(([, n]) => n).map(([s, n]) => `${n} ${s}`).join(' · ');
+  if (!groups.length) {
+    const empty = el('div', 'empty-state');
+    empty.append(el('div', 'mascot big', '(•‿•)⚙'), el('div', '', 'no agent tasks yet'), el('div', 'muted note', 'Ask Buddy for code, file or script work in your folder. In Dev mode it can start up to three at once.'));
+    return $('agent-tasks').replaceChildren(empty);
+  }
+  $('agent-tasks').replaceChildren(...groups.map(([id, name, list]) => {
+    const g = el('section', `group ${id}`);
+    g.append(el('h3', '', `${name} · ${list.length}`));
+    const ol = el('ol'); ol.append(...list.map(taskItem)); g.append(ol);
+    return g;
+  }));
+}
+// For main's snapshots: a sample board, and a task shown expanded.
+window.setTasks = list => { tasks = list; renderTasks(); };
+window.expandTask = id => { expanded.add(id); renderTasks(); };
 setInterval(() => { if (tasks.some(t => t.status === 'running')) renderTasks(); }, 1000);
 
 // The current lesson's checklist: done steps ticked, the current one highlighted.
@@ -204,6 +237,7 @@ for (const k of ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'agentNetwor
 $('access').onchange = e => save({ access: e.target.value });
 $('mode').onchange = e => save({ mode: e.target.value });
 $('buddyStyle').onchange = e => save({ buddyStyle: e.target.value });
+$('agentMaxRunning').onchange = e => save({ agentMaxRunning: Number(e.target.value) });
 for (const r of document.querySelectorAll('input[name=hotkey]')) r.onchange = e => save({ hotkey: e.target.value });
 $('preview').onclick = async () => {
   $('preview').disabled = true; $('preview').textContent = 'Speaking…';

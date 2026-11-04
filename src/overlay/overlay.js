@@ -8,12 +8,12 @@ const OFFSET = { x: 22, y: 18 };
 const REST = 0; // pointer angle at rest: tip up-left, like the system cursor
 
 let dpr = 1, cursor = null, mode = 'idle', level = 0, levels = new Array(5).fill(0), hint = '';
-let flags = {}; // {blocked, acting, awaiting, teaching, agents} from main's 'state'
+let flags = {}; // {blocked, acting, awaiting, teaching, agents, board} from main's 'state'
 // Buddy body position/rotation; animates between "follow cursor" and "at target".
 const body = { x: -100, y: -100, angle: REST, scale: 1, visible: false, fade: 1 };
 let flight = null;   // {from, to, ctrl, t0, dur, back, fade}
 let target = null;   // {x, y, label}
-let settings = { captions: true, alwaysShow: true, access: 'ask', mode: 'buddy', badge: 'B', motion: 'full', buddyStyle: 'cursor' };
+let settings = { captions: true, alwaysShow: true, access: 'ask', mode: 'buddy', badge: 'B', motion: 'full', buddyStyle: 'cursor', boardVisible: false };
 let plan = null;     // {title, steps, t0} while a plan waits for its one approval (Ask once per task)
 let caption = null;  // {role, text, updatedAt}
 let lesson = null;   // {state, goal, step, total, title, done[]} while a lesson runs
@@ -33,7 +33,7 @@ buddy.on('cursor', c => { cursor = c; });
 buddy.on('state', s => {
   if (s.mode === 'idle' && mode !== 'idle') idleAt = performance.now();
   mode = s.mode; hint = s.hint || '';
-  flags = { blocked: !!s.blocked, acting: !!s.acting, awaiting: !!s.awaiting, teaching: !!s.teaching, agents: s.agents || 0 };
+  flags = { blocked: !!s.blocked, acting: !!s.acting, awaiting: !!s.awaiting, teaching: !!s.teaching, agents: s.agents || 0, board: s.board || null };
 });
 buddy.on('settings', s => { settings = { ...settings, ...s }; if (!settings.alwaysShow && bodyAlpha === 1 && mode === 'idle') bodyAlpha = 0; });
 buddy.on('caption', c => {
@@ -293,6 +293,21 @@ function planCard(x, y, now, alpha) {
   g.restore();
 }
 
+// The agent strip ('⚙ 2 running · 1 done'): a small ink pill above the buddy, gear in the accent color.
+function boardPill(text, alpha) {
+  g.save(); g.globalAlpha = alpha; g.font = MONO(11);
+  const gear = text.slice(0, 1), rest = text.slice(1), w = g.measureText(text).width + 16, h = 20;
+  const bx = Math.max(8, Math.min(buddyBox.x + 14, innerWidth - 8 - w)), by = Math.max(8, buddyBox.y - h - 2);
+  window.buddyBoardRect = { x: bx, y: by, w, h };
+  g.shadowColor = T.shadow; g.shadowBlur = 6; g.shadowOffsetY = 2;
+  g.fillStyle = T.plate; g.beginPath(); g.roundRect(bx, by, w, h, h / 2); g.fill();
+  g.shadowColor = 'transparent'; g.strokeStyle = 'rgba(249,249,249,0.5)'; g.lineWidth = 1.2; g.stroke();
+  g.textBaseline = 'middle';
+  g.fillStyle = T.accent; g.fillText(gear, bx + 8, by + h / 2 + 1);
+  g.fillStyle = T.paper; g.fillText(rest, bx + 8 + g.measureText(gear).width, by + h / 2 + 1);
+  g.restore();
+}
+
 // ---------- the character ----------
 // Motifs from the cursor set, drawn on the ring at the pointer's top right (or the plate's corner).
 function busyArc(cx, cy, r, now, w = 3) { // 'busy': a dark ring with a sweeping accent arc
@@ -402,9 +417,10 @@ function draw(now) {
   const capA = captionAlpha(now);
   if (caption && capA <= 0 && mode === 'idle') caption = null;
   // Transient buddy: fade in fast (~150 ms) when a turn starts, out (~300 ms) 1 s after it is fully quiet.
-  const busy = mode !== 'idle' || target || flight || capA > 0 || hint || lesson || plan;
+  const strip = boardText(flags.board, settings.boardVisible); // shown while agents run (and in Dev mode while tasks exist)
+  const busy = mode !== 'idle' || target || flight || capA > 0 || hint || lesson || plan || strip;
   if (busy) quietSince = now;
-  const wanted = buddyWanted({ alwaysShow: settings.alwaysShow, mode, target, flight, caption: capA > 0, hint, lesson: !!lesson || !!plan, quietSince, now });
+  const wanted = buddyWanted({ alwaysShow: settings.alwaysShow, mode, target, flight, caption: capA > 0, hint, lesson: !!lesson || !!plan || !!strip, quietSince, now });
   bodyAlpha = wanted ? Math.min(1, bodyAlpha + dt / 150) : Math.max(0, bodyAlpha - dt / 300);
   if (!body.visible || bodyAlpha <= 0) return;
   const { x, y } = body;
@@ -415,6 +431,7 @@ function draw(now) {
   if (plan) planCard(x, y, now, alpha);
   const state = buddyFaces.buddyState({ mode, ...flags, pointing: !!target });
   drawCharacter(state, now, alpha);
+  if (strip && !plan && !target && (!flight || flight.done)) boardPill(strip, alpha);
   if (target && (!flight || flight.done)) {
     if (target.step) { reserve('point-badge', { x: x - 29, y: y - 29, w: 22, h: 22 }); badge(x - 18, y - 18, target.step); }
     const text = target.step && target.label ? `${target.step} · ${target.label}` : target.label;

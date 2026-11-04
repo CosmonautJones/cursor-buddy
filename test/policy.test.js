@@ -93,3 +93,24 @@ test('credentialLike and typeRefusal', () => {
   assert.match(typeRefusal(null, { label: 'type into Password' }), /credential/);
   assert.strictEqual(typeRefusal(null, { label: "type 'hello'", goal: 'write hello', text: 'hello' }), null);
 });
+
+test('splitTasks: Ask once per task batches the safe tasks; risky ones and other levels go one by one', () => {
+  const { splitTasks } = require('../src/policy');
+  const t = (title, risky) => ({ kind: 'task', title, instructions: 'x', folder: 'D:/w', network: false, ...(risky && { risky: true }) });
+  const tasks = [t('fix tests'), t('prune logs', true), t('lint')];
+  const plan = splitTasks(tasks, 'plan');
+  assert.deepStrictEqual(plan.first.batch.map(x => x.title), ['fix tests', 'lint']);
+  assert.strictEqual(plan.first.kind, 'task');
+  assert.strictEqual(plan.first.title, '2 agent tasks');
+  assert.strictEqual(plan.first.folder, 'D:/w');
+  assert.deepStrictEqual(plan.rest.map(x => x.title), ['prune logs']);
+  for (const level of ['ask', 'auto', 'look']) {
+    const r = splitTasks(tasks, level);
+    assert.deepStrictEqual([r.first.title, ...r.rest.map(x => x.title)], ['fix tests', 'prune logs', 'lint'], level);
+    assert.ok(!r.first.batch);
+  }
+  const lone = splitTasks([t('fix tests'), t('delete cache')], 'plan'); // the local heuristic flags "delete": one safe task is no batch
+  assert.deepStrictEqual([lone.first.title, lone.rest.map(x => x.title)], ['fix tests', ['delete cache']]);
+  assert.deepStrictEqual(splitTasks([], 'ask'), { first: null, rest: [] });
+  assert.strictEqual(tasks.length, 3); // input untouched
+});

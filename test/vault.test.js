@@ -164,3 +164,39 @@ test('remember and writeSession: profile created once, facts appended, secrets r
   assert.deepStrictEqual(fs.readFileSync(path.join(root, '00-Start Here/Current Context.md')), before);
   assert.deepStrictEqual(fs.readdirSync(path.join(root, '04-Memory')), []);
 });
+
+test('agentNote: Handoff Template shape, folder name only, sanitized, written with wx; agentHandoffs reads them back', () => {
+  const root = skeleton();
+  const end = new Date(2026, 10, 4, 14, 5);
+  const task = {
+    id: 'a1', title: 'fix [[tests]]', folder: 'D:\\code\\my app\\', status: 'done', startedAt: end.getTime() - 83_000, endedAt: end.getTime(),
+    summary: 'Fixed two failing tests.\nAPI_KEY=sk-abcdefghijklmnop1234', files: ['src\\a.js', 'test\\a.test.js'], filesChanged: 2, backend: 'codex', last: 'done',
+  };
+  const note = V.agentNote(task);
+  for (const want of ['type: ai-handoff', 'agent: Cursor Buddy (codex exec)', 'project: Cursor Buddy', 'status: completed', '# Cursor Buddy — Agent task — fix tests',
+    '- Work folder: my app', '- Duration: 1m 23s', '- Files changed (2): src\\a.js, test\\a.test.js', '- Summary: Fixed two failing tests.', '- Next: review the changes in my app', '## Scope', '## Next authorized action'])
+    assert.ok(note.includes(want), want);
+  assert.ok(!note.includes('D:\\code') && !note.includes('sk-abc') && !note.includes('[[tests'), 'no path, secret or injected link');
+  const failed = V.agentNote({ ...task, status: 'failed', last: 'failed: usage limit reached', summary: '', files: [] });
+  assert.match(failed, /status: failed/);
+  assert.match(failed, /- Problem: failed: usage limit reached/);
+  assert.match(failed, /- Files changed \(2\): none reported/);
+  assert.match(V.agentNote({ ...task, status: 'cancelled', backend: 'claude' }), /agent: Cursor Buddy \(claude\)\n.*\n.*\nstatus: cancelled/);
+
+  const name = V.writeAgentNote(root, task);
+  assert.strictEqual(name, '2026-11-04 1405 Cursor Buddy - agent fix tests.md');
+  assert.strictEqual(fs.readFileSync(path.join(root, '02-Shared Work/Handoffs', name), 'utf8'), note);
+  const again = V.writeAgentNote(root, { ...task, status: 'failed', last: 'failed: usage limit reached', summary: '', files: [] });
+  assert.strictEqual(again, '2026-11-04 1405 Cursor Buddy - agent fix tests (2).md'); // a second note never overwrites the first
+  V.writeSession(root, V.agentNote({ ...task, title: 'other folder', folder: 'D:\\elsewhere' }), new Date(2026, 10, 4, 15, 0), 'agent other folder');
+  fs.writeFileSync(path.join(root, '02-Shared Work/Handoffs/2026-11-04 1600 Claude Code - agent work.md'), '# not ours');
+  const back = V.agentHandoffs(root, 'D:\\code\\My App');
+  assert.strictEqual(back.length, 2);
+  assert.match(back[0].title, /^2026-11-04 14:05 fix tests \((failed|done)\)$/);
+  assert.deepStrictEqual(V.agentHandoffs(root, 'D:\\code\\my app').find(h => /done/.test(h.title)).lines, ['Fixed two failing tests.', 'Files changed (2): src\\a.js, test\\a.test.js']);
+  assert.strictEqual(V.agentHandoffs(root, 'D:\\code\\my app', 1).length, 1);
+  assert.deepStrictEqual(V.agentHandoffs(root, ''), []);
+  assert.deepStrictEqual(V.agentHandoffs(path.join(root, 'missing'), 'my app'), []);
+  assert.strictEqual(V.parseAgentNote('# something else'), null);
+  fs.rmSync(root, { recursive: true, force: true });
+});

@@ -1,6 +1,8 @@
 // Codex agents: real work (code edits, commands, folder research, scripts) runs in a background
 // `codex exec`, sandboxed to the folder the user picked. ChatGPT sign-in only, never an API key.
-// buildExecArgs, agentPrompt, parseEvent and validateAgentFolder are pure and unit tested.
+// buildExecArgs, agentPrompt, parseEvent and validateAgentFolder are pure and unit tested. The manager talks to
+// a backend object only (codexBackend below), so another CLI (e.g. Claude Code) can be added later with the
+// same shape; only Codex is built.
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
@@ -80,6 +82,52 @@ function unwrapShell(cmd) {
   return m ? m[1] : String(cmd || '');
 }
 
+// The Codex CLI backend: everything the manager needs to run one task. Another backend is an object with the
+// same shape: id, exe(), args(task), env(env), prompt(task), parseEvent(line).
+const codexBackend = {
+  id: 'codex',
+  exe: () => findCodex(),
+  args: task => buildExecArgs({ folder: task.folder, network: task.network }),
+  env: agentEnv,
+  prompt: task => agentPrompt(task.title, task.instructions, task.folder),
+  parseEvent,
+};
+
+// A changed path as a name relative to the task's folder (absolute paths inside it, or already relative).
+function relName(folder, p) {
+  const w = path.win32, s = String(p || '');
+  if (!w.isAbsolute(s)) return s.replace(/^\.[\\/]/, '');
+  const rel = w.relative(folder, s);
+  return rel && !rel.startsWith('..') && !w.isAbsolute(rel) ? rel : w.basename(s);
+}
+
+// "review the last agent's diff", "review the agent's changes", "what did the agent change?"
+function reviewIntent(text) {
+  const t = String(text || '').toLowerCase().replace(/\u2019/g, "'");
+  return /\breview\b.*\bagents?'?s?\b.*\b(diff|changes?|work|edits?)\b/.test(t) || /\bwhat did (the|that|my) (last )?agent (change|do|edit)\b/.test(t)
+    || /\breview (the|that) (last )?(diff|changes)\b/.test(t);
+}
+
+// What a finished agent changed, for a MODE: review turn: a read-only git diff when the folder is a git repo,
+// else null. run(args) runs git and resolves its stdout. --no-optional-locks: not even an index refresh.
+const REVIEW_MAX = 8000;
+async function gitDiff(folder, run) {
+  const git = args => run(['--no-optional-locks', '-C', folder, ...args]);
+  try { if ((await git(['rev-parse', '--is-inside-work-tree'])).trim() !== 'true') return null; } catch { return null; }
+  const [stat, untracked, diff] = await Promise.all([git(['diff', '--stat']), git(['ls-files', '--others', '--exclude-standard']), git(['diff'])].map(p => p.catch(() => '')));
+  return [stat.trim() && `git diff --stat:\n${stat.trim()}`, untracked.trim() && `New files not yet in git:\n${untracked.trim()}`, diff.trim() && `git diff:\n${diff.trim()}`]
+    .filter(Boolean).join('\n\n') || 'git shows no changes';
+}
+
+// The user text of a MODE: review turn for task t: its title, summary, and the diff (or its changed files),
+// at most REVIEW_MAX characters of change detail.
+function reviewText(t, diff) {
+  const files = (t.files || []).length ? t.files.join('\n') : 'none reported';
+  let body = diff == null ? `The folder is not a git repository. Files the agent changed:\n${files}` : diff;
+  if (body.length > REVIEW_MAX) body = `${body.slice(0, REVIEW_MAX)}\n… (truncated at ${REVIEW_MAX / 1000} KB: review what is shown)`;
+  return [`Review what the background agent changed for the task "${t.title}" (${t.status}).`, `Its summary: ${t.summary || 'none'}`, '', body].join('\n');
+}
+
 // Refuses folders an agent must never get write access to. Returns null when fine, else a short reason.
 // The rules run on the path and on its real target, so a junction or symlink can't point past them.
 // isDir and realpath are injectable so the checks stay testable without touching the disk.
@@ -114,27 +162,38 @@ function firstSentences(text, n = 2) {
   return String(text || '').replace(/\s+/g, ' ').trim().split(/(?<=[.!?])\s/).slice(0, n).join(' ');
 }
 
-const PUBLIC = ['id', 'title', 'folder', 'status', 'startedAt', 'endedAt', 'last', 'summary', 'filesChanged'];
+const PUBLIC = ['id', 'title', 'folder', 'status', 'startedAt', 'endedAt', 'last', 'summary', 'filesChanged', 'files', 'backend'];
+const SAVED = [...PUBLIC, 'instructions', 'network'];
+const MAX_FILES = 50;
 
 // Runs at most maxRunning agents at once and queues the rest. Emits 'update' with a task's public view
-// on every change and 'line' (task, raw stdout line) for logging. Keeps the last `keep` tasks.
+// on every change and 'line' (task, raw stdout line) for logging. Keeps the last `keep` tasks; with `file`
+// they persist there (a task still queued or running when Buddy closed is loaded as cancelled).
+// Everything about the CLI comes from `backend`; `exe` overrides backend.exe() (tests).
 class AgentManager extends EventEmitter {
-  constructor({ maxRunning = 2, timeoutMs = 15 * 60_000, keep = 20, log = () => {}, exe = () => findCodex(), spawnFn = spawn, kill = killTree } = {}) {
+  constructor({ backend = codexBackend, maxRunning = 2, timeoutMs = 15 * 60_000, keep = 20, file = null, log = () => {}, exe = () => backend.exe(), spawnFn = spawn, kill = killTree } = {}) {
     super();
-    Object.assign(this, { maxRunning, timeoutMs, keep, log, exe, spawnFn, kill });
-    this.tasks = []; this.seq = 0;
+    Object.assign(this, { backend, maxRunning, timeoutMs, keep, file, log, exe, spawnFn, kill });
+    this.tasks = file ? loadTasks(file) : []; this.seq = 0;
+    for (const t of this.tasks) this.seq = Math.max(this.seq, Number(String(t.id).slice(1)) || 0);
+    if (this.tasks.length) this._save();
   }
 
   list() { return this.tasks.map(view); }
+  // A task with its instructions (for Retry), or null.
+  get(id) { const t = this.tasks.find(x => x.id === id); return t ? { ...view(t), instructions: t.instructions, network: t.network } : null; }
+
+  setMaxRunning(n) { this.maxRunning = n; this._pump(); }
 
   // folder must already be validated. Returns the task id.
   start({ title, instructions, folder, network = false }) {
-    const t = { id: `a${++this.seq}`, title: clip(title, 80) || 'task', instructions, folder, network, status: 'queued', startedAt: null, endedAt: null, last: 'queued', summary: '', child: null, timer: null, completed: false, files: new Set(), filesChanged: 0 };
+    const t = { id: `a${++this.seq}`, title: clip(title, 80) || 'task', instructions, folder, network, backend: this.backend.id, status: 'queued', startedAt: null, endedAt: null, last: 'queued', summary: '', child: null, timer: null, completed: false, fileSet: new Set(), files: [], filesChanged: 0 };
     this.tasks.push(t);
     const done = this.tasks.filter(x => !['queued', 'running'].includes(x.status));
     while (this.tasks.length > this.keep && done.length) this.tasks.splice(this.tasks.indexOf(done.shift()), 1);
     this.log(`agent ${t.id} queued: ${t.title} in ${folder}${network ? ' (network on)' : ''}`);
     this._emit(t);
+    this._save();
     this._pump();
     return t.id;
   }
@@ -164,20 +223,21 @@ class AgentManager extends EventEmitter {
     t.status = 'running'; t.startedAt = Date.now(); t.last = 'starting';
     let exe;
     try { exe = this.exe(); } catch (err) { return this._finish(t, 'failed', err.message); }
-    const env = agentEnv(process.env);
-    const child = t.child = this.spawnFn(exe, buildExecArgs({ folder: t.folder, network: t.network }), { cwd: t.folder, env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    const b = this.backend;
+    const child = t.child = this.spawnFn(exe, b.args(t), { cwd: t.folder, env: b.env(process.env), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     this.log(`agent ${t.id} running pid=${child.pid}`);
     this._emit(t);
+    this._save();
     child.stdin.on('error', () => {});
-    child.stdin.end(agentPrompt(t.title, t.instructions, t.folder));
+    child.stdin.end(b.prompt(t));
     let errTail = '';
     child.stderr.on('data', d => { errTail = (errTail + d).slice(-2000); });
     createInterface({ input: child.stdout }).on('line', line => {
       if (t.child !== child) return;
       this.emit('line', view(t), line);
-      const ev = parseEvent(line);
+      const ev = b.parseEvent(line);
       if (!ev) return;
-      if (ev.files) { for (const f of ev.files) t.files.add(f); t.filesChanged = t.files.size; }
+      if (ev.files) { for (const f of ev.files) t.fileSet.add(relName(t.folder, f)); t.filesChanged = t.fileSet.size; t.files = [...t.fileSet].slice(0, MAX_FILES); }
       if (ev.kind === 'message') { t.summary = ev.text; t.last = clip(ev.text, 120); }
       else if (ev.kind === 'progress' || ev.kind === 'error') t.last = ev.kind === 'error' ? `error: ${ev.text}` : ev.text;
       else if (ev.kind === 'done') { t.completed = true; if (ev.usage) this.log(`agent ${t.id} usage: ${JSON.stringify(ev.usage)}`); }
@@ -202,17 +262,39 @@ class AgentManager extends EventEmitter {
     Object.assign(t, { status, last: last || t.last, endedAt: Date.now() });
     this.log(`agent ${t.id} ${status}: ${t.title}${t.summary ? ` | ${t.summary}` : ''}${status !== 'done' ? ` | ${t.last}` : ''}`);
     this._emit(t);
+    this._save();
     this._pump();
   }
 
   _emit(t) { this.emit('update', view(t)); }
+
+  _save() {
+    if (!this.file) return;
+    const data = { version: 1, tasks: this.tasks.map(t => { const o = {}; for (const k of SAVED) o[k] = t[k]; return o; }) };
+    try { fs.mkdirSync(path.dirname(this.file), { recursive: true }); fs.writeFileSync(this.file, JSON.stringify(data, null, 1)); }
+    catch (err) { this.log(`agents: save failed: ${err.message}`); }
+  }
 }
 
-function view(t) { const v = {}; for (const k of PUBLIC) v[k] = t[k]; return v; }
+function view(t) { const v = {}; for (const k of PUBLIC) v[k] = Array.isArray(t[k]) ? t[k].slice() : t[k]; return v; }
+
+// Tasks saved by an earlier run. Nothing from then is still running, so queued and running become cancelled.
+function loadTasks(file) {
+  let data; try { data = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return []; }
+  const list = Array.isArray(data?.tasks) ? data.tasks : [];
+  return list.filter(t => t && typeof t.id === 'string' && typeof t.title === 'string').map(t => {
+    const o = {}; for (const k of SAVED) o[k] = t[k];
+    o.files = Array.isArray(o.files) ? o.files.filter(f => typeof f === 'string').slice(0, MAX_FILES) : [];
+    o.filesChanged = Number(o.filesChanged) || o.files.length;
+    o.backend ||= 'codex'; o.summary ||= ''; o.last ||= '';
+    if (o.status === 'queued' || o.status === 'running') Object.assign(o, { status: 'cancelled', last: 'Buddy was closed', endedAt: o.endedAt || o.startedAt || null });
+    return o;
+  });
+}
 
 function killTree(pid, log) {
   const k = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
   k.on('error', err => log(`taskkill failed: ${err.message}`));
 }
 
-module.exports = { buildExecArgs, agentPrompt, parseEvent, unwrapShell, validateAgentFolder, firstSentences, AgentManager };
+module.exports = { buildExecArgs, agentEnv, agentPrompt, parseEvent, unwrapShell, validateAgentFolder, firstSentences, relName, reviewIntent, gitDiff, reviewText, codexBackend, AgentManager };

@@ -52,13 +52,16 @@
 </div>
 
 <div class="tab" id="tab-tasks" role="tabpanel" hidden>
-  <section class="card grow" id="agent">
-    <div class="row"><h2>Agent</h2><span class="muted">code, commands and scripts</span></div>
+  <section class="card" id="agent">
+    <div class="row"><h2>Work folder</h2><span class="muted">agents work only in here</span></div>
     <div class="row"><span id="agent-folder" class="path"></span><button id="agent-pick">Choose…</button></div>
     <div id="agent-error" class="note bad" hidden></div>
-    <div class="row"><label for="agentNetwork">Allow network</label><input type="checkbox" id="agentNetwork"></div>
-    <div class="muted note">best effort: HTTPS may fail inside the Windows sandbox</div>
-    <ol id="agent-tasks"></ol>
+    <div class="row"><label for="agentMaxRunning">Agents at once</label><select id="agentMaxRunning"><option value="1">1</option><option value="2">2</option><option value="3">3</option></select></div>
+    <div class="row"><label for="agentNetwork">Allow network <span class="muted">(best effort: HTTPS may fail in the sandbox)</span></label><input type="checkbox" id="agentNetwork"></div>
+  </section>
+  <section class="card grow" id="board">
+    <div class="row"><h2>Task board</h2><span id="board-sum" class="muted sum"></span></div>
+    <div id="agent-tasks"></div>
   </section>
 </div>
 
