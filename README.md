@@ -29,7 +29,7 @@ Hold a key, ask out loud, let go. Buddy looks at your screen, talks back, and po
 - 🗣️ **Talks back while it thinks.** Answers stream token by token and speech starts at the first clause.
 - 👉 **Points and draws.** It flies to buttons, and draws circles, arrows, boxes, highlights, underlines and whiteboard sketches, each timed to the sentence it belongs to.
 - 🖊️ **Draw while you talk.** While the hotkey is held, drag with the left mouse button to circle or underline something ("what is *this*?"). Your ink shows in orange and Buddy sees it.
-- 🖱️ **Does it for you, if you ask, as much as you allow.** "Set the filter to Open for me": Buddy shows the click it wants to make, says it, and waits. **Enter** or "yes" runs it, **Esc** stops. Four **access levels** (Look only · Ask every action · Ask once per task · Autopilot) decide how much it asks; risky steps always ask and it never types into password fields.
+- 🖱️ **Does it for you, if you ask, as much as you allow.** "Set the filter to Open for me": Buddy just does it, showing each click for a moment as it goes. Only the step that matters (Send, Delete, Pay, Install…) waits for **Enter** or "yes"; **Esc** stops at any time. Four **access levels** (Autopilot · Ask once per task · Ask every action · Look only) decide how much it asks, and it never types into password fields.
 - 🎚️ **Modes.** Buddy (everyday), Learner (how-to questions become lessons), Dev (terse, hands work to agents) and Focus (captions only, no voice). Switch by voice: "switch to dev mode".
 - 🙂 **A buddy with a face.** A chunky dark pointer with a white outline and a tiny monospace face per state (`(•‿•)` idle, `(◔_◔)` thinking, `(•_•)` waiting for your OK…), or the **ASCII** style that draws Buddy itself as a tiny pointer plus `(•‿•)` on a dark plate.
 - 🤖 **Hands real work to an agent.** "Rename these photos by date", "fix the failing test", "clean up these CSVs": Buddy delegates to a background Codex agent that writes and runs scripts, sandboxed to a folder you pick, after you approve it.
@@ -142,11 +142,11 @@ While you hold the hotkey, **left-drag anywhere** to circle, underline or scribb
 
 ## 🖱️ Letting Buddy do it
 
-Buddy explains and points by default, even for "how do I…" questions. It only acts when you ask it to ("do it for me", "click it", "fill this in"), and then **one action at a time**. At the default access level, **Ask every action**, you approve each one:
+Buddy explains and points by default, even for "how do I…" questions. It only acts when you ask it to ("do it for me", "click it", "fill this in"), and then **one action at a time**. At the default level, **Autopilot**, it just goes: each action is shown for about half a second, then runs, and only the risky step (see below) waits for you. At **Ask every action** you approve each one:
 
 1. Buddy says what it's about to do ("I'll open the status filter.") and shows a **ghost**: a copy of Buddy's pointer (same white outline, lighter fill) with a pulsing dashed blue ring at the target and a pill like `click Status filter · Enter ✓ · Esc ✕`. Risky actions get a red ring and a red rule on the pill. The pill never covers the target or Buddy, also in a screen corner.
 2. Press **Enter**, or hold the hotkey and say **"yes"** / "do it" / "go ahead" (a bare "okay" counts only on its own). Say "no", "wait" or "stop", or press **Esc**, to cancel. Anything else (a question, "yes but not that one") cancels and asks that instead. For TYPE the caption shows the whole text that will be typed.
-3. Buddy clicks or types, waits a moment, takes fresh screenshots and proposes the next step, until it says it's done. It stops after 10 steps and asks before going on.
+3. Buddy clicks or types, waits a moment, takes fresh screenshots and proposes the next step, until it says it's done. It stops after 20 steps and asks before going on.
 
 | Tag | Action |
 |---|---|
@@ -177,16 +177,16 @@ Pick one in the panel, the tray menu (**Access level ▸**) or by voice ("switch
 | Level | Screen actions | Agent tasks |
 |---|---|---|
 | **Look only** (gray ring) | never: Buddy explains and points instead | never |
-| **Ask every action** (blue, default) | ghost + Enter/"yes" for every step | asks before each start |
+| **Ask every action** (blue) | ghost + Enter/"yes" for every step | asks before each start |
 | **Ask once per task** (violet double ring) | Buddy shows its plan as a numbered list; one Enter runs the whole task, each step shown briefly as it happens. If a step doesn't match the plan, or Buddy changes the plan, it pauses and asks again | asks before each start |
-| **Autopilot** (amber dashed ring, `AUTO`) | acts without asking; each action is shown for about half a second first | starts without asking, announced |
+| **Autopilot** (amber dashed ring, `AUTO`, default) | acts without asking, except the risky step; each action is shown for about half a second first | starts without asking, announced |
 
 <p align="center"><img src="docs/img/plan-preview.png" alt="Ask once per task: the plan waiting for one Enter" width="640"></p>
 
 **Hard rules in every level, not configurable:**
 - **Esc is a kill switch** for the whole task, and so is holding the hotkey (a new question or "stop").
-- **10 steps** per task at most.
-- **Risky actions always ask**, even on Autopilot: sending, posting, submitting, replying, publishing, deleting, buying or paying, installing, account, security or permission settings, and closing unsaved work (Alt+F4, Ctrl+W, "Don't save"). Two opinions, either is enough: the model flags the action (`[CLICK!:…]`, a `!` after the tag name) and a local keyword check over the label, typed text, keys and goal.
+- **20 steps** per task at most, then Buddy asks before going on.
+- **Risky actions always ask**, even on Autopilot. Risk is judged by what *that step* does, not by the words of your request: for "email Sam I'm late", clicking into To and typing the message just run, and only the click on **Send** asks. Risky means sending, posting, submitting or publishing; deleting or emptying; buying, paying or ordering; installing or uninstalling; password, security or permission changes; signing out; and throwing away unsaved work (Alt+F4, Ctrl+W, "Discard", "Don't save"). Typed text asks only when it is a damaging command (`rm -rf`, `git push`, `Remove-Item -Recurse`, `DROP TABLE`, `curl … | sh`…), and Enter asks when the task is sending a message. Two opinions, either is enough: the model flags the step (`[CLICK!:…]`, a `!` after the tag name) and a local check of the step's label, keys and typed command. Agent tasks keep the broader word check over their title and instructions, since they run unattended. `node scripts/risk-probe.mjs` checks the model's flags live (4 calls).
 - **Never types into a password field.** Before typing, Buddy asks Windows UI Automation what has focus; a password field is refused ("I don't type into password fields"). If that check fails, Buddy refuses whenever the step looks like a password, PIN, code or key.
 - Switching **to Autopilot by voice** needs an Enter to confirm; lowering a level applies at once. Level changes and every action Buddy runs on its own are written to `buddy.log` and the local event log.
 
@@ -406,7 +406,7 @@ The product spec and acceptance criteria live in [`docs/SPEC.md`](docs/SPEC.md).
 
 - Screenshots are taken **only on hotkey release** and go only to Codex under your ChatGPT account. Each question uses a fresh ephemeral thread, and the overlay is excluded from captures.
 - The mic opens on first use and closes after 2 minutes idle. Audio is transcribed locally.
-- At the default access level Buddy only clicks or types after you approve that exact action (Enter or "yes"); Look only switches acting off, and even Autopilot asks before anything risky and never types into a password field. Ctrl+Alt+<key> shortcuts pass through, and holds under 250 ms are ignored.
+- On Autopilot (the default) Buddy acts on its own but asks before any risky step (sending, deleting, paying, installing, security changes) and never types into a password field; *Ask every action* makes it wait for Enter or "yes" on every step, and Look only switches acting off. Ctrl+Alt+<key> shortcuts pass through, and holds under 250 ms are ignored.
 - Agents only start after you approve them, only write inside the folder you picked, and have no network unless you allow it. Their progress is logged to `buddy.log`.
 - The event log stays on your PC and holds only counts, timings and enums (see *Insights and diagnostics*); the diagnostics zip leaves out transcripts and is only written where you save it.
 - Vault memory writes only the Buddy profile and new session notes inside your vault, after a secret filter; no transcripts, screenshots or credentials. The exchanges of a session go to Codex once, as text, to be summarised.

@@ -6,7 +6,7 @@ const { EventEmitter } = require('node:events');
 const DEFAULTS = {
   model: 'gpt-6-luna', fast: true, voice: 'af_heart', speed: 1.05, sttModel: 'onnx-community/whisper-small.en',
   hotkey: 'ctrl-alt', captions: true, alwaysShow: true, launchAtLogin: false, onboardingDone: false,
-  agentFolder: '', agentNetwork: false, agentMaxRunning: 2, access: 'ask', mode: 'buddy', buddyStyle: 'cursor',
+  agentFolder: '', agentNetwork: false, agentMaxRunning: 2, access: 'auto', mode: 'buddy', buddyStyle: 'cursor',
   vaultMemory: true, vaultPath: '',
 };
 const HOTKEYS = ['ctrl-alt', 'right-alt', 'ctrl-space'];

@@ -583,7 +583,7 @@ ipcMain.on('engine-error', (_e, { name, message }) => { status[name] = 'error'; 
 // ask -> Enter or a spoken yes runs it; run-shown -> it runs SHOWN_MS after its sentence; block -> never.
 // Then fresh screenshots and a MODE: act turn for the next step, up to ACT_MAX steps. Esc stops it all, in
 // every level. Ask once per task: a 'plan' action is approved once, then plan steps run shown.
-const ACT_MAX = 10, ACT_WAIT_MS = 60_000, SETTLE_MS = 700, SHOWN_MS = 600, FOCUS_MS = 1000;
+const ACT_MAX = 20, ACT_WAIT_MS = 60_000, SETTLE_MS = 700, SHOWN_MS = 600, FOCUS_MS = 1000;
 const META_KINDS = new Set(['plan', 'level']); // approvals of something else (a plan, a switch to Autopilot): always asked
 const act = createActLoop({ maxSteps: ACT_MAX });
 let actTimer = null, enterArmTimer = null, actProposedAt = 0;

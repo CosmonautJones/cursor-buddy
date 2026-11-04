@@ -4,8 +4,20 @@
 const LEVELS = ['look', 'ask', 'plan', 'auto'];
 const LEVEL_NAMES = { look: 'Look only', ask: 'Ask every action', plan: 'Ask once per task', auto: 'Autopilot' };
 
-// Words that make an action risky wherever they appear: the action's label, the text it types, an agent task's
-// title and instructions, or the goal.
+// On-screen actions are judged by what the step itself does, not by the words of the goal: the click on Send
+// asks, the clicks and typing that lead up to it don't. A label is risky when it names a consequence that is hard
+// to take back (sending, deleting, paying, installing, security changes, discarding work). Opening an Account or
+// Security page, clicking Reply or closing a saved tab is navigation and runs.
+const CONSEQUENCE = new RegExp(`\\b(${[
+  'send', 'sends', 'sending', 'post', 'posting', 'submit\\w*', 'publish\\w*', 'reply all', 'delet\\w*', 'remove', 'removing', 'trash\\w*',
+  'eras\\w*', 'empty (?:trash|recycle bin|bin)','buy\\w*', 'purchas\\w*', 'pay', 'paying', 'pay now', 'checkout', 'check out', 'place order', 'order now', 'confirm order',
+  'subscrib\\w*', 'unsubscrib\\w*', 'transfer\\w*', 'install\\w*', 'uninstall\\w*', 'run as administrator', 'factory reset', 'reset (?:this )?pc',
+  '(?:change|reset|update|save) (?:password|pin)', 'grant', 'allow access', 'revoke', 'disable (?:security|firewall|antivirus|defender)',
+  'sign out', 'signing out', 'log out', 'logging out', 'discard\\w*', "don'?t save", 'do not save', 'format (?:disk|drive)', 'overwrite', 'replace all', 'merge',
+].join('|')})\\b`, 'i');
+// Typed text is reversible unless it is a command that does damage once Enter is pressed.
+const DANGEROUS_COMMAND = /\b(rm\s+-\w*[rf]|rmdir\s+\/s|rd\s+\/s|del\s+\/[sfq]|remove-item\b.*-recurse|format\s+[a-z]:|git\s+(?:push|reset\s+--hard|clean\s+-\w*f)|shutdown\b|restart-computer|stop-computer|reg\s+delete|drop\s+(?:table|database)|truncate\s+table|mkfs|dd\s+if=|chmod\s+-R|icacls\b.*\/grant|set-executionpolicy|npm\s+publish|curl\b[^|]*\|\s*(?:ba)?sh|iwr\b[^|]*\|\s*iex|invoke-expression)/i;
+// Agent tasks run unattended with write access, so their title and instructions keep the broad word list.
 const RISKY_WORDS = new RegExp(`\\b(${[
   'send', 'sends', 'sent', 'sending', 'post', 'posts', 'posted', 'posting', 'submit\\w*', 'reply', 'replies', 'replied', 'replying',
   'publish\\w*', 'delet\\w*', 'remov\\w*', 'trash\\w*', 'eras\\w*', 'buy\\w*', 'bought', 'purchas\\w*', 'pay', 'pays', 'paid', 'paying',
@@ -15,7 +27,7 @@ const RISKY_WORDS = new RegExp(`\\b(${[
 ].join('|')})\\b`, 'i');
 // Key combos that close, send or destroy. Plain Enter only counts when the goal is about sending.
 const RISKY_KEYS = new Set(['alt+f4', 'ctrl+w', 'ctrl+q', 'shift+delete', 'ctrl+enter']);
-const SEND_GOAL = /\b(send|submit|post)\b/i;
+const SEND_GOAL = /\b(send|submit|post|reply|respond|message|email|text|comment|tweet|dm)\b/i;
 const normKeys = keys => String(keys || '').toLowerCase().replace(/\s+/g, '')
   .split('+').map(k => ({ control: 'ctrl', del: 'delete', return: 'enter' }[k] || k)).join('+');
 
@@ -31,9 +43,11 @@ function riskOf(action, goal = '') {
     if (RISKY_KEYS.has(keys)) return { risky: true, why: `key ${keys}` };
     if (keys === 'enter' && SEND_GOAL.test(goal)) return { risky: true, why: 'enter while sending' };
   }
-  const where = [['label', action.label], ['text', action.text], ['title', action.title], ['instructions', action.instructions], ['goal', goal]];
-  for (const [name, value] of where) {
-    const m = value && RISKY_WORDS.exec(value);
+  const where = action.kind === 'task'
+    ? [['title', action.title, RISKY_WORDS], ['instructions', action.instructions, RISKY_WORDS]]
+    : [['label', action.label, CONSEQUENCE], ['text', action.text, DANGEROUS_COMMAND]];
+  for (const [name, value, re] of where) {
+    const m = value && re.exec(value);
     if (m) return { risky: true, why: `${name} says "${m[1].toLowerCase()}"` };
   }
   return { risky: false, why: '' };

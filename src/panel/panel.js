@@ -224,7 +224,7 @@ const ACCESS_NOTES = {
   look: 'Buddy points, draws and talks, never clicks, types or starts agents.',
   ask: 'Enter or "yes" approves each action. Esc stops.',
   plan: 'Buddy shows its plan; one Enter runs it all. Risky steps still ask. Esc stops.',
-  auto: 'Buddy acts without asking. Risky steps (send, delete, pay, install…) still ask. Esc stops.',
+  auto: 'Buddy just does it. Only the risky step (send, delete, pay, install…) asks first. Esc stops.',
 };
 const MODE_NOTES = {
   buddy: 'Everyday companion: short answers, points and draws.',

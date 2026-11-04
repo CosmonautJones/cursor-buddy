@@ -14,7 +14,7 @@ test('defaults when no file, and new keys are written to disk', () => {
   assert.deepStrictEqual(s.get(), DEFAULTS);
   assert.strictEqual(read(dir, 'settings.json').hotkey, 'ctrl-alt');
   assert.strictEqual(DEFAULTS.onboardingDone, false);
-  assert.strictEqual(DEFAULTS.access, 'ask'); // Buddy may click and type, always after asking
+  assert.strictEqual(DEFAULTS.access, 'auto'); // Buddy just acts; risky steps still ask
   assert.strictEqual(DEFAULTS.mode, 'buddy'); // lessons start only on 'teach me...' unless in learner mode
   assert.ok(!('actions' in DEFAULTS) && !('teachMode' in DEFAULTS));
 });
@@ -23,7 +23,7 @@ test('access and mode are validated', () => {
   const { normalize } = createStore(tmp());
   for (const access of ['look', 'ask', 'plan', 'auto']) assert.strictEqual(normalize({ access }).access, access);
   for (const mode of ['buddy', 'learner', 'dev', 'focus']) assert.strictEqual(normalize({ mode }).mode, mode);
-  assert.strictEqual(normalize({ access: 'root' }).access, 'ask');
+  assert.strictEqual(normalize({ access: 'root' }).access, 'auto');
   assert.strictEqual(normalize({ mode: 7 }).mode, 'buddy');
 });
 
@@ -36,7 +36,7 @@ test('buddyStyle: cursor by default, ascii allowed, anything else falls back', (
 
 test('v0.3 actions/teachMode migrate to access/mode and are dropped', () => {
   const { normalize } = createStore(tmp());
-  assert.deepStrictEqual([normalize({ actions: false }).access, normalize({ actions: true }).access], ['look', 'ask']);
+  assert.deepStrictEqual([normalize({ actions: false }).access, normalize({ actions: true }).access], ['look', 'auto']);
   assert.deepStrictEqual([normalize({ teachMode: true }).mode, normalize({ teachMode: false }).mode], ['learner', 'buddy']);
   const both = normalize({ actions: false, teachMode: true });
   assert.ok(!('actions' in both) && !('teachMode' in both));
