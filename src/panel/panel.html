@@ -4,7 +4,7 @@
 <link rel="stylesheet" href="panel.css"></head>
 <body>
 <header>
-  <div class="mascot" id="mascot" aria-hidden="true">◤(•‿•)</div>
+  <div class="mascot" id="mascot" aria-hidden="true"><svg class="hotspot" viewBox="-2 -2 21 28"><path d="M0 0L0 24L17 16Z"/></svg><span id="mascot-face">(•‿•)</span></div>
   <div class="title"><h1>Cursor Buddy</h1><div id="headline" class="muted">Starting…</div></div>
 </header>
 <nav class="tabs" role="tablist">
@@ -94,11 +94,13 @@
       <div>
         <h2>Agents</h2>
         <svg id="ins-agents" class="chart bar" viewBox="0 0 160 12" role="img" aria-labelledby="ins-agents-title" preserveAspectRatio="none"><title id="ins-agents-title">Agent task outcomes</title></svg>
+        <div id="ins-agents-legend" class="legend"></div>
         <div id="ins-agents-sum" class="muted sum"></div>
       </div>
       <div>
         <h2>Lesson steps</h2>
         <svg id="ins-lessons" class="chart bar" viewBox="0 0 160 12" role="img" aria-labelledby="ins-lessons-title" preserveAspectRatio="none"><title id="ins-lessons-title">Lesson step pass rate</title></svg>
+        <div id="ins-lessons-legend" class="legend"></div>
         <div id="ins-lessons-sum" class="muted sum"></div>
       </div>
     </section>
@@ -114,7 +116,7 @@
     </section>
   </div>
   <div class="row export-row">
-    <span id="export-note" class="muted note">Log without transcripts, events, settings</span>
+    <span id="export-note" class="muted note">Log, events and settings, no transcripts</span>
     <button id="export">Export diagnostics…</button>
   </div>
 </div>
@@ -143,7 +145,7 @@
   <section class="card">
     <h2>Display</h2>
     <div class="row"><label for="buddyStyle">Buddy style</label><select id="buddyStyle">
-      <option value="cursor">Cursor</option><option value="ascii">ASCII ◤(•‿•)</option>
+      <option value="cursor">Cursor</option><option value="ascii">ASCII (•‿•)</option>
     </select></div>
     <div class="row"><label for="captions">Captions</label><input type="checkbox" id="captions"></div>
     <div class="row"><label for="alwaysShow">Always show buddy</label><input type="checkbox" id="alwaysShow"></div>

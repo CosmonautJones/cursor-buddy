@@ -18,6 +18,9 @@ async function capture(win, name) {
   fs.mkdirSync(path.dirname(out), { recursive: true }); fs.writeFileSync(out, img.toPNG());
   console.log('wrote', out);
 }
+// BUDDY_PREVIEW_SOFTWARE=1: software rendering, for machines where the GPU process gives out after many reloads
+// ("Render frame was disposed" in the buddy-states grid).
+if (process.env.BUDDY_PREVIEW_SOFTWARE) app.disableHardwareAcceleration();
 app.whenReady().then(async () => {
   process.on('unhandledRejection', e => { console.log(`preview failed: ${e.stack}`); app.exit(1); });
   const win = new BrowserWindow({ width: 1000, height: 650, show: false, webPreferences: { preload: undefined, contextIsolation: false, backgroundThrottling: false } }); // like the overlay: no rAF throttling
@@ -110,6 +113,29 @@ async function scenes(win) {
     await win.webContents.executeJavaScript(`fire('cursor',{x:640,y:300}); fire('state',{mode:'idle'}); fire('action-pending', ${JSON.stringify(g)});`);
     await new Promise(r => setTimeout(r, 2000));
     await capture(win, `action-${name}-preview.png`);
+  }
+
+  // Edge cases: a risky click on Autopilot (danger ring, the pill clear of the buddy's face pill after it
+  // settles), a click at the bottom-right corner (the pill keeps off the ring, the face pill flips left), a
+  // long plan beside the right edge (steps wrap) and a long agent announcement there (… at a word boundary).
+  const rectsHit = (a, b) => !!(a && b && a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h);
+  const edges = [
+    ['action-risky-auto', `fire('settings',{access:'auto',mode:'dev',badge:'D'}); fire('cursor',{x:470,y:330}); fire('state',{mode:'idle'});
+      fire('action-pending', ${JSON.stringify({ kind: 'click', label: 'click Send', x: 520, y: 360, risky: true })});`, 4000],
+    ['action-edge', `fire('settings',{access:'ask',mode:'buddy',badge:'B'}); fire('cursor',{x:innerWidth-40,y:innerHeight-60}); fire('state',{mode:'idle'});
+      fire('action-pending', {...${JSON.stringify({ kind: 'click', label: 'click Save and close all documents in this window' })}, x: innerWidth - 15, y: innerHeight - 10});`, 2500],
+    ['plan-edge', `fire('settings',{access:'plan',mode:'buddy',badge:'B'}); fire('cursor',{x:innerWidth-40,y:420}); fire('state',{mode:'speaking'});
+      fire('plan-pending', ${JSON.stringify({ title: 'Rename every exported invoice PDF in the Downloads folder', steps: ['Open File Explorer and navigate to the Downloads folder where the invoices were saved', 'Sort the files by date modified', 'Rename each invoice using the client name from the first line of the PDF, then the invoice date'] })});`, 2500],
+    ['caption-edge', `fire('settings',{access:'ask',mode:'dev',badge:'D',captions:true}); fire('cursor',{x:innerWidth-40,y:200}); fire('state',{mode:'speaking'});
+      fire('caption',{role:'buddy',text:${JSON.stringify('Agent finished fix failing tests in D:\\code\\some-really-long-project-name\\packages\\frontend. Two tests were fixed and one was skipped because it needs a running database, so I left a note in the handoff about setting one up for the next run.')}});`, 1500],
+  ];
+  for (const [name, js, wait] of edges) {
+    await win.loadFile(path.join(__dirname, 'preview.html'));
+    await win.webContents.executeJavaScript(js);
+    await new Promise(r => setTimeout(r, wait));
+    await capture(win, `${name}-preview.png`);
+    const labels = await win.webContents.executeJavaScript('buddyLabels()');
+    console.log(`${name}: labels ${JSON.stringify(labels.map(r => [Math.round(r.x), Math.round(r.y), Math.round(r.w), Math.round(r.h)]))} label overlaps ${labels.filter((a, i) => labels.some((b, j) => j > i && rectsHit(a, b))).length}`);
   }
 
   // Access levels: the buddy's ring and mode badge at each level (cropped around the buddy, side by side, the
@@ -219,7 +245,7 @@ async function buddyStates(win) {
     // A glyph no font has renders like a private-use character; compare each face character's pixels with one.
     const c = document.createElement('canvas'); c.width = c.height = 40; const x = c.getContext('2d');
     const px = ch => { x.clearRect(0, 0, 40, 40); x.font = '28px ' + buddyTheme.mono; x.fillStyle = '#000'; x.fillText(ch, 4, 30); return x.getImageData(0, 0, 40, 40).data.join(); };
-    const none = px('\uE000'), chars = [...new Set(buddyFaces.STATES.flatMap(s => [...buddyFaces.faceFor(s, 'ascii', { agents: 2 }), ...buddyFaces.faceFor(s, 'cursor', { open: true })]))];
+    const none = px('\uE000'), chars = [...new Set(buddyFaces.STATES.flatMap(s => [...buddyFaces.faceFor(s), ...buddyFaces.faceFor(s, { open: true })]))];
     return chars.filter(ch => !(ch >= '̀' && ch <= 'ͯ') &&px(ch) === none);
   })()`);
   console.log(`buddy-states tofu glyphs: ${tofu.length ? tofu.join(' ') : 'none'}`);

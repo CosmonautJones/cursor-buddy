@@ -1,6 +1,6 @@
 // Draws the buddy: a rounded dark pointer with a white outline (the cursor-set look, SPEC §8.3) that rides
 // next to the cursor with a little monospace face showing its state, and flies off to point at things.
-// ASCII style draws a one-line figure ('◤(•‿•)') on an ink plate instead of the pointer.
+// ASCII style draws a one-line figure (a small paper pointer then the face) on an ink plate instead of the pointer.
 const canvas = document.getElementById('c');
 const g = canvas.getContext('2d');
 const T = buddyTheme;
@@ -114,12 +114,14 @@ function pointerPath(s = 1) {
   for (let i = 1; i <= 3; i++) g.arcTo(p[i % 3][0], p[i % 3][1], p[(i + 1) % 3][0], p[(i + 1) % 3][1], PTR_R[i % 3] * s);
   g.closePath();
 }
-// Ink fill, 2.5 px paper outline, soft drop shadow. Also the ghost of a proposed action (alpha 0.6).
-function drawPointer(x, y, { scale = 1, angle = REST, alpha = 1 } = {}) {
+// Ink fill, 2.5 px paper outline, soft drop shadow. The ghost of a proposed action keeps the full outline
+// with a lighter fill (fillAlpha), so it stays the cursor-set shape on any background.
+function drawPointer(x, y, { scale = 1, angle = REST, alpha = 1, fillAlpha = 1 } = {}) {
   g.save(); g.translate(x, y); g.rotate(angle); g.globalAlpha *= alpha; g.lineJoin = 'round';
   pointerPath(scale);
-  g.shadowColor = T.shadow; g.shadowBlur = 6; g.shadowOffsetY = 2; g.fillStyle = T.ink; g.fill();
-  g.shadowColor = 'transparent'; g.strokeStyle = T.paper; g.lineWidth = 2.5; g.stroke();
+  const a = g.globalAlpha;
+  g.shadowColor = T.shadow; g.shadowBlur = 6; g.shadowOffsetY = 2; g.fillStyle = T.ink; g.globalAlpha = a * fillAlpha; g.fill();
+  g.globalAlpha = a; g.shadowColor = 'transparent'; g.strokeStyle = T.paper; g.lineWidth = 2.5; g.stroke();
   g.restore();
 }
 // World position of a point given in pointer coordinates.
@@ -147,8 +149,9 @@ function plate(x, y, w, h, rule, r = T.radius.m) {
   if (rule) { g.fillStyle = rule; g.beginPath(); g.roundRect(x + 6, y + 6, 3, h - 12, 1.5); g.fill(); }
 }
 
-// tone: 'danger' for blocked or refused hints; otherwise the accent rule.
-function bubble(x, y, text, key, tone) {
+// tone: 'danger' for blocked or refused hints and risky actions; otherwise the accent rule. gap: room kept
+// between the anchor and the label.
+function bubble(x, y, text, key, tone, gap = 12) {
   g.save();
   g.font = UI(13, '600');
   const w = g.measureText(text).width + 28, h = 28;
@@ -156,7 +159,7 @@ function bubble(x, y, text, key, tone) {
   if (!placed || placed.text !== text) {
     const others = [...labels].filter(([k]) => k !== key).map(([, l]) => l.rect);
     const avoid = [...others, ...buddyInk.obstacles(), buddyBox];
-    placed = { text, rect: buddyLayout.placeLabel({ x, y }, { w, h }, avoid, { x: 8, y: 8, w: innerWidth - 16, h: innerHeight - 16 }, 12) };
+    placed = { text, rect: buddyLayout.placeLabel({ x, y }, { w, h }, avoid, { x: 8, y: 8, w: innerWidth - 16, h: innerHeight - 16 }, gap) };
     if (key) labels.set(key, placed);
   }
   const bx = placed.rect.x, by = placed.rect.y;
@@ -188,7 +191,7 @@ function captionAlpha(now) {
 function captionBubble(x, y, alpha, gap = 0) {
   g.save(); g.globalAlpha = alpha;
   g.font = UI(13);
-  const lines = wrapLines(t => g.measureText(t).width, (caption.role === 'user' ? 'you: ' : '') + caption.text, 310, caption.hold ? 8 : 4);
+  const lines = wrapLines(t => g.measureText(t).width, (caption.role === 'user' ? 'you: ' : '') + caption.text, 310, caption.hold ? 8 : 6);
   if (!lines.length) { g.restore(); return; }
   const lh = 18, w = Math.max(...lines.map(l => g.measureText(l).width)) + 32, h = lines.length * lh + 16;
   let bx = x + 18, by = y + 30 + gap;
@@ -271,22 +274,32 @@ function levelTags(tagAt, badgeAt) {
 // The plan waiting for its one approval: title, numbered steps and how to answer, above and right of the buddy.
 // A text card (a draft to paste, a clipboard result) has plan.lines instead: wrapped, at most CARD_ROWS rows;
 // plan.mono (clipboard results, often tables) keeps each line as it is in Cascadia Mono, cut with … when too wide.
-const CARD_ROWS = 14;
+const CARD_ROWS = 14, STEP_ROWS = 3;
 function planCard(x, y, now, alpha) {
   const lh = 18, pad = 10, left = 19, maxW = 320;
   g.save(); g.globalAlpha = alpha * Math.min(1, (now - plan.t0) / T.motion.base);
   const fit = (text, font) => { g.font = font; let t = text; if (g.measureText(t).width <= maxW) return t; while (t.length > 1 && g.measureText(`${t}…`).width > maxW) t = t.slice(0, -1); return `${t.trimEnd()}…`; };
   const head = fit(plan.lines ? plan.title : `Plan · ${plan.title || 'this task'}`, UI(13, '600'));
   const body = plan.mono ? MONO(12) : UI(13);
-  let rows;
+  let rows, indent = [];
   if (plan.lines) {
     g.font = body;
     rows = plan.mono ? plan.lines.map(l => fit(l, body)) : plan.lines.flatMap(l => (l.trim() ? wrapLines(t => g.measureText(t).width, l, maxW, 99) : ['']));
     if (rows.length > CARD_ROWS) rows = [...rows.slice(0, CARD_ROWS - 1), `… ${rows.length - CARD_ROWS + 1} more lines`];
-  } else rows = plan.steps.map((s, i) => fit(`${i + 1}. ${s}`, UI(13)));
+  } else {
+    // Steps wrap with a hanging indent (up to STEP_ROWS rows each): the plan is approved from this card, so it
+    // has to be readable, not cut to one line.
+    g.font = UI(13); rows = [];
+    plan.steps.forEach((s, i) => {
+      const num = `${i + 1}. `, ind = g.measureText(num).width;
+      let ls = wrapLines(t => g.measureText(t).width, s, maxW - ind, 99);
+      if (ls.length > STEP_ROWS) ls = [...ls.slice(0, STEP_ROWS - 1), fit(ls.slice(STEP_ROWS - 1).join(' '), UI(13))];
+      ls.forEach((l, j) => { rows.push(j ? l : num + l); indent.push(j ? ind : 0); });
+    });
+  }
   const foot = plan.foot || 'Enter ✓ run all · Esc ✕';
   g.font = UI(13, '600'); let w = g.measureText(head).width;
-  g.font = body; for (const r of rows) w = Math.max(w, g.measureText(r).width);
+  g.font = body; rows.forEach((r, i) => { w = Math.max(w, (indent[i] || 0) + g.measureText(r).width); });
   g.font = UI(13); w = Math.max(w, g.measureText(foot).width);
   w += left + pad; const h = pad * 2 + lh * (rows.length + 2) + 4;
   let bx = x + 18, by = y - 18 - h;
@@ -298,7 +311,7 @@ function planCard(x, y, now, alpha) {
   g.textBaseline = 'middle'; g.fillStyle = T.paper;
   g.font = UI(13, '600'); g.fillText(head, bx + left, by + pad + lh / 2);
   g.font = body; g.fillStyle = '#D6D6D6';
-  rows.forEach((r, i) => g.fillText(r, bx + left, by + pad + lh * (i + 1) + lh / 2));
+  rows.forEach((r, i) => g.fillText(r, bx + left + (indent[i] || 0), by + pad + lh * (i + 1) + lh / 2));
   g.font = UI(13); g.fillStyle = T.muted; g.fillText(foot, bx + left, by + pad + lh * (rows.length + 1) + lh / 2 + 4);
   g.restore();
 }
@@ -349,9 +362,11 @@ function motif(state, p, now) {
 }
 
 // The face pill: Cascadia Mono 11 px, paper on an ink plate; while listening it carries live waveform bars.
-function facePill(x, y, face, state, now) {
+// flip {right, y}: where the pill goes instead (right edge, center line) when it would run off the right of the display.
+function facePill(x, y, face, state, now, flip) {
   g.save(); g.font = MONO(12);
   const bars = state === 'listening', tw = g.measureText(face).width, w = tw + 14 + (bars ? 30 : 0), h = 20;
+  if (flip && x + w > innerWidth - 8) { x = flip.right - w; y = flip.y; }
   const top = y - h / 2;
   g.shadowColor = T.shadow; g.shadowBlur = 6; g.shadowOffsetY = 2;
   g.fillStyle = T.plate; g.beginPath(); g.roundRect(x, top, w, h, h / 2); g.fill();
@@ -372,22 +387,25 @@ function facePill(x, y, face, state, now) {
 function drawCharacter(state, now, alpha) {
   const ascii = settings.buddyStyle === 'ascii', still = !flight || flight.done;
   const open = state === 'speaking' && !calm() && Math.sin(now / 130) > 0;
-  const face = buddyFaces.faceFor(state, ascii ? 'ascii' : 'cursor', { open, agents: flags.agents });
+  const face = buddyFaces.faceFor(state, { open });
   const { x, y } = body;
   g.save(); g.globalAlpha = alpha;
   if (ascii) {
-    // One line on a rounded ink halo plate; the '◤' corner is the hotspot at (x, y).
+    // One line on a rounded ink halo plate: a small paper pointer (the hotspot, its tip at (x, y)) then the
+    // face. Vector, not a '◤' glyph: that falls back to a font where it reads like an 'r'.
     g.font = MONO(15 * body.scale);
-    const m = g.measureText('◤'), mf = g.measureText(face), pad = 6, base = y + m.actualBoundingBoxAscent + 1;
-    const top = base - Math.max(m.actualBoundingBoxAscent, mf.actualBoundingBoxAscent), bottom = base + Math.max(m.actualBoundingBoxDescent, mf.actualBoundingBoxDescent);
-    const r = { x: x - pad, y: top - pad, w: mf.width + m.actualBoundingBoxLeft + pad * 2, h: bottom - top + pad * 2 };
+    const ps = 0.55 * body.scale, pw = 17 * ps, ph = 24 * ps, gap = 4 * body.scale;
+    const mf = g.measureText(face), pad = 6, base = y + mf.actualBoundingBoxAscent + 1;
+    const bottom = Math.max(y + ph, base + mf.actualBoundingBoxDescent);
+    const r = { x: x - pad, y: y - pad, w: pw + gap + mf.width + pad * 2, h: bottom - y + pad * 2 };
     const platePath = () => { g.beginPath(); g.roundRect(r.x, r.y, r.w, r.h, T.radius.m); };
     if (still) levelBand(platePath, settings.access, now);
     g.shadowColor = T.shadow; g.shadowBlur = 8; g.shadowOffsetY = 2;
     g.fillStyle = T.plate; platePath(); g.fill();
     g.shadowColor = 'transparent'; g.strokeStyle = T.paper; g.lineWidth = 2.5; g.stroke();
     g.fillStyle = state === 'blocked' ? T.danger : T.paper; g.textBaseline = 'alphabetic';
-    g.fillText(face, x + m.actualBoundingBoxLeft, base);
+    g.save(); g.translate(x, y); g.lineJoin = 'round'; pointerPath(ps); g.fill(); g.restore();
+    g.fillText(face, x + pw + gap, base);
     if (still) {
       levelTags({ x: r.x - 8, y: r.y + r.h / 2 }, { x: r.x - 2, y: r.y + r.h + 2 });
       if (state === 'thinking') { disc(r.x + r.w, r.y, 7, T.ink); busyArc(r.x + r.w, r.y, 4, now, 2.2); }
@@ -407,8 +425,9 @@ function drawCharacter(state, now, alpha) {
       const tip = onPointer(18.5, 2), tail = onPointer(-3, 27.5);
       levelTags({ x: x - 9, y: y + 10 }, tail);
       motif(state, tip, now);
-      const pill = facePill(x + 26, y + 13, face, state, now);
-      box = { x: box.x, y: Math.min(box.y, pill.y), w: pill.x + pill.w - box.x, h: box.h };
+      const pill = facePill(x + 26, y + 13, face, state, now, { right: x - 6, y: y - 16 }); // flipped: up-left of the tip, clear of the AUTO tag
+      const left = Math.min(box.x, pill.x), right = Math.max(box.x + box.w, pill.x + pill.w), top = Math.min(box.y, pill.y);
+      box = { x: left, y: top, w: right - left, h: Math.max(box.y + box.h, pill.y + pill.h) - top };
     }
     buddyBox = box;
   }
@@ -416,6 +435,11 @@ function drawCharacter(state, now, alpha) {
 }
 
 function draw(now) {
+  drawScene(now);
+  g.globalAlpha = 1;
+  buddyGhost.label(now); // after the buddy: its pill keeps off this frame's buddy and face pill
+}
+function drawScene(now) {
   update(now);
   const dt = now - (lastNow || now); lastNow = now;
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -451,5 +475,5 @@ function draw(now) {
 }
 
 buddyInk.init(g, { bubble, badge, reserve, forget, labelRects, ease, bez });
-buddyGhost.init(g, { bubble, forget, pointer: drawPointer, anchor: () => (body.visible ? { x: body.x, y: body.y } : cursor) });
+buddyGhost.init(g, { bubble, forget, reserve, box: () => buddyBox, pointer: drawPointer, anchor: () => (body.visible ? { x: body.x, y: body.y } : cursor) });
 (function loop(now) { draw(now); requestAnimationFrame(loop); })(performance.now());

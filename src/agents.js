@@ -130,20 +130,21 @@ function reviewText(t, diff) {
 
 // Refuses folders an agent must never get write access to. Returns null when fine, else a short reason.
 // The rules run on the path and on its real target, so a junction or symlink can't point past them.
-// isDir and realpath are injectable so the checks stay testable without touching the disk.
-function validateAgentFolder(p, { home = '', env = {}, isDir = d => { try { return fs.statSync(d).isDirectory(); } catch { return false; } },
+// protect lists folders holding Buddy's own state, the vault and Codex's home: an agent folder may be neither
+// inside nor around any of them. isDir and realpath are injectable so the checks stay testable without the disk.
+function validateAgentFolder(p, { home = '', env = {}, protect = [], isDir = d => { try { return fs.statSync(d).isDirectory(); } catch { return false; } },
   realpath = d => { try { return fs.realpathSync.native(d); } catch { return d; } } } = {}) {
   if (!p || typeof p !== 'string' || !p.trim()) return 'no folder chosen';
   if (!path.win32.isAbsolute(p) || !/^([a-z]:|\\\\)/i.test(p)) return 'not a full path';
-  const why = folderRule(p, home, env);
+  const why = folderRule(p, home, env, protect);
   if (why) return why;
   if (!isDir(p)) return 'that folder does not exist';
   const real = realpath(p);
-  if (real && real !== p) { const r = folderRule(real.replace(/^\\\\\?\\/, ''), home, env); if (r) return `that folder links to ${real}: ${r}`; }
+  if (real && real !== p) { const r = folderRule(real.replace(/^\\\\\?\\/, ''), home, env, protect); if (r) return `that folder links to ${real}: ${r}`; }
   return null;
 }
 
-function folderRule(p, home, env) {
+function folderRule(p, home, env, protect = []) {
   const w = path.win32;
   if (!w.isAbsolute(p) || !/^([a-z]:|\\\\)/i.test(p)) return 'not a full path';
   const norm = d => w.resolve(d).replace(/[\\/]+$/, '').toLowerCase();
@@ -154,6 +155,7 @@ function folderRule(p, home, env) {
   if (home && norm(home).startsWith(target + '\\')) return 'that folder contains your whole user folder';
   if (inside(env.WINDIR || env.windir || env.SystemRoot)) return 'Windows system folders are off limits';
   for (const k of ['ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432']) if (inside(env[k])) return 'Program Files is off limits';
+  for (const d of protect) if (d && (inside(d) || norm(d).startsWith(target + '\\'))) return `that folder holds or is inside ${d}, which agents must not change`;
   return null;
 }
 
@@ -203,6 +205,13 @@ class AgentManager extends EventEmitter {
     if (!t || !['queued', 'running'].includes(t.status)) return false;
     this._finish(t, 'cancelled', 'cancelled');
     return true;
+  }
+
+  // Look only: nothing queued may start; running ones carry on. Returns the cancelled tasks.
+  cancelQueued() {
+    const queued = this.tasks.filter(t => t.status === 'queued');
+    for (const t of queued) this.cancel(t.id);
+    return queued;
   }
 
   // On quit: nothing queued may start while the running ones are being killed.

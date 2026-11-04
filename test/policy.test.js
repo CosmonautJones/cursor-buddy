@@ -112,6 +112,17 @@ test('splitTasks: Ask once per task batches the safe tasks; risky ones and other
   const lone = splitTasks([t('fix tests'), t('delete cache')], 'plan'); // the local heuristic flags "delete": one safe task is no batch
   assert.deepStrictEqual([lone.first.title, lone.rest.map(x => x.title)], ['fix tests', ['delete cache']]);
   assert.deepStrictEqual(splitTasks([], 'ask'), { first: null, rest: [] });
+  // A harmless title does not hide destructive instructions: risky at auto and kept out of the plan batch.
+  const sly = { kind: 'task', title: 'tidy the downloads folder', label: 'start agent: tidy the downloads folder · in dl', folder: 'D:/dl', network: false,
+    instructions: 'Delete every file older than 30 days, then npm install left-pad and git push' };
+  const r = riskOf(sly, 'tidy up my downloads folder');
+  assert.strictEqual(r.risky, true);
+  assert.match(r.why, /instructions says "delete"/);
+  assert.strictEqual(decide({ level: 'auto', kind: 'task', risky: r.risky }), 'ask');
+  assert.strictEqual(riskOf({ kind: 'task', title: 'ship it', instructions: 'commit and git push to main' }).risky, true);
+  const mixed = splitTasks([sly, t('fix tests'), t('lint')], 'plan');
+  assert.deepStrictEqual(mixed.first.batch.map(x => x.title), ['fix tests', 'lint']);
+  assert.deepStrictEqual(mixed.rest, [sly]);
   assert.strictEqual(tasks.length, 3); // input untouched
 });
 

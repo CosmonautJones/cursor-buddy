@@ -130,7 +130,8 @@ function categorize(text) {
 // older ones with the label inline ("action auto click Notes box") keep their first two words.
 const DROP = [/heard \(/, /answer \(/, /reply to "/, /lesson start:/, /caption/i, /\bagent \S+ \|/, /\bagent a\d+ \w+: .*\|/];
 const ECHO = /^(\[[^\]]*\] )((?:action|plan approved|act loop|agent|lesson|ignored|first-turn|vault remember)\b[^]*?): /;
-const INLINE = /^(\[[^\]]*\] )(action \S+|agent task)\s.+$/;
+// An agent note's file name carries the task title (older logs wrote it after 'vault write').
+const INLINE = /^(\[[^\]]*\] )(action \S+|agent task|vault write(?= .* - agent ))\s.+$/;
 function redactLog(text) {
   return String(text || '').split(/\r?\n/).filter(l => !DROP.some(re => re.test(l))).map(l => {
     const m = ECHO.exec(l);

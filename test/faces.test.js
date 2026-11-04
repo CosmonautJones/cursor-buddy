@@ -3,24 +3,21 @@ const assert = require('node:assert');
 const { FACES, STATES, buddyState, faceFor } = require('../src/overlay/faces');
 const theme = require('../src/overlay/theme');
 
-test('faceFor: one face per state, cursor and ascii styles', () => {
+test('faceFor: one face per state', () => {
   assert.deepStrictEqual(STATES, ['idle', 'listening', 'thinking', 'speaking', 'pointing', 'awaiting', 'acting', 'teaching', 'agents', 'blocked']);
   assert.strictEqual(faceFor('idle'), '(•‿•)');
-  assert.strictEqual(faceFor('thinking', 'cursor'), '(◔_◔)');
-  assert.strictEqual(faceFor('awaiting'), '(•_•)?');
+  assert.strictEqual(faceFor('thinking'), '(◔_◔)');
+  assert.strictEqual(faceFor('awaiting'), '(•_•)'); // the '?' is the motif badge's
   assert.strictEqual(faceFor('blocked'), '(×_×)');
-  assert.strictEqual(faceFor('idle', 'ascii'), '◤(•‿•)'); // hotspot at the corner glyph
-  assert.strictEqual(faceFor('blocked', 'ascii'), '◤(×_×)');
-  for (const s of STATES) assert.ok(faceFor(s, 'ascii').startsWith('◤') && faceFor(s, 'ascii').endsWith(faceFor(s)));
+  for (const s of STATES) assert.ok(!/[◤?\d]/.test(faceFor(s)), s); // no hotspot glyph, no doubled '?' or count
   assert.strictEqual(new Set(STATES.map(s => FACES[s])).size, STATES.length); // every state looks different
 });
 
-test('faceFor: speaking mouth, agent count, unknown state', () => {
+test('faceFor: speaking mouth, agents, unknown state', () => {
   assert.strictEqual(faceFor('speaking'), '(^◡^)');
-  assert.strictEqual(faceFor('speaking', 'cursor', { open: true }), '(^o^)');
-  assert.strictEqual(faceFor('idle', 'cursor', { open: true }), '(•‿•)');
-  assert.strictEqual(faceFor('agents', 'cursor', { agents: 2 }), '(•◡•)⚙2');
-  assert.strictEqual(faceFor('agents', 'ascii', { agents: 3 }), '◤(•◡•)⚙3');
+  assert.strictEqual(faceFor('speaking', { open: true }), '(^o^)');
+  assert.strictEqual(faceFor('idle', { open: true }), '(•‿•)');
+  assert.strictEqual(faceFor('agents'), '(•◡•)⚙'); // the running count is on the motif badge only
   assert.strictEqual(faceFor('nope'), '(•‿•)');
 });
 

@@ -10,9 +10,14 @@ test('wrapLines wraps on word boundaries within maxW', () => {
   for (const l of lines) assert.ok(measure(l) <= 140);
 });
 
-test('wrapLines keeps only the last maxLines lines', () => {
-  const lines = wrapLines(measure, 'one two three four five six seven eight nine ten', 70, 2);
-  assert.deepStrictEqual(lines, ['eight nine', 'ten']);
+test('wrapLines keeps only the last maxLines lines, marked with … at a word boundary', () => {
+  assert.deepStrictEqual(wrapLines(measure, 'one two three four five six seven eight nine ten', 70, 2), ['… nine', 'ten']);
+  assert.deepStrictEqual(wrapLines(measure, 'one two three four five six seven eight nine ten', 105, 2), ['… seven eight', 'nine ten']);
+  // A long path split by character never leaves a line starting mid-word.
+  const lines = wrapLines(measure, 'Agent finished in D:/code/some-really-long-project-name/packages/frontend. Two tests were fixed.', 140, 3);
+  assert.deepStrictEqual(lines, ['… Two', 'tests were fixed.']);
+  for (const l of lines) assert.ok(measure(l) <= 140, l);
+  assert.deepStrictEqual(wrapLines(measure, 'short text', 140, 2), ['short text']);
 });
 
 test('wrapLines splits words longer than maxW and handles empty text', () => {

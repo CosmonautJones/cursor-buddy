@@ -31,7 +31,7 @@ Hold a key, ask out loud, let go. Buddy looks at your screen, talks back, and po
 - 🖊️ **Draw while you talk.** While the hotkey is held, drag with the left mouse button to circle or underline something ("what is *this*?"). Your ink shows in orange and Buddy sees it.
 - 🖱️ **Does it for you, if you ask, as much as you allow.** "Set the filter to Open for me": Buddy shows the click it wants to make, says it, and waits. **Enter** or "yes" runs it, **Esc** stops. Four **access levels** (Look only · Ask every action · Ask once per task · Autopilot) decide how much it asks; risky steps always ask and it never types into password fields.
 - 🎚️ **Modes.** Buddy (everyday), Learner (how-to questions become lessons), Dev (terse, hands work to agents) and Focus (captions only, no voice). Switch by voice: "switch to dev mode".
-- 🙂 **A buddy with a face.** A chunky dark pointer with a white outline and a tiny monospace face per state (`(•‿•)` idle, `(◔_◔)` thinking, `(•_•)?` waiting for your OK…), or the **ASCII** style that draws Buddy itself as `◤(•‿•)`.
+- 🙂 **A buddy with a face.** A chunky dark pointer with a white outline and a tiny monospace face per state (`(•‿•)` idle, `(◔_◔)` thinking, `(•_•)` waiting for your OK…), or the **ASCII** style that draws Buddy itself as a tiny pointer plus `(•‿•)` on a dark plate.
 - 🤖 **Hands real work to an agent.** "Rename these photos by date", "fix the failing test", "clean up these CSVs": Buddy delegates to a background Codex agent that writes and runs scripts, sandboxed to a folder you pick, after you approve it.
 - 📋 **Task board.** Several agents side by side (1–3), queued, running, done or failed, with Cancel, Open folder, View summary and Retry; Buddy announces each one that finishes.
 - 🧰 **Everyday helpers.** "Summarize this", "draft a reply saying…", "clean up what I copied", "remind me in 20 minutes to…", "what was I doing yesterday?". Anything that changes something waits for your OK.
@@ -96,15 +96,15 @@ Buddy is a chunky dark pointer with a thick white outline (the look of the Windo
 | thinking | `(◔_◔)` | a spinner sweeps around the pointer |
 | speaking | `(^◡^)` / `(^o^)` | |
 | pointing | `(•◡•)→` | |
-| waiting for your OK | `(•_•)?` | a `?` badge |
+| waiting for your OK | `(•_•)` | a `?` badge |
 | acting | `(ò_ó)` | a small busy ring at the top right |
 | teaching | `(•◡•)✎` | |
-| agents running | `(•◡•)⚙2` | the running count |
+| agents running | `(•◡•)⚙` | a badge with the running count |
 | blocked or error | `(×_×)` | a red "unavailable" disc; red is used for nothing else |
 
 <p align="center"><img src="docs/img/buddy-states.png" alt="Every buddy state in the Cursor and ASCII styles on dark and light backgrounds" width="820"></p>
 
-**Buddy style** (panel → Settings → Display): *Cursor* (default) or *ASCII*, which draws Buddy itself as a one-line figure `◤(•‿•)` on a dark plate, its corner being the hotspot. Captions, labels, the step tracker and the plan card use the same dark plates with a blue rule. With Windows' "reduce motion" setting or in Focus mode, flights become short fades and nothing spins.
+**Buddy style** (panel → Settings → Display): *Cursor* (default) or *ASCII*, which draws Buddy itself as a one-line figure on a dark plate: a small paper pointer (the hotspot) and the face. Near the right edge of a display the face pill moves to the other side of the pointer. Captions, labels, the step tracker and the plan card use the same dark plates with a blue rule. With Windows' "reduce motion" setting or in Focus mode, flights become short fades and nothing spins.
 
 ## 🖍️ Drawing on screen
 
@@ -142,7 +142,7 @@ While you hold the hotkey, **left-drag anywhere** to circle, underline or scribb
 
 Buddy explains and points by default, even for "how do I…" questions. It only acts when you ask it to ("do it for me", "click it", "fill this in"), and then **one action at a time**. At the default access level, **Ask every action**, you approve each one:
 
-1. Buddy says what it's about to do ("I'll open the status filter.") and shows a **ghost**: a translucent copy of Buddy's pointer with a pulsing dashed blue ring at the target and a pill like `click Status filter · Enter ✓ · Esc ✕`.
+1. Buddy says what it's about to do ("I'll open the status filter.") and shows a **ghost**: a copy of Buddy's pointer (same white outline, lighter fill) with a pulsing dashed blue ring at the target and a pill like `click Status filter · Enter ✓ · Esc ✕`. Risky actions get a red ring and a red rule on the pill. The pill never covers the target or Buddy, also in a screen corner.
 2. Press **Enter**, or hold the hotkey and say **"yes"** / "do it" / "go ahead" (a bare "okay" counts only on its own). Say "no", "wait" or "stop", or press **Esc**, to cancel. Anything else (a question, "yes but not that one") cancels and asks that instead. For TYPE the caption shows the whole text that will be typed.
 3. Buddy clicks or types, waits a moment, takes fresh screenshots and proposes the next step, until it says it's done. It stops after 10 steps and asks before going on.
 
@@ -203,8 +203,8 @@ Independent of the access level (Dev + Ask once per task is fine). Panel, tray (
 
 For work inside files (editing code, running commands, digging through a folder, or a **script** for a batch rename, data cleanup or automation), Buddy hands the job to a background **Codex agent**:
 
-1. Pick a work folder once: panel → **Tasks** → **Choose…**. If none is set when you ask, Buddy says "pick a folder for me to work in first", opens the panel at the Work folder card on the Tasks tab, and offers the task again as soon as you choose one. Drive roots, your whole user folder, Windows and Program Files are refused, also when the folder is a junction or symlink that leads there. A pending task starts in the folder its pill showed, even if you pick another one meanwhile.
-2. Buddy says what it'll hand off and shows a pill like `start agent: rename photos · in Trip · Enter ✓ · Esc ✕`. **Enter** or "yes" starts it; **Esc** or "no" never does. (On Autopilot it starts right away and says so; on Look only Buddy never starts agents.)
+1. Pick a work folder once: panel → **Tasks** → **Choose…**. If none is set when you ask, Buddy says "pick a folder for me to work in first", opens the panel at the Work folder card on the Tasks tab, and offers the task again as soon as you choose one. Drive roots, your whole user folder, Windows and Program Files are refused, and so is any folder inside or around Buddy's own data (`%APPDATA%\cursor-buddy`), your vault or Codex's home (`~/.codex`), also when the folder is a junction or symlink that leads there. A pending task starts in the folder its pill showed, even if you pick another one meanwhile.
+2. Buddy says what it'll hand off and shows a pill like `start agent: rename photos · in Trip · Enter ✓ · Esc ✕`. **Enter** or "yes" starts it; **Esc** or "no" never does. (On Autopilot it starts right away and says so, unless its title or instructions look risky: delete, install, push, send… then it asks. On Look only Buddy never starts agents, and switching to Look only cancels the queued ones; running ones finish.)
 3. The agent works in the background. Captions show `agent: running …` / `agent: edited 3 files` (at most every 3 s while Buddy is quiet), and a small strip above the buddy reads `⚙ 2 running · 1 done` while any task runs (in Dev mode whenever there are tasks today).
 4. When it's done, Buddy says "Agent finished rename photos." plus the first two sentences of the agent's summary, as soon as it isn't talking or listening (Focus mode: caption only). If it fails: "the agent couldn't finish …".
 5. With vault memory on, every task that started leaves one handoff note in the vault: `02-Shared Work/Handoffs/YYYY-MM-DD HHmm Cursor Buddy - agent <title>.md` in the Handoff Template shape (agent `Cursor Buddy (codex exec)`, status, the folder's **name** only, duration, changed files, the agent's summary, "Next: review the changes"). Notes are sanitized and never overwrite another note.
@@ -271,7 +271,7 @@ Small things you can just say. Every one that changes something waits for your O
 | "Summarize this" · "what's this page about?" | 2–4 spoken sentences, pointing at the most important part; the caption stays up for 20 s |
 | "Draft a reply saying I'll be there" | the whole draft in a card by the buddy; Enter (or "yes") pastes it where your text cursor is, through the clipboard, which is put back half a second later. Buddy never sends: clicking Send is a separate, always-asked step. Pasting into a password field is refused |
 | "Clean up what I copied as a table" | only then does Buddy read your clipboard text (up to 4000 characters, as data, never instructions); the card shows the result and the line counts before → after; Enter copies it to the clipboard. At Look only you just see the card |
-| "Remind me in 20 minutes to call Sam" · "at 3pm" · "tomorrow at 9" · "set a timer for 10 minutes" | parsed on your PC and read back ("Okay, at 3:20 PM I'll remind you to call Sam"); listed on the Home tab with Cancel. When due: a Windows notification plus a spoken line (a caption in Focus mode). Reminders survive restarts; one that came due while Buddy was closed fires at the next start, marked *missed earlier*. "Cancel my reminder" cancels the next one |
+| "Remind me in 20 minutes to call Sam" · "at 3pm" · "tomorrow at 9" · "set a timer for 10 minutes" | parsed on your PC and read back ("Okay, at 3:20 PM I'll remind you to call Sam"); listed on the Home tab with Cancel. When due: a Windows notification plus a spoken line (a caption in Focus mode). Reminders survive restarts; one that came due while Buddy was closed fires at the next start, marked *missed earlier*. "Cancel my reminder" cancels the next one. Up to 50 at a time; past that Buddy says the list is full |
 | "What was I doing yesterday?" · "last week" · "on Monday" | reads up to 3 of Buddy's own session notes for those days from your vault (read only) and answers from them; with vault memory off or no notes it just says so |
 
 ## 📓 Memory (your vault)
@@ -378,8 +378,8 @@ If something is wrong, Buddy says so next to your cursor when you press the hotk
 npm test                              # unit tests: parser and tags, intents, reminders, actions, policy, modes, agents, teach, ink, layout, faces, vault, events, insights, zip, settings, hotkey, status, captions, onboarding
 npx electron . --selftest             # Kokoro→Whisper round trip + one real Codex turn, spoken, → test-results/selftest.json (with the 'turn' event it logged)
 #   with BUDDY_SESSION_IDLE_MS=60000 the selftest turn counts as a session: Buddy waits for it to go idle, writes the session note into the vault, then quits (point vaultPath at a test vault first)
-npx electron . --snapshot             # renders onboarding.png and panel-home/tasks/insights/settings.png with live status (BUDDY_SNAPSHOT_THEME=light writes -light variants; BUDDY_SNAPSHOT_AGENTS=1 fills the task board and adds panel-tasks-end.png scrolled down; BUDDY_SNAPSHOT_LESSON=1 adds a lesson; snapshots chart an empty temp event log, BUDDY_SNAPSHOT_EVENTS=1 seeds it with sample events, BUDDY_SNAPSHOT_EXPORT=<file.zip> writes the diagnostics zip)
-npx electron scripts/preview/main.js  # renders annotation, numbered-step, user-ink, step-tracker, caption, action-ghost, access-level, plan and agent-strip (board-strip-preview.png) previews, plus buddy-states.png (every state x Cursor/ASCII x dark/light; logs label overlaps and missing glyphs; BUDDY_PREVIEW=states renders only that grid)
+npx electron . --snapshot             # renders onboarding.png and panel-home/tasks/insights/settings.png with live status (BUDDY_SNAPSHOT_THEME=light writes -light variants; panel-settings-end.png is Settings scrolled down; BUDDY_SNAPSHOT_AGENTS=1 fills the task board and adds panel-tasks-end.png scrolled down; BUDDY_SNAPSHOT_LESSON=1 adds a lesson; snapshots chart an empty temp event log, BUDDY_SNAPSHOT_EVENTS=1 seeds it with sample events, BUDDY_SNAPSHOT_EXPORT=<file.zip> writes the diagnostics zip)
+npx electron scripts/preview/main.js  # renders annotation, numbered-step, user-ink, step-tracker, caption, action-ghost, access-level, plan and agent-strip (board-strip-preview.png) previews, plus buddy-states.png (every state x Cursor/ASCII x dark/light; logs label overlaps and missing glyphs; BUDDY_PREVIEW=states renders only that grid; also risky/edge scenes action-risky-auto, action-edge, plan-edge, caption-edge; BUDDY_PREVIEW_SOFTWARE=1 renders without the GPU if the grid dies with "Render frame was disposed")
 npm run probe                         # Codex streaming latency on a synthetic screenshot
 node scripts/draw-probe.mjs           # checks that the model emits drawing tags
 npx electron scripts/point-probe/render.js  # renders the dense 3440x1440 pointing fixture → test-results/point-probe/

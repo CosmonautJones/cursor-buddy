@@ -3,7 +3,7 @@
 (function () {
   const FACES = {
     idle: '(•‿•)', listening: '(•o•)', thinking: '(◔_◔)', speaking: '(^◡^)', pointing: '(•◡•)→',
-    awaiting: '(•_•)?', acting: '(ò_ó)', teaching: '(•◡•)✎', agents: '(•◡•)⚙', blocked: '(×_×)',
+    awaiting: '(•_•)', acting: '(ò_ó)', teaching: '(•◡•)✎', agents: '(•◡•)⚙', blocked: '(×_×)',
   };
   const SPEAKING_OPEN = '(^o^)';
   const STATES = Object.keys(FACES);
@@ -22,12 +22,10 @@
     return 'idle';
   }
 
-  // style 'cursor': the face for the pill beside the pointer; 'ascii': the whole one-line figure, the
-  // '◤' being the hotspot. open: the speaking mouth is open (alternates while talking). agents: running count.
-  function faceFor(state, style = 'cursor', { open = false, agents = 0 } = {}) {
-    let face = state === 'speaking' && open ? SPEAKING_OPEN : FACES[state] || FACES.idle;
-    if (state === 'agents' && agents > 0) face += agents;
-    return style === 'ascii' ? `◤${face}` : face;
+  // The face for the pill beside the pointer, or beside the small vector hotspot in ASCII style. open: the
+  // speaking mouth is open (alternates while talking). Counts and '?' live in the motif badge, not here.
+  function faceFor(state, { open = false } = {}) {
+    return state === 'speaking' && open ? SPEAKING_OPEN : FACES[state] || FACES.idle;
   }
 
   const api = { FACES, STATES, buddyState, faceFor };

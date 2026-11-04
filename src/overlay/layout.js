@@ -8,13 +8,15 @@
   const inside = (r, b) => r.x >= b.x && r.y >= b.y && r.x + r.w <= b.x + b.w && r.y + r.h <= b.y + b.h;
   const cost = (r, obstacles) => obstacles.reduce((s, o) => s + overlapArea(r, o), 0);
 
-  // Best spot for a label of `size` next to `anchor`: 8 candidates in preference order, least overlap
-  // with `obstacles` wins, off-screen candidates are rejected (clamped only if every one is off-screen).
+  // Best spot for a label of `size` next to `anchor`: 8 candidates in preference order, then 4 a step further
+  // above and below (for a crowded corner), least overlap with `obstacles` wins, off-screen candidates are
+  // rejected (clamped only if every one is off-screen).
   function placeLabel(anchor, size, obstacles, bounds, gap = 10) {
-    const { x, y } = anchor, { w, h } = size;
+    const { x, y } = anchor, { w, h } = size, far = gap + h + 30;
     const cands = [
       [x + gap, y - h - gap], [x - w - gap, y - h - gap], [x + gap, y + gap], [x - w - gap, y + gap],
       [x + gap, y - h / 2], [x - w - gap, y - h / 2], [x - w / 2, y - h - gap], [x - w / 2, y + gap],
+      [x + gap, y - h - far], [x - w - gap, y - h - far], [x + gap, y + far], [x - w - gap, y + far],
     ].map(([cx, cy]) => ({ x: cx, y: cy, w, h }));
     let best = null, bestCost = Infinity;
     for (const r of cands) {

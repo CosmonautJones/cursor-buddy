@@ -202,6 +202,19 @@ test('AgentManager passes only an allowlisted environment: no keys, tokens or se
   assert.ok(Object.keys(env).some(k => /^path$/i.test(k)) && Object.keys(env).some(k => /^systemroot$/i.test(k)));
 });
 
+test('AgentManager.cancelQueued: Look only stops queued tasks from starting, running ones carry on', async () => {
+  const children = [];
+  const m = new AgentManager({ exe: () => 'codex.exe', spawnFn: fakeSpawn(children), kill: () => {}, maxRunning: 1 });
+  m.start({ title: 'one', instructions: 'x', folder: 'D:\\w' });
+  m.start({ title: 'two', instructions: 'x', folder: 'D:\\w' });
+  assert.deepStrictEqual(m.cancelQueued().map(t => t.title), ['two']);
+  children[0].finish(0, ok);
+  await tick();
+  assert.strictEqual(children.length, 1); // 'two' never spawned
+  assert.deepStrictEqual(m.list().map(t => t.status), ['done', 'cancelled']);
+  assert.deepStrictEqual(m.cancelQueued(), []);
+});
+
 test('AgentManager.cancelAll never starts a queued task while quitting', () => {
   const children = [], kills = [];
   const m = new AgentManager({ exe: () => 'codex.exe', spawnFn: fakeSpawn(children), kill: pid => kills.push(pid) });
@@ -211,6 +224,18 @@ test('AgentManager.cancelAll never starts a queued task while quitting', () => {
   assert.strictEqual(children.length, 2);
   assert.deepStrictEqual(m.list().map(t => t.status), ['cancelled', 'cancelled', 'cancelled']);
   assert.deepStrictEqual(kills, children.map(c => c.pid));
+});
+
+test('validateAgentFolder refuses folders inside or around Buddy state, the vault and Codex home', () => {
+  const protect = ['C:\\Users\\Ann\\AppData\\Roaming\\cursor-buddy', 'C:\\Users\\Ann\\Documents\\Agent Collaboration Vault', 'C:\\Users\\Ann\\.codex', null];
+  const opts = { home: 'C:\\Users\\Ann', env: {}, protect, isDir: () => true };
+  for (const p of [...protect.slice(0, 3), 'C:\\Users\\Ann\\Documents', 'C:\\Users\\Ann\\AppData\\Roaming', 'C:\\Users\\Ann\\AppData',
+    'C:\\Users\\Ann\\Documents\\Agent Collaboration Vault\\02-Shared Work', 'c:\\users\\ann\\.codex\\sessions\\', 'C:\\Users\\Ann\\AppData\\Roaming\\cursor-buddy\\events']) {
+    assert.match(validateAgentFolder(p, opts), /agents must not change/, p);
+  }
+  assert.strictEqual(validateAgentFolder('C:\\Users\\Ann\\Documents\\proj', opts), null);
+  assert.strictEqual(validateAgentFolder('C:\\Users\\Ann\\.codexer', opts), null); // a prefix is not inside
+  assert.match(validateAgentFolder('D:\\link', { ...opts, realpath: () => 'C:\\Users\\Ann\\.codex' }), /links to .*agents must not change/);
 });
 
 test('validateAgentFolder checks where a junction or symlink really points', () => {

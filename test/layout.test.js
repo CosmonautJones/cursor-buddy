@@ -24,6 +24,15 @@ test('a label avoids a given box', () => {
   assert.strictEqual(overlapArea(r, box), 0);
 });
 
+test('a confirm pill at a bottom-right target keeps off the target ring and the buddy beside it', () => {
+  const t = { x: 972, y: 582 }; // a 987x592 overlay
+  const ring = { x: t.x - 26, y: t.y - 26, w: 52, h: 52 }, buddy = { x: 900, y: 520, w: 90, h: 46 };
+  const r = placeLabel(t, { w: 417, h: 28 }, [ring, buddy], { x: 8, y: 8, w: 987 - 16, h: 592 - 16 }, 28);
+  assert.strictEqual(overlapArea(r, ring), 0);
+  assert.strictEqual(overlapArea(r, buddy), 0);
+  assert.ok(r.x >= 8 && r.x + r.w <= 979 && r.y >= 8, JSON.stringify(r));
+});
+
 test('a label in a corner with no room still lands on screen', () => {
   const r = placeLabel({ x: 0, y: 0 }, { w: 2000, h: 26 }, [], bounds);
   assert.ok(r.x >= bounds.x && r.y >= bounds.y);

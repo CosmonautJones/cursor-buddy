@@ -36,7 +36,7 @@ function renderStatus() {
   $('headline').textContent = waiting.length ? `Warming up: ${waiting.join(', ')}…` : `Hold ${HOTKEYS[settings.hotkey] || 'Ctrl+Alt'} and talk`;
   // The header mascot wears the buddy's faces: happy when ready, thinking while warming up, crossed out on a problem.
   const problem = ['signed-out', 'not-installed', 'error'].includes(status.codex) || status.stt === 'error' || status.tts === 'error';
-  $('mascot').textContent = problem ? '◤(×_×)' : waiting.length ? '◤(◔_◔)' : '◤(•‿•)';
+  $('mascot-face').textContent = problem ? '(×_×)' : waiting.length ? '(◔_◔)' : '(•‿•)';
   $('mascot').classList.toggle('bad', problem);
   fillSelect($('model'), status.models || [], settings.model);
   // The vault in use (the setting, or the auto-detected default), or why there is none.
@@ -84,7 +84,8 @@ function taskItem(t) {
   head.append(el('span', `chip ${t.status}`, t.status), Object.assign(el('span', 'title', t.title), { title: t.title }), el('span', 'time muted', t.startedAt ? elapsed(t) : ''));
   const ended = !['queued', 'running'].includes(t.status);
   const meta = [folderName(t.folder), t.filesChanged ? `${t.filesChanged} file${t.filesChanged === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ');
-  li.append(head, Object.assign(el('div', 'last', t.status === 'done' && t.summary ? t.summary : t.last), { title: t.folder }));
+  li.append(head);
+  if (!(ended && expanded.has(t.id))) li.append(Object.assign(el('div', 'last', t.status === 'done' && t.summary ? t.summary : t.last), { title: t.folder })); // expanded: the detail shows it in full
   const acts = el('div', 'acts');
   acts.append(el('span', 'meta', meta));
   if (!ended) acts.append(taskButton('Cancel', () => buddy.invoke('agents:cancel', t.id)));
@@ -164,11 +165,11 @@ function stacked(id, parts, summary) {
   for (const [n, cls] of parts) { if (!n) continue; const pw = n / total * w; inner += `<rect class="${cls}" x="${x.toFixed(2)}" y="0" width="${pw.toFixed(2)}" height="12"/>`; x += pw; }
   setChart(id, inner, summary);
 }
-const legend = parts => parts.filter(([n]) => n).map(([n, cls, name]) => `<span class="key"><i class="${cls}"></i>${esc(name)} ${n}</span>`).join('');
+const legend = parts => parts.map(([n, cls, name]) => `<span class="key"><i class="${cls}"></i>${esc(name)} ${n}</span>`).join('');
 
 function renderInsights(a) {
   const ac = a.actions, ag = a.agents, ls = a.lessons;
-  const actionTotal = ac.approved + ac.auto + ac.rejected + ac.blocked, agentTotal = ag.done + ag.failed + ag.cancelled, stepTotal = ls.pass + ls.fail + ls.abandon;
+  const actionTotal = ac.approved + ac.auto + ac.rejected + ac.blocked + ac.failed, agentTotal = ag.done + ag.failed + ag.cancelled, stepTotal = ls.pass + ls.fail + ls.abandon;
   const any = a.turns || actionTotal || agentTotal || stepTotal || a.features.length;
   $('insights-empty').hidden = !!any; $('insights').hidden = !any;
   if (!any) return;
@@ -184,23 +185,25 @@ function renderInsights(a) {
   $('ins-turns-sum').textContent = `${last14} turns${busiest.turns ? ` · max ${busiest.turns}/day` : ''}`;
   // First audio: p90 (dashed) and p50 lines per day, gaps where a day had no turns.
   const vals = a.latency.series.flatMap(p => [p.p50, p.p90]).filter(v => v != null), top = Math.max(1000, ...vals);
-  const y = v => (40 - v / top * 29).toFixed(1), cx = i => (i * slot + slot / 2).toFixed(1);
+  const y = v => (40 - v / top * 26).toFixed(1), cx = i => (i * slot + slot / 2).toFixed(1);
   const line = key => a.latency.series.reduce((d, p, i, s) => p[key] == null ? d : `${d}${i && s[i - 1][key] != null ? 'L' : 'M'}${cx(i)} ${y(p[key])} `, '');
   const dots = a.latency.series.map((p, i) => p.p50 == null ? '' : `<circle class="f-accent" cx="${cx(i)}" cy="${y(p.p50)}" r="2.2"/>`).join('');
-  setChart('ins-lat', `<line class="grid faint" x1="0" x2="${W}" y1="10.5" y2="10.5"/><line class="grid" x1="0" x2="${W}" y1="40.5" y2="40.5"/><text x="${W}" y="7" text-anchor="end">${secs(top)}</text><path class="s-p90" d="${line('p90')}"/><path class="s-p50" d="${line('p50')}"/>${dots}`,
+  setChart('ins-lat', `<line class="grid faint" x1="0" x2="${W}" y1="14.5" y2="14.5"/><line class="grid" x1="0" x2="${W}" y1="40.5" y2="40.5"/><text x="${W}" y="9" text-anchor="end">${secs(top)}</text><path class="s-p90" d="${line('p90')}"/><path class="s-p50" d="${line('p50')}"/>${dots}`,
     `p50 ${secs(a.latency.p50)}, p90 ${secs(a.latency.p90)} over 30 days`);
   $('ins-lat-sum').innerHTML = `<b class="k-p50">p50 ${secs(a.latency.p50)}</b> · <span class="k-p90">p90 ${secs(a.latency.p90)}</span>`;
   // Outcomes.
   const actParts = [[ac.approved, 'f-ok', 'approved'], [ac.auto, 'f-auto', 'auto'], [ac.rejected, 'f-muted', 'rejected'], [ac.blocked, 'f-bad', 'blocked'], [ac.failed, 'f-failed', 'failed']];
   stacked('ins-act', actParts, actParts.filter(([n]) => n).map(([n, , name]) => `${n} ${name}`).join(', ') || 'none');
   $('ins-act-sum').textContent = `${actionTotal} action${actionTotal === 1 ? '' : 's'}`;
-  $('ins-act-legend').innerHTML = legend(actParts) || '<span class="muted">none yet</span>';
+  $('ins-act-legend').innerHTML = legend(actParts);
   const agParts = [[ag.done, 'f-ok', 'done'], [ag.failed, 'f-bad', 'failed'], [ag.cancelled, 'f-muted', 'cancelled']];
   stacked('ins-agents', agParts, agentTotal ? agParts.filter(([n]) => n).map(([n, , name]) => `${n} ${name}`).join(', ') : 'none');
+  $('ins-agents-legend').innerHTML = legend(agParts);
   $('ins-agents-sum').textContent = agentTotal ? `${ag.done}/${agentTotal} done · median ${dur(ag.medianMs)}` : 'no agent tasks yet';
   const lsParts = [[ls.pass, 'f-ok', 'pass'], [ls.fail, 'f-warn', 'fail'], [ls.abandon, 'f-muted', 'abandoned']];
   const passRate = stepTotal ? Math.round(ls.pass / stepTotal * 100) : null;
   stacked('ins-lessons', lsParts, stepTotal ? `${passRate}% of ${stepTotal} steps passed` : 'none');
+  $('ins-lessons-legend').innerHTML = legend(lsParts);
   $('ins-lessons-sum').textContent = stepTotal ? `${passRate}% pass · ${stepTotal} steps` : 'no lessons yet';
   // Rankings.
   const top1 = a.categories[0]?.count || 1;
@@ -208,7 +211,7 @@ function renderInsights(a) {
   $('ins-feats').innerHTML = a.features.length ? a.features.map(f => `<span class="chip">${esc(f.name)} ×${f.count}</span>`).join('') : '<span class="muted">none yet</span>';
 }
 const loadInsights = () => buddy.invoke('insights:get').then(renderInsights).catch(() => {});
-const EXPORT_NOTE = 'Log without transcripts, events, settings';
+const EXPORT_NOTE = 'Log, events and settings, no transcripts';
 $('export').onclick = async () => {
   $('export').disabled = true;
   const r = await buddy.invoke('diagnostics:export').catch(err => ({ error: err.message }));

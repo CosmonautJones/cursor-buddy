@@ -4,11 +4,12 @@
 const LEVELS = ['look', 'ask', 'plan', 'auto'];
 const LEVEL_NAMES = { look: 'Look only', ask: 'Ask every action', plan: 'Ask once per task', auto: 'Autopilot' };
 
-// Words that make an action risky wherever they appear: the action's label, the text it types, or the goal.
+// Words that make an action risky wherever they appear: the action's label, the text it types, an agent task's
+// title and instructions, or the goal.
 const RISKY_WORDS = new RegExp(`\\b(${[
   'send', 'sends', 'sent', 'sending', 'post', 'posts', 'posted', 'posting', 'submit\\w*', 'reply', 'replies', 'replied', 'replying',
   'publish\\w*', 'delet\\w*', 'remov\\w*', 'trash\\w*', 'eras\\w*', 'buy\\w*', 'bought', 'purchas\\w*', 'pay', 'pays', 'paid', 'paying',
-  'payments?', 'checkout', 'check out', 'order', 'ordering', 'subscrib\\w*', 'transfer\\w*', 'install\\w*', 'uninstall\\w*', 'admin\\w*',
+  'payments?', 'push', 'pushes', 'pushed', 'pushing', 'checkout', 'check out', 'order', 'ordering', 'subscrib\\w*', 'transfer\\w*', 'install\\w*', 'uninstall\\w*', 'admin\\w*',
   'password\\w*', 'security', 'accounts?', 'permissions?', 'sign out', 'signing out', 'log out', 'logging out', 'discard\\w*',
   "don'?t save", 'do not save', 'close', 'closing',
 ].join('|')})\\b`, 'i');
@@ -30,7 +31,7 @@ function riskOf(action, goal = '') {
     if (RISKY_KEYS.has(keys)) return { risky: true, why: `key ${keys}` };
     if (keys === 'enter' && SEND_GOAL.test(goal)) return { risky: true, why: 'enter while sending' };
   }
-  const where = [['label', action.label], ['text', action.text], ['title', action.title], ['goal', goal]];
+  const where = [['label', action.label], ['text', action.text], ['title', action.title], ['instructions', action.instructions], ['goal', goal]];
   for (const [name, value] of where) {
     const m = value && RISKY_WORDS.exec(value);
     if (m) return { risky: true, why: `${name} says "${m[1].toLowerCase()}"` };

@@ -34,6 +34,18 @@ test('createReminders: add, list in time order, cancel, cancelNext, take fires o
   assert.deepStrictEqual(createReminders(file).list(), []);
 });
 
+test('createReminders: at the cap a new reminder is refused, never silently dropped', () => {
+  const { MAX } = require('../src/reminders');
+  const t = 1_000_000, store = createReminders(null, { now: () => t });
+  for (let i = 1; i <= MAX; i++) assert.ok(store.add({ at: t + i * 60_000, text: `r${i}` }));
+  assert.strictEqual(store.add({ at: t + 86_400_000, text: 'pay rent' }), null);
+  assert.strictEqual(store.add({ at: t + 1000, text: 'sooner' }), null);
+  assert.strictEqual(store.list().length, MAX);
+  assert.ok(!store.list().some(r => r.text === 'pay rent'));
+  store.cancelNext();
+  assert.strictEqual(store.add({ at: t + 86_400_000, text: 'pay rent' }).text, 'pay rent');
+});
+
 test('createReminders: a broken or missing file starts empty; null file stays in memory', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'buddy-rem-')), file = path.join(dir, 'reminders.json');
   fs.writeFileSync(file, '{not json');

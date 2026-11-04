@@ -131,3 +131,14 @@ test('redactLog drops transcript lines and cuts user text after ": "', () => {
     `${ts} settings changed: voice`,
   ]);
 });
+
+test('redactLog cuts the task title out of an agent note name; session note names stay', () => {
+  const ts = '[2026-11-04T12:00:00.000Z]';
+  const out = redactLog([
+    `${ts} vault write 2026-11-04 1200 Cursor Buddy - agent email Sam the Q3 layoffs list.md ok (agent a1)`,
+    `${ts} vault write agent a1 note ok`,
+    `${ts} vault write 2026-11-04 1200 Cursor Buddy - session.md ok (quit)`,
+  ].join('\n'));
+  assert.ok(!/layoffs|Sam/.test(out));
+  assert.deepStrictEqual(out.split('\n'), [`${ts} vault write [redacted]`, `${ts} vault write agent a1 note ok`, `${ts} vault write 2026-11-04 1200 Cursor Buddy - session.md ok (quit)`]);
+});

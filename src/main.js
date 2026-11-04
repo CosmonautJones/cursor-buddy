@@ -940,7 +940,10 @@ ipcMain.handle('lesson:stop', () => { if (lesson.state !== 'off') { lessonEvent(
 const AGENT_CAPTION_MS = 3000;
 let pendingTasks = null, taskQueue = [], agentCaptionAt = 0; // pendingTasks: waiting for a folder; taskQueue: a batch's next tasks
 const agentNews = [];
-const agentFolderProblem = (folder = store.get().agentFolder) => validateAgentFolder(folder, { home: app.getPath('home'), env: process.env });
+// Buddy's own state, the vault (even with vault memory off) and Codex's home are never an agent's workspace.
+const agentProtected = () => [app.getPath('userData'), vault.resolveVault(store.get().vaultPath, { home: app.getPath('home') }),
+  process.env.CODEX_HOME || path.join(app.getPath('home'), '.codex')];
+const agentFolderProblem = (folder = store.get().agentFolder) => validateAgentFolder(folder, { home: app.getPath('home'), env: process.env, protect: agentProtected() });
 
 // Starts in the folder that was shown and approved; network only if it was on then and still is.
 function startAgent(a) {
@@ -1046,7 +1049,8 @@ function onAgentUpdate(u) {
 // Each finished task (done, failed, or cancelled after it started) leaves one new handoff note in the vault.
 function agentHandoff(u) {
   if (!vaultRoot) return;
-  try { log(`vault write ${vault.writeAgentNote(vaultRoot, u)} ok (agent ${u.id})`); track('vault', { kind: 'agent', ok: true }); }
+  // Logged by id only: the note's file name holds the task title, which the diagnostics export must not carry.
+  try { vault.writeAgentNote(vaultRoot, u); log(`vault write agent ${u.id} note ok`); track('vault', { kind: 'agent', ok: true }); }
   catch (err) { log(`vault write agent ${u.id} failed: ${err.message}`); track('vault', { kind: 'agent', ok: false }); }
 }
 
@@ -1199,6 +1203,7 @@ const toasts = new Set(); // keeps each Notification alive until it closes
 function remindersChanged() { broadcast('reminders', reminders.list()); }
 function addReminder(r) {
   const saved = reminders.add(r);
+  if (!saved) { log('reminder refused: the list is full'); return say('You already have fifty reminders. Cancel one first.'); }
   log(`reminder set for ${new Date(saved.at).toISOString()} (${saved.timer ? 'timer' : 'reminder'} ${saved.id})`);
   track('reminder', { phase: 'created' }); track('feature', { name: saved.timer ? 'timer' : 'reminder' });
   remindersChanged();
@@ -1330,7 +1335,17 @@ function onSettingsChange(keys, s) {
   if (has('access')) {
     audit('level', { from: lastAccess, to: s.access, by: changeBy || 'panel' });
     lastAccess = s.access;
-    if (s.access === 'look') abortAct('look only', act.active() ? 'stopped: look only' : '');
+    if (s.access === 'look') {
+      const busy = act.active();
+      abortAct('look only', busy ? 'stopped: look only' : '');
+      pendingTasks = null; // Look only never starts agents: not the ones waiting for a folder, not the queued ones
+      const cancelled = agents.cancelQueued(), running = agents.list().filter(t => t.status === 'running').length;
+      if (cancelled.length || running) {
+        log(`look only: ${cancelled.length} queued agent task${cancelled.length === 1 ? '' : 's'} cancelled, ${running} still running`);
+        const parts = [cancelled.length && `${cancelled.length} queued cancelled`, running && `${running} agent${running === 1 ? '' : 's'} still running`].filter(Boolean);
+        if (!busy) showHint(`Look only: ${parts.join(', ')}`, 3500);
+      }
+    }
   }
   if (has('mode')) {
     audit('mode', { from: lastMode, to: s.mode, by: changeBy || 'panel' });
@@ -1338,7 +1353,7 @@ function onSettingsChange(keys, s) {
     toEngine('settings', { mute: !modeFor(s.mode).voice });
   }
   changeBy = null;
-  if (has('captions') || has('alwaysShow') || has('access') || has('mode')) toOverlays('settings', overlaySettings(s));
+  if (has('captions') || has('alwaysShow') || has('access') || has('mode') || has('buddyStyle')) toOverlays('settings', overlaySettings(s));
   if (has('vaultMemory') || has('vaultPath')) loadVault();
   if (has('agentMaxRunning')) agents.setMaxRunning(s.agentMaxRunning);
   if (has('launchAtLogin')) {
@@ -1440,7 +1455,9 @@ async function runSelftest() {
   const tail = parser.end();
   if (firstChunkMs == null && tail.length) firstChunkMs = Date.now() - t1;
   segs.push(...tail); tail.forEach(speak);
-  Object.assign(turnStat, { firstTokenMs: r.firstDeltaMs, totalMs: r.totalMs, model: brain.model, ended: true });
+  // Counted here: the selftest never goes through the turn's segment handler.
+  Object.assign(turnStat, { firstTokenMs: r.firstDeltaMs, totalMs: r.totalMs, model: brain.model, ended: true,
+    points: segs.filter(s => s.point).length, marks: segs.reduce((n, s) => n + (s.marks?.length || 0), 0) });
   const turnStatRef = turnStat;
   toEngine('speak-end', { turn });
   await spoken;
@@ -1465,6 +1482,7 @@ async function runSelftest() {
 // the panel's settings:set first, BUDDY_SNAPSHOT_PREVIEW=1 plays the voice preview and
 // BUDDY_SNAPSHOT_THEME=light renders the light theme into <name>-light.png. BUDDY_SNAPSHOT_EVENTS=1 seeds
 // sample events for the Insights tab, BUDDY_SNAPSHOT_EXPORT=<file.zip> writes the diagnostics zip there.
+// panel-settings-end.png is the Settings tab scrolled to the bottom.
 // BUDDY_SNAPSHOT_AGENTS=1 fills the task board with samples and adds panel-tasks-end.png (scrolled down).
 // BUDDY_SNAPSHOT_REMINDERS=1 lists sample reminders on the Home tab.
 const SNAPSHOT_LIGHT = process.env.BUDDY_SNAPSHOT_THEME === 'light';
@@ -1483,6 +1501,7 @@ const SNAPSHOTS = [['onboarding', async () => {
   log(`snapshot onboarding codex step: ${await win.webContents.executeJavaScript("document.querySelector('#step-codex .icon').className + ' | ' + document.getElementById('codex-detail').textContent")}`);
   return win;
 }], ...PANEL_TABS.map(t => [`panel-${t}`, () => snapshotPanel(t)]),
+  ['panel-settings-end', async () => { await snapshotPanel('settings'); await panel.webContents.executeJavaScript("document.getElementById('tab-settings').scrollTop = 1e6"); return panel; }],
   ...(process.env.BUDDY_SNAPSHOT_AGENTS ? [['panel-tasks-end', async () => { await snapshotPanel('tasks'); await panel.webContents.executeJavaScript("document.getElementById('agent-tasks').scrollTop = 1e6"); return panel; }]] : [])];
 async function preparePanelSnapshot() {
   await panelLoaded;

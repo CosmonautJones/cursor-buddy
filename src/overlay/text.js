@@ -1,21 +1,34 @@
 // Pure overlay helpers (no DOM), loaded before overlay.js and required by tests.
 (function () {
-  // Greedy word wrap; words wider than maxW are split by character. Keeps the last maxLines lines.
+  // Greedy word wrap; words wider than maxW are split by character. Keeps the last maxLines lines; when
+  // earlier ones are dropped the first kept line starts with '…' at a word boundary, so it never reads as
+  // the start of the text.
   function wrapLines(measure, text, maxW, maxLines) {
-    const lines = [];
-    let line = '';
+    const lines = [], fresh = []; // fresh[i]: line i starts at a word boundary
+    let line = '', lineFresh = true;
+    const push = (l, f) => { lines.push(l); fresh.push(f); };
     for (let word of String(text || '').split(/\s+/).filter(Boolean)) {
+      let wordFresh = true;
       while (measure(word) > maxW && word.length > 1) {
-        if (line) { lines.push(line); line = ''; }
+        if (line) { push(line, lineFresh); line = ''; }
         let n = word.length - 1;
         while (n > 1 && measure(word.slice(0, n)) > maxW) n--;
-        lines.push(word.slice(0, n)); word = word.slice(n);
+        push(word.slice(0, n), wordFresh); word = word.slice(n); wordFresh = false;
       }
       const next = line ? `${line} ${word}` : word;
-      if (line && measure(next) > maxW) { lines.push(line); line = word; } else line = next;
+      if (line && measure(next) > maxW) { push(line, lineFresh); line = word; lineFresh = wordFresh; }
+      else { if (!line) lineFresh = wordFresh; line = next; }
     }
-    if (line) lines.push(line);
-    return lines.slice(-maxLines);
+    if (line) push(line, lineFresh);
+    if (lines.length <= maxLines) return lines;
+    let i = lines.length - maxLines;
+    while (i < lines.length - 1 && !fresh[i] && !lines[i].includes(' ')) i++; // skip pieces of a split word
+    const kept = lines.slice(i);
+    let first = kept[0];
+    if (!fresh[i]) first = first.slice(first.indexOf(' ') + 1); // drop a split word's tail
+    while (measure(`… ${first}`) > maxW && first.length > 1) first = first.includes(' ') ? first.slice(first.indexOf(' ') + 1) : first.slice(1);
+    kept[0] = `… ${first}`;
+    return kept;
   }
 
   // Transient buddy: should the body be shown? quietSince = last time anything was going on.

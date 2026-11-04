@@ -25,9 +25,11 @@ function createReminders(file, { now = Date.now } = {}) {
   let seq = 0;
   return {
     list: () => upcoming(list),
+    // null when MAX are already set: refused rather than dropped later without a word.
     add({ at, text, timer = false }) {
+      if (list.length >= MAX) return null;
       const r = { id: `r${now().toString(36)}${(seq++).toString(36)}`, at, text: String(text).slice(0, 200), timer: !!timer, createdAt: now() };
-      list = upcoming([...list, r]).slice(0, MAX);
+      list = upcoming([...list, r]);
       save();
       return r;
     },
@@ -41,4 +43,4 @@ function createReminders(file, { now = Date.now } = {}) {
   };
 }
 
-module.exports = { dueReminders, createReminders, MISSED_MS };
+module.exports = { dueReminders, createReminders, MISSED_MS, MAX };
