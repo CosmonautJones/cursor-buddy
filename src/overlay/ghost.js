@@ -53,7 +53,8 @@
     active: () => !!ghost,
     draw(now) {
       if (!ghost) return;
-      const a = Math.min(1, (now - ghost.t0) / 200), text = `${ghost.label} · Enter ✓ · Esc ✕`;
+      // auto: it runs by itself in a moment (Autopilot, an approved plan), so only Esc is offered.
+      const a = Math.min(1, (now - ghost.t0) / 200), text = ghost.auto ? `${ghost.label} · Esc ✕` : `${ghost.label} · Enter ✓ · Esc ✕`;
       g.save(); g.globalAlpha = a;
       if (ghost.kind === 'type' || ghost.kind === 'key' || ghost.x == null) {
         const p = anchor();

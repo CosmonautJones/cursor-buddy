@@ -37,7 +37,11 @@ function renderStatus() {
 }
 
 function renderSettings() {
-  for (const k of ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'actions', 'agentNetwork', 'teachMode']) $(k).checked = !!settings[k];
+  for (const k of ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'agentNetwork']) $(k).checked = !!settings[k];
+  $('access').value = settings.access; $('access').dataset.level = settings.access;
+  $('access-note').textContent = ACCESS_NOTES[settings.access] || '';
+  $('mode').value = settings.mode;
+  $('mode-note').textContent = MODE_NOTES[settings.mode] || '';
   $('agent-folder').textContent = settings.agentFolder || 'not set';
   $('agent-folder').title = settings.agentFolder || '';
   $('agent-folder').classList.toggle('unset', !settings.agentFolder);
@@ -85,12 +89,26 @@ function renderLesson(l) {
   })));
 }
 
+const ACCESS_NOTES = {
+  look: 'Buddy points, draws and talks, never clicks, types or starts agents.',
+  ask: 'Enter or "yes" approves each action. Esc stops.',
+  plan: 'Buddy shows its plan; one Enter runs it all. Risky steps still ask. Esc stops.',
+  auto: 'Buddy acts without asking. Risky steps (send, delete, pay, install…) still ask. Esc stops.',
+};
+const MODE_NOTES = {
+  buddy: 'Everyday companion: short answers, points and draws.',
+  learner: 'How-to questions become step-by-step lessons.',
+  dev: 'Terse; hands real work to agents in your folder.',
+  focus: 'Captions only, no voice, minimal motion.',
+};
 const save = patch => buddy.invoke('settings:set', patch).then(s => { settings = s; renderSettings(); });
 $('model').onchange = e => save({ model: e.target.value });
 $('voice').onchange = e => save({ voice: e.target.value });
 $('speed').oninput = e => { $('speed-val').textContent = `${Number(e.target.value).toFixed(2)}x`; };
 $('speed').onchange = e => save({ speed: Number(e.target.value) });
-for (const k of ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'actions', 'agentNetwork', 'teachMode']) $(k).onchange = e => save({ [k]: e.target.checked });
+for (const k of ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'agentNetwork']) $(k).onchange = e => save({ [k]: e.target.checked });
+$('access').onchange = e => save({ access: e.target.value });
+$('mode').onchange = e => save({ mode: e.target.value });
 for (const r of document.querySelectorAll('input[name=hotkey]')) r.onchange = e => save({ hotkey: e.target.value });
 $('preview').onclick = async () => {
   $('preview').disabled = true; $('preview').textContent = 'Speaking…';

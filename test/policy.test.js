@@ -1,0 +1,95 @@
+const test = require('node:test');
+const assert = require('node:assert');
+const { riskOf, decide, stepMatches, levelCommand, credentialLike, typeRefusal, LEVELS } = require('../src/policy');
+
+test('riskOf: the model flag alone makes an action risky', () => {
+  assert.deepStrictEqual(riskOf({ kind: 'click', label: 'OK', risky: true }), { risky: true, why: 'flagged by the model' });
+  assert.deepStrictEqual(riskOf({ kind: 'click', label: 'Filter' }, 'set the filter to Open'), { risky: false, why: '' });
+  assert.deepStrictEqual(riskOf(null), { risky: false, why: '' });
+});
+
+test('riskOf: keywords in the label, typed text, task title or goal', () => {
+  for (const label of ['click Send', 'click Post', 'click Submit', 'click Reply all', 'click Publish', 'click Delete', 'click Remove',
+    'click Move to trash', 'click Erase', 'click Buy now', 'click Purchase', 'click Pay', 'click Checkout', 'click Order', 'click Subscribe',
+    'click Transfer', 'click Install', 'click Uninstall', 'click Run as administrator', 'click Change password', 'click Security',
+    'click Account', 'click Permissions', 'click Sign out', 'click Log out', 'click Discard', "click Don't save", 'click Close']) {
+    assert.strictEqual(riskOf({ kind: 'click', label }).risky, true, label);
+  }
+  assert.match(riskOf({ kind: 'click', label: 'click Delete' }).why, /label says "delete"/);
+  assert.match(riskOf({ kind: 'type', label: "type 'x'", text: 'please remove me' }).why, /text says "remove"/);
+  assert.match(riskOf({ kind: 'task', label: 'start agent: install deps', title: 'install deps' }).why, /install/);
+  assert.match(riskOf({ kind: 'click', label: 'click To' }, 'send this email to Sam').why, /goal says "send"/);
+  for (const label of ['click Save', 'click File', 'click All statuses', 'click Sender name', 'click Postcode', 'click Orders', 'click Closet']) {
+    assert.strictEqual(riskOf({ kind: 'click', label }).risky, false, label);
+  }
+});
+
+test('riskOf: destructive key combos; Enter only when the goal is about sending', () => {
+  for (const keys of ['alt+f4', 'Ctrl+W', 'ctrl+q', 'shift+delete', 'shift+del', 'control+enter', 'ctrl + enter']) assert.strictEqual(riskOf({ kind: 'key', keys }).risky, true, keys);
+  assert.strictEqual(riskOf({ kind: 'key', keys: 'ctrl+s' }).risky, false);
+  assert.strictEqual(riskOf({ kind: 'key', keys: 'enter' }, 'search for cats').risky, false);
+  assert.deepStrictEqual(riskOf({ kind: 'key', keys: 'enter' }, 'post my comment'), { risky: true, why: 'enter while sending' });
+});
+
+test('decide: look blocks everything, including agent tasks', () => {
+  for (const kind of ['click', 'type', 'key', 'scroll', 'drag', 'task']) {
+    assert.strictEqual(decide({ level: 'look', kind }), 'block');
+    assert.strictEqual(decide({ level: 'look', kind, planApproved: true, stepMatches: true }), 'block');
+  }
+  assert.strictEqual(decide({ level: 'nonsense', kind: 'click' }), 'block');
+});
+
+test('decide: ask asks every time', () => {
+  assert.strictEqual(decide({ level: 'ask', kind: 'click' }), 'ask');
+  assert.strictEqual(decide({ level: 'ask', kind: 'task' }), 'ask');
+  assert.strictEqual(decide({ level: 'ask', kind: 'click', planApproved: true, stepMatches: true }), 'ask');
+});
+
+test('decide: plan asks until the plan is approved, then runs matching safe steps shown', () => {
+  assert.strictEqual(decide({ level: 'plan', kind: 'click' }), 'ask');
+  assert.strictEqual(decide({ level: 'plan', kind: 'click', planApproved: true, stepMatches: true }), 'run-shown');
+  assert.strictEqual(decide({ level: 'plan', kind: 'click', planApproved: true, stepMatches: false }), 'ask');
+  assert.strictEqual(decide({ level: 'plan', kind: 'click', planApproved: true, stepMatches: true, risky: true }), 'ask');
+  assert.strictEqual(decide({ level: 'plan', kind: 'task', planApproved: true, stepMatches: true }), 'ask');
+});
+
+test('decide: auto runs shown unless risky; tasks start announced', () => {
+  assert.strictEqual(decide({ level: 'auto', kind: 'click' }), 'run-shown');
+  assert.strictEqual(decide({ level: 'auto', kind: 'type' }), 'run-shown');
+  assert.strictEqual(decide({ level: 'auto', kind: 'click', risky: true }), 'ask');
+  assert.strictEqual(decide({ level: 'auto', kind: 'task' }), 'run');
+  assert.strictEqual(decide({ level: 'auto', kind: 'task', risky: true }), 'ask');
+  assert.deepStrictEqual(LEVELS, ['look', 'ask', 'plan', 'auto']);
+});
+
+test('stepMatches: the same step continuing or the next one, inside the plan', () => {
+  const plan = { title: 'x', steps: ['a', 'b', 'c'] };
+  assert.strictEqual(stepMatches({ n: 1, total: 3 }, plan, 0), true);
+  assert.strictEqual(stepMatches({ n: 1, total: 3 }, plan, 1), true);
+  assert.strictEqual(stepMatches({ n: 2, total: 3 }, plan, 1), true);
+  assert.strictEqual(stepMatches({ n: 3, total: 3 }, plan, 1), false);
+  assert.strictEqual(stepMatches({ n: 4, total: 4 }, plan, 3), false);
+  assert.strictEqual(stepMatches(null, plan, 0), false);
+  assert.strictEqual(stepMatches({ n: 1, total: 3 }, null, 0), false);
+});
+
+test('levelCommand: spoken switches between access levels', () => {
+  const cases = {
+    'switch to autopilot': 'auto', 'Autopilot.': 'auto', 'go auto pilot please': 'auto', 'turn on autopilot': 'auto', 'switch to auto': 'auto',
+    'look only': 'look', 'switch to look only mode': 'look', 'hands off': 'look',
+    'ask me every time': 'ask', 'okay ask every action': 'ask', 'go back to ask first': 'ask',
+    'ask once': 'plan', 'ask me once per task': 'plan', 'switch to plan mode': 'plan',
+  };
+  for (const [text, want] of Object.entries(cases)) assert.strictEqual(levelCommand(text), want, text);
+  for (const text of ['plan', 'auto', 'what is autopilot in a tesla', 'click the plan button for me', 'ask me something', '', 'switch to dev mode'])
+    assert.strictEqual(levelCommand(text), null, text);
+});
+
+test('credentialLike and typeRefusal', () => {
+  for (const t of ['type my password', 'the PIN field', 'enter the 2FA code', 'paste the API key', 'card number', 'CVV', 'one-time code', 'secret']) assert.ok(credentialLike(t), t);
+  for (const t of ['type hello world', 'search box', 'pinned tabs', 'spinach']) assert.ok(!credentialLike(t), t);
+  assert.strictEqual(typeRefusal({ isPassword: true }, { text: 'hi' }), 'password field');
+  assert.strictEqual(typeRefusal({ isPassword: false }, { text: 'my password is x' }), null); // UIA said it is a normal field
+  assert.match(typeRefusal(null, { label: 'type into Password' }), /credential/);
+  assert.strictEqual(typeRefusal(null, { label: "type 'hello'", goal: 'write hello', text: 'hello' }), null);
+});

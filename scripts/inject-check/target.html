@@ -19,6 +19,7 @@ The five boxing wizards jump quickly. Jackdaws love my big sphinx of quartz.</p>
   <div id="scroller"><div></div></div>
 </div>
 <div class="row"><textarea id="ta"></textarea><div id="track"><div id="drag"></div></div></div>
+<div class="row"><input type="password" id="pw" placeholder="password" style="font:16px Consolas,monospace;width:200px"></div>
 <script>
 window.counts = { pointerdown: 0, mousedown: 0, click: 0, pointermove: 0 };
 for (const k of Object.keys(counts)) document.addEventListener(k, () => counts[k]++, true);
@@ -32,7 +33,7 @@ drag.onpointermove = e => { if (grab) drag.style.left = `${grab.left + e.clientX
 drag.onpointerup = () => { grab = null; };
 window.reset = () => { for (const k of Object.keys(counts)) counts[k] = 0; getSelection().removeAllRanges(); };
 // Centers of the widgets in window-content DIPs.
-window.rects = () => Object.fromEntries(['btn', 'dbl', 'ctx', 'scroller', 'ta', 'drag', 'track'].map(id => {
+window.rects = () => Object.fromEntries(['btn', 'dbl', 'ctx', 'scroller', 'ta', 'drag', 'track', 'pw'].map(id => {
   const r = document.getElementById(id).getBoundingClientRect();
   return [id, { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height, left: r.left }];
 }));

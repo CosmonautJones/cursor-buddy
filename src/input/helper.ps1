@@ -2,7 +2,8 @@
 # answers one JSON line. Coordinates are PHYSICAL screen pixels (the caller converts with
 # screen.dipToScreenPoint). Ops: move {x,y} | button {button,down} | click {x,y,button,count}
 # | type {text} | keys {vks:[...]} (press in order, release in reverse) or {keys:['ctrl','alt'], down}
-# | scroll {x,y,delta} (120 per notch, negative = down) | drag {x1,y1,x2,y2} | fg.
+# | scroll {x,y,delta} (120 per notch, negative = down) | drag {x1,y1,x2,y2} | fg
+# | focus -> {controlType, isPassword, name} of the focused element (Windows UI Automation).
 $ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = [System.Text.Encoding]::UTF8
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -109,6 +110,15 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         Reply @{ ok = $true }
       }
       'fg' { Reply @{ ok = $true; hwnd = [int64][BuddyInput]::GetForegroundWindow() } }
+      'focus' {
+        if (-not $script:uia) { Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes; $script:uia = $true } # loaded on first use (~0.4 s)
+        $el = [System.Windows.Automation.AutomationElement]::FocusedElement
+        # Chromium switches its accessibility tree on at the first UIA query and reports only its Pane then.
+        if ($null -ne $el -and $el.Current.ControlType -eq [System.Windows.Automation.ControlType]::Pane) { Start-Sleep -Milliseconds 250; $el = [System.Windows.Automation.AutomationElement]::FocusedElement }
+        if ($null -eq $el) { Reply @{ ok = $true; controlType = ''; isPassword = $false; name = '' }; break }
+        $cur = $el.Current
+        Reply @{ ok = $true; controlType = [string]$cur.ControlType.ProgrammaticName; isPassword = [bool]$cur.IsPassword; name = [string]$cur.Name }
+      }
       default { Reply @{ ok = $false; error = "unknown op $($c.op)" } }
     }
   } catch { Reply @{ ok = $false; error = $_.Exception.Message } }

@@ -61,3 +61,7 @@ input[type=range] { width: 160px; }
 #lesson-steps li.current { color: #fff; font-weight: 600; }
 footer { flex: none; display: flex; gap: 6px; justify-content: space-between; }
 footer button { flex: 1; }
+#access { border-left: 3px solid #3b82f6; }
+#access[data-level=look] { border-left-color: #9aa0a6; }
+#access[data-level=plan] { border-left-color: #a78bfa; }
+#access[data-level=auto] { border-left-color: #ffb224; }

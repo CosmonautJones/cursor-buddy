@@ -10,7 +10,8 @@ let dpr = 1, cursor = null, mode = 'idle', level = 0, levels = new Array(5).fill
 const body = { x: -100, y: -100, angle: -0.35, scale: 1, visible: false };
 let flight = null;   // {from, to, ctrl, t0, dur, back}
 let target = null;   // {x, y, label}
-let settings = { captions: true, alwaysShow: true };
+let settings = { captions: true, alwaysShow: true, access: 'ask', mode: 'buddy', badge: 'B', motion: 'full' };
+let plan = null;     // {title, steps, t0} while a plan waits for its one approval (Ask once per task)
 let caption = null;  // {role, text, updatedAt}
 let lesson = null;   // {state, goal, step, total, title, done[]} while a lesson runs
 let idleAt = 0, quietSince = -Infinity, bodyAlpha = 1, lastNow = 0;
@@ -35,6 +36,8 @@ buddy.on('caption', c => {
 });
 buddy.on('caption-clear', () => { caption = null; });
 buddy.on('lesson', l => { lesson = l; });
+buddy.on('plan-pending', p => { plan = { ...p, t0: performance.now() }; });
+buddy.on('action-clear', () => { plan = null; });
 buddy.on('level', v => { level = v; });
 buddy.on('point', p => {
   const from = { x: body.visible ? body.x : (cursor ? cursor.x + OFFSET.x : p.x), y: body.visible ? body.y : (cursor ? cursor.y + OFFSET.y : p.y) };
@@ -55,7 +58,8 @@ function startFlight(from, to, back) {
   const lift = Math.min(220, dist * 0.35);
   const ctrl = { x: (from.x + to.x) / 2 - (dy / (dist || 1)) * lift, y: (from.y + to.y) / 2 + (dx / (dist || 1)) * lift * -1 };
   if (ctrl.y > Math.max(from.y, to.y)) ctrl.y = Math.min(from.y, to.y) - lift; // prefer arcing upward
-  flight = { from, to, ctrl, t0: performance.now(), dur: Math.max(380, Math.min(950, dist * 0.9)), back };
+  const dur = settings.motion === 'minimal' ? 1 : Math.max(380, Math.min(950, dist * 0.9)); // Focus mode: no flights
+  flight = { from, to, ctrl, t0: performance.now(), dur, back };
 }
 
 const ease = t => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
@@ -192,6 +196,67 @@ function trackerPill(x, y, cap, alpha) {
   g.restore();
 }
 
+// Access level ring around the buddy: look gray thin, ask blue, plan violet double, auto amber dashed and
+// turning with an "AUTO" tag. The mode's letter sits in a small dark badge at the buddy's lower left.
+const LEVEL_COLORS = { look: '#9AA0A6', ask: '#3A8DFF', plan: '#A78BFA', auto: '#FFB224' };
+const RING_R = 20;
+function levelRing(x, y, now, alpha) {
+  const level = settings.access, color = LEVEL_COLORS[level];
+  if (!color) return;
+  g.save(); g.globalAlpha = alpha;
+  const ring = (r, w) => {
+    g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2);
+    g.strokeStyle = 'rgba(15,15,15,0.55)'; g.lineWidth = w + 2; g.stroke(); // dark backing: legible on light pages
+    g.strokeStyle = color; g.lineWidth = w; g.stroke();
+  };
+  if (level === 'look') ring(RING_R, 1.5);
+  else if (level === 'ask') ring(RING_R, 2.2);
+  else if (level === 'plan') { ring(RING_R - 2, 1.8); ring(RING_R + 3, 1.8); }
+  else {
+    g.setLineDash([6, 4]); g.lineDashOffset = settings.motion === 'minimal' ? 0 : -now / 45;
+    ring(RING_R, 2.6); g.setLineDash([]);
+    g.font = '700 9px "Cascadia Mono", Consolas, monospace';
+    const w = g.measureText('AUTO').width + 8, tx = x - RING_R - 6 - w, ty = y - 7;
+    g.fillStyle = color; g.beginPath(); g.roundRect(tx, ty, w, 14, 4); g.fill();
+    g.fillStyle = '#1F1F1F'; g.textBaseline = 'middle'; g.fillText('AUTO', tx + 4, ty + 7.5);
+  }
+  if (settings.badge) {
+    const bx = x - RING_R * 0.72, by = y + RING_R * 0.72;
+    g.beginPath(); g.arc(bx, by, 7, 0, Math.PI * 2);
+    g.fillStyle = '#1F1F1F'; g.fill(); g.strokeStyle = '#F9F9F9'; g.lineWidth = 1.4; g.stroke();
+    g.fillStyle = '#F9F9F9'; g.font = '700 9px "Cascadia Mono", Consolas, monospace'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText(settings.badge, bx, by + 0.5);
+  }
+  g.restore();
+}
+
+// The plan waiting for its one approval: title, numbered steps and how to answer, above and right of the buddy.
+function planCard(x, y, now, alpha) {
+  const lh = 18, pad = 10, maxW = 320;
+  g.save(); g.globalAlpha = alpha * Math.min(1, (now - plan.t0) / 200);
+  const fit = (text, font) => { g.font = font; let t = text; if (g.measureText(t).width <= maxW) return t; while (t.length > 1 && g.measureText(`${t}…`).width > maxW) t = t.slice(0, -1); return `${t.trimEnd()}…`; };
+  const head = fit(`Plan · ${plan.title || 'this task'}`, '600 13px "Segoe UI", system-ui, sans-serif');
+  const rows = plan.steps.map((s, i) => fit(`${i + 1}. ${s}`, '13px "Segoe UI", system-ui, sans-serif'));
+  const foot = 'Enter ✓ run all · Esc ✕';
+  g.font = '600 13px "Segoe UI", system-ui, sans-serif'; let w = g.measureText(head).width;
+  g.font = '13px "Segoe UI", system-ui, sans-serif'; for (const r of [...rows, foot]) w = Math.max(w, g.measureText(r).width);
+  w += pad * 2; const h = pad * 2 + lh * (rows.length + 2) + 4;
+  let bx = x + 18, by = y - 18 - h;
+  if (by < 8) { by = 8; bx = x - 26 - w; }
+  if (bx + w > innerWidth - 8) bx = x - 26 - w;
+  bx = Math.max(8, Math.min(bx, innerWidth - 8 - w)); by = Math.max(8, Math.min(by, innerHeight - 8 - h));
+  window.buddyPlanRect = { x: bx, y: by, w, h };
+  g.shadowColor = 'rgba(0,0,0,0.35)'; g.shadowBlur = 10;
+  g.fillStyle = 'rgba(15,23,42,0.92)'; g.beginPath(); g.roundRect(bx, by, w, h, 10); g.fill();
+  g.shadowBlur = 0; g.strokeStyle = LEVEL_COLORS.plan; g.lineWidth = 1.5; g.stroke();
+  g.textBaseline = 'middle'; g.fillStyle = '#fff';
+  g.font = '600 13px "Segoe UI", system-ui, sans-serif'; g.fillText(head, bx + pad, by + pad + lh / 2);
+  g.font = '13px "Segoe UI", system-ui, sans-serif'; g.fillStyle = '#e2e8f0';
+  rows.forEach((r, i) => g.fillText(r, bx + pad, by + pad + lh * (i + 1) + lh / 2));
+  g.fillStyle = LEVEL_COLORS.plan; g.fillText(foot, bx + pad, by + pad + lh * (rows.length + 1) + lh / 2 + 4);
+  g.restore();
+}
+
 function draw(now) {
   update(now);
   const dt = now - (lastNow || now); lastNow = now;
@@ -204,9 +269,9 @@ function draw(now) {
   const capA = captionAlpha(now);
   if (caption && capA <= 0 && mode === 'idle') caption = null;
   // Transient buddy: fade in fast (~150 ms) when a turn starts, out (~300 ms) 1 s after it is fully quiet.
-  const busy = mode !== 'idle' || target || flight || capA > 0 || hint || lesson;
+  const busy = mode !== 'idle' || target || flight || capA > 0 || hint || lesson || plan;
   if (busy) quietSince = now;
-  const wanted = buddyWanted({ alwaysShow: settings.alwaysShow, mode, target, flight, caption: capA > 0, hint, lesson: !!lesson, quietSince, now });
+  const wanted = buddyWanted({ alwaysShow: settings.alwaysShow, mode, target, flight, caption: capA > 0, hint, lesson: !!lesson || !!plan, quietSince, now });
   bodyAlpha = wanted ? Math.min(1, bodyAlpha + dt / 150) : Math.max(0, bodyAlpha - dt / 300);
   if (!body.visible || bodyAlpha <= 0) return;
   const { x, y } = body;
@@ -214,6 +279,8 @@ function draw(now) {
   g.globalAlpha = bodyAlpha;
   const cap = capA > 0 ? captionBubble(x, y, capA * bodyAlpha, lesson ? 30 : 0) : null;
   if (lesson) trackerPill(x, y, cap, bodyAlpha);
+  if (plan) planCard(x, y, now, bodyAlpha);
+  levelRing(x, y, now, bodyAlpha);
 
   if (mode === 'listening' && !target) {
     // Live waveform bars in place of the triangle.

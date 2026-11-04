@@ -185,9 +185,9 @@ test('cleanSpeech strips every action tag', () => {
 });
 
 test('buildUserText starts with the MODE line; act mode passes the goal text through', () => {
-  assert.match(buildUserText('hi', [], []), /^MODE: answer\n/);
+  assert.match(buildUserText('hi', [], []), /^MODE: answer · ACCESS: ask\n/);
   const t = buildUserText('Goal (what the user asked): "x"', [], [{ width: 10, height: 10 }], 'act');
-  assert.match(t, /^MODE: act\n/);
+  assert.match(t, /^MODE: act · ACCESS: ask\n/);
   assert.match(t, /\n\nGoal \(what the user asked\): "x"$/);
   assert.doesNotMatch(t, /The user just said/);
 });
@@ -276,7 +276,7 @@ test('a PLAN with nothing to say still reaches main as a silent segment', () => 
 test('buildUserText adds the lesson context for teach modes', () => {
   const shot = [{ width: 1000, height: 650, hasCursor: true, cursorX: 1, cursorY: 2 }];
   const t = buildUserText('done', [], shot, 'teach-check', { goal: 'show only open work orders', steps: ['Click the status filter', 'Choose Open'], step: 1 });
-  assert.match(t, /^MODE: teach-check\n/);
+  assert.match(t, /^MODE: teach-check · ACCESS: ask\n/);
   assert.match(t, /Lesson goal: "show only open work orders"\nPlan:\n✓ 1\. Click the status filter\n→ 2\. Choose Open\nCurrent step: 2 of 2: Choose Open/);
   assert.ok(t.indexOf('Lesson goal') < t.indexOf('The user just said: "done"'));
   const plan = buildUserText('teach me how to show only open work orders', [], shot, 'teach-plan', { goal: 'show only open work orders', steps: [], step: 0 });
@@ -314,4 +314,39 @@ test('TYPE with a line break or tab is refused, so Enter is always its own appro
 
 test('SYSTEM_PROMPT: show-me answers mark every named item', () => {
   assert.match(SYSTEM_PROMPT, /mark EVERY on-screen item your answer names/);
+});
+
+test('buildUserText carries the access level and the style line of the mode', () => {
+  const t = buildUserText('hi', [], [], 'answer', null, { access: 'plan', style: 'dev: technical and terse.' });
+  assert.match(t, /^MODE: answer · ACCESS: plan\nStyle: dev: technical and terse\.\n/);
+  assert.doesNotMatch(buildUserText('hi', [], [], 'answer', null, { access: 'auto' }), /Style:/);
+  const plan = buildUserText('Goal (what the user asked): "x"', [], [], 'act-plan', null, { access: 'plan' });
+  assert.match(plan, /^MODE: act-plan · ACCESS: plan\n/);
+  assert.match(plan, /\n\nGoal \(what the user asked\): "x"$/);
+  assert.doesNotMatch(plan, /The user just said/);
+});
+
+test('the risk flag ! after an action tag name sets risky', () => {
+  assert.deepStrictEqual(parseTag('[CLICK!:10,20:Send:screen1]'), { kind: 'click', x: 10, y: 20, label: 'Send', screen: 1, risky: true });
+  assert.deepStrictEqual(parseTag('[KEY!:ctrl+enter]'), { kind: 'key', keys: 'ctrl+enter', vks: [0x11, 0x0D], risky: true });
+  assert.deepStrictEqual(parseTag('[TYPE!:yes delete it]'), { kind: 'type', text: 'yes delete it', risky: true });
+  assert.deepStrictEqual(parseTag('[TASK!:wipe logs|delete the logs folder]'), { kind: 'task', title: 'wipe logs', instructions: 'delete the logs folder', risky: true });
+  assert.strictEqual(parseTag('[DRAG ! :1,2,3,4:x]').risky, true);
+  assert.strictEqual(parseTag('[SCROLL!:1,2,3]').risky, true);
+  assert.ok(!('risky' in parseTag('[CLICK:10,20:Save]')));
+  assert.ok(!('risky' in parseTag('[POINT!:10,20:Save]'))); // only actions carry it
+  assert.deepStrictEqual(parseTag('[DONE!:ok]'), { kind: 'done', summary: 'ok' });
+});
+
+test('flagged actions stream, are stripped from speech and ride on their segment', () => {
+  const out = feed(["I'll send it. [CLI", 'CK!:5,6:Send:screen1] Done soon.']);
+  assert.deepStrictEqual(out.map(x => x.text), ["I'll send it.", 'Done soon.']);
+  assert.strictEqual(out[1].action.risky, true);
+  assert.strictEqual(cleanSpeech('a [CLICK!:1,2:x] b [KEY!:alt+f4] c [TASK!:t|i] d'), 'a b c d');
+  assert.deepStrictEqual(feed(['Pressing. [KEY!:ctrl+banana] Ok.']).map(s => s.text), ['Pressing.', 'Ok.']); // known, unparseable: dropped
+});
+
+test('SYSTEM_PROMPT explains the access levels, act-plan and the risk flag', () => {
+  for (const s of ['ACCESS', 'look: never use action tags or TASK', 'MODE: act-plan', '[PLAN:Goal|step one', '1 to 10', 'auto:', '[CLICK!:x,y:Send:screen1]', '[KEY!:ctrl+enter]', '[TASK!:', 'Style:', '[STEP:k/n:title]', 'fresh [PLAN:'])
+    assert.ok(SYSTEM_PROMPT.includes(s), s);
 });

@@ -139,6 +139,10 @@ function pump() {
   const next = queue.find(q => q.pcm === null && !q.sent);
   if (!next) return;
   if (!next.text) { next.pcm = new Float32Array(0); next.rate = 24000; schedule(); return pump(); }
+  if (settings.mute) { // Focus mode: no voice, but the segment still "plays" for about as long as saying it would take
+    next.pcm = new Float32Array(0); next.rate = 24000; next.silentMs = Math.max(800, Math.min(6000, next.text.length * 55));
+    schedule(); return pump();
+  }
   next.sent = true; synthBusy = true;
   tts.postMessage({ type: 'speak', id: next.id, gen, text: next.text, voice: settings.voice, speed: settings.speed });
 }
@@ -150,9 +154,12 @@ function schedule() {
     const startAt = Math.max(out.currentTime + 0.02, nextStart);
     const myGen = gen;
     const fireStart = () => { if (myGen === gen) buddy.send('seg-start', { point: item.point, marks: item.marks, action: item.action, text: item.text, turn: item.turn }); };
-    if (!item.pcm.length) { // tags only (or a failed synth): still counts until its marks fire
+    if (!item.pcm.length) { // tags only, a failed synth or muted: still counts until its marks fire (and its silence ends)
       playing++;
-      setTimeout(() => { fireStart(); if (myGen !== gen) return; playing--; maybeDone(); }, Math.max(0, (startAt - out.currentTime) * 1000));
+      const silent = (item.silentMs || 0) / 1000;
+      if (silent) nextStart = startAt + silent;
+      setTimeout(fireStart, Math.max(0, (startAt - out.currentTime) * 1000));
+      setTimeout(() => { if (myGen !== gen) return; playing--; maybeDone(); }, Math.max(0, (startAt + silent - out.currentTime) * 1000));
       continue;
     }
     const buf = out.createBuffer(1, item.pcm.length, item.rate);

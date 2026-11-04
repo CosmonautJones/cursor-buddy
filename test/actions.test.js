@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { parseKeys, actionPoint, actionLabel, classifyReply, createActLoop, actGoalText } = require('../src/actions');
+const { parseKeys, actionPoint, actionLabel, classifyReply, createActLoop, actGoalText, planGoalText } = require('../src/actions');
 
 test('parseKeys maps names to virtual keys in order', () => {
   assert.deepStrictEqual(parseKeys('ctrl+s'), [0x11, 0x53]);
@@ -179,4 +179,44 @@ test('actionLabel for an agent task names the folder, and a task has no screen p
   assert.strictEqual(actionLabel({ kind: 'task', title: 'rename photos', folder: 'D:\\Pictures\\Trip\\' }), 'start agent: rename photos · in Trip');
   assert.strictEqual(actionLabel({ kind: 'task', title: 'rename photos' }), 'start agent: rename photos');
   assert.strictEqual(actionPoint({ kind: 'task', title: 'x' }, [{ width: 10, height: 10, display: { id: 1, bounds: { x: 0, y: 0, width: 10, height: 10 } } }], p => p), null);
+});
+
+test('an approved plan is stored on the loop, not counted as a step; STEP numbers track lastStep', () => {
+  const loop = createActLoop({ maxSteps: 10 });
+  const plan = { kind: 'plan', title: 'Filter to Open', steps: ['Open the filter', 'Choose Open'] };
+  loop.dispatch('propose', { action: plan, goal: 'set the filter to Open' }); loop.dispatch('spoken'); loop.dispatch('approve');
+  loop.dispatch('executed', { result: 'plan approved' });
+  assert.deepStrictEqual(loop.plan, { title: 'Filter to Open', steps: ['Open the filter', 'Choose Open'] });
+  assert.deepStrictEqual([loop.steps.length, loop.lastStep, loop.state], [0, 0, 'settling']);
+  loop.dispatch('settled');
+  loop.dispatch('propose', { action: { kind: 'click', label: 'click Filter', step: { n: 1, total: 2 } } }); loop.dispatch('spoken'); loop.dispatch('approve');
+  loop.dispatch('executed');
+  assert.deepStrictEqual([loop.steps.length, loop.lastStep, loop.goal], [1, 1, 'set the filter to Open']);
+  assert.ok(loop.plan);
+  loop.dispatch('settled'); loop.dispatch('finish');
+  loop.dispatch('propose', { action: { kind: 'click', label: 'x' }, goal: 'new goal' }); // a new loop forgets the plan
+  assert.deepStrictEqual([loop.plan, loop.lastStep, loop.steps.length], [null, 0, 0]);
+});
+
+test('a level switch is approved like an action but is not a step', () => {
+  const loop = createActLoop();
+  loop.dispatch('propose', { action: { kind: 'level', to: 'auto', name: 'Autopilot' } }); loop.dispatch('spoken'); loop.dispatch('approve'); loop.dispatch('executed');
+  assert.deepStrictEqual([loop.steps.length, loop.state], [0, 'settling']);
+});
+
+test('labels for a plan and a level switch', () => {
+  assert.strictEqual(actionLabel({ kind: 'plan', title: 'Filter to Open', steps: ['a', 'b'] }), 'run plan: Filter to Open (2 steps)');
+  assert.strictEqual(actionLabel({ kind: 'plan', title: '', steps: ['a'] }), 'run plan: this task (1 step)');
+  assert.strictEqual(actionLabel({ kind: 'level', to: 'auto', name: 'Autopilot' }), 'switch to Autopilot');
+});
+
+test('actGoalText with an approved plan asks for STEP tags; planGoalText asks for a PLAN and no action', () => {
+  const t = actGoalText('set the filter to Open', [], 10, { title: 'Filter', steps: ['Open the filter', 'Choose Open'] });
+  assert.match(t, /Approved plan \(the user approved all of it once\): Filter\n1\/2\. Open the filter\n2\/2\. Choose Open/);
+  assert.match(t, /\[STEP:k\/n:title\]/);
+  assert.doesNotMatch(actGoalText('x', [], 10), /STEP|Approved plan/);
+  const p = planGoalText('set the filter to Open');
+  assert.match(p, /^Goal \(what the user asked\): "set the filter to Open"\n/);
+  assert.match(p, /\[PLAN:Goal\|step one\|step two\|\.\.\.\] with 1 to 10/);
+  assert.match(p, /No action tag yet/);
 });

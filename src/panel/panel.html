@@ -40,14 +40,21 @@
   <div class="row"><label for="launchAtLogin">Launch at login</label><input type="checkbox" id="launchAtLogin"></div>
 </section>
 
-<section class="card">
-  <div class="row"><label for="actions">Let Buddy click and type <span class="muted">(asks every time)</span></label><input type="checkbox" id="actions"></div>
-  <div class="muted note">Enter or "yes" approves each action. Esc stops.</div>
+<section class="card" id="access-card">
+  <div class="row"><label for="access">Access level</label><select id="access">
+    <option value="look">Look only</option><option value="ask">Ask every action</option>
+    <option value="plan">Ask once per task</option><option value="auto">Autopilot</option>
+  </select></div>
+  <div id="access-note" class="muted note"></div>
+  <div class="row"><label for="mode">Mode</label><select id="mode">
+    <option value="buddy">Buddy</option><option value="learner">Learner</option>
+    <option value="dev">Dev</option><option value="focus">Focus (quiet)</option>
+  </select></div>
+  <div id="mode-note" class="muted note"></div>
 </section>
 
 <section class="card" id="teach">
-  <div class="row"><label for="teachMode">Teach mode <span class="muted">(how-to questions become lessons)</span></label><input type="checkbox" id="teachMode"></div>
-  <div class="muted note">Or say "teach me how to …". Then "done", "skip", "back", "do it" or "stop teaching".</div>
+  <div class="muted note">Lessons: say "teach me how to …" (in Learner mode any how-to question). Then "done", "skip", "back", "do it" or "stop teaching".</div>
   <div id="lesson" hidden>
     <div class="row"><h2>Lesson</h2><button id="lesson-stop">Stop</button></div>
     <div id="lesson-goal"></div>

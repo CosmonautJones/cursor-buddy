@@ -5,14 +5,18 @@ const { EventEmitter } = require('node:events');
 
 const DEFAULTS = {
   model: 'gpt-6-luna', fast: true, voice: 'af_heart', speed: 1.05, sttModel: 'onnx-community/whisper-small.en',
-  hotkey: 'ctrl-alt', captions: true, alwaysShow: true, launchAtLogin: false, onboardingDone: false, actions: true,
-  agentFolder: '', agentNetwork: false, teachMode: false,
+  hotkey: 'ctrl-alt', captions: true, alwaysShow: true, launchAtLogin: false, onboardingDone: false,
+  agentFolder: '', agentNetwork: false, access: 'ask', mode: 'buddy',
 };
 const HOTKEYS = ['ctrl-alt', 'right-alt', 'ctrl-space'];
-const BOOLS = ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'onboardingDone', 'actions', 'agentNetwork', 'teachMode'];
+const ACCESS = ['look', 'ask', 'plan', 'auto'], MODES = ['buddy', 'learner', 'dev', 'focus'];
+const BOOLS = ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'onboardingDone', 'agentNetwork'];
 
 function normalize(obj) {
-  const src = obj && typeof obj === 'object' ? obj : {};
+  let src = obj && typeof obj === 'object' ? obj : {};
+  // v0.3 -> v0.4: the 'actions' toggle became the access level and 'teachMode' the learner mode.
+  if (src.actions === false && !('access' in src)) src = { ...src, access: 'look' };
+  if (src.teachMode === true && !('mode' in src)) src = { ...src, mode: 'learner' };
   const out = { ...DEFAULTS };
   for (const k of Object.keys(DEFAULTS)) if (k in src) out[k] = src[k];
   for (const k of BOOLS) out[k] = !!out[k];
@@ -21,6 +25,8 @@ function normalize(obj) {
   out.speed = Number.isFinite(speed) ? Math.max(0.8, Math.min(1.4, speed)) : DEFAULTS.speed;
   if (!HOTKEYS.includes(out.hotkey)) out.hotkey = DEFAULTS.hotkey;
   if (typeof out.agentFolder !== 'string') out.agentFolder = '';
+  if (!ACCESS.includes(out.access)) out.access = DEFAULTS.access;
+  if (!MODES.includes(out.mode)) out.mode = DEFAULTS.mode;
   return out;
 }
 

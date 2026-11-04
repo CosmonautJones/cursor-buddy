@@ -29,7 +29,8 @@ Hold a key, ask out loud, let go. Buddy looks at your screen, talks back, and po
 - 🗣️ **Talks back while it thinks.** Answers stream token by token and speech starts at the first clause.
 - 👉 **Points and draws.** It flies to buttons, and draws circles, arrows, boxes, highlights, underlines and whiteboard sketches, each timed to the sentence it belongs to.
 - 🖊️ **Draw while you talk.** While the hotkey is held, drag with the left mouse button to circle or underline something ("what is *this*?"). Your ink shows in orange and Buddy sees it.
-- 🖱️ **Does it for you, if you ask.** "Set the filter to Open for me": Buddy shows the click it wants to make, says it, and waits. **Enter** or "yes" runs it, **Esc** stops. Nothing happens without your OK.
+- 🖱️ **Does it for you, if you ask, as much as you allow.** "Set the filter to Open for me": Buddy shows the click it wants to make, says it, and waits. **Enter** or "yes" runs it, **Esc** stops. Four **access levels** (Look only · Ask every action · Ask once per task · Autopilot) decide how much it asks; risky steps always ask and it never types into password fields.
+- 🎚️ **Modes.** Buddy (everyday), Learner (how-to questions become lessons), Dev (terse, hands work to agents) and Focus (captions only, no voice). Switch by voice: "switch to dev mode".
 - 🤖 **Hands real work to an agent.** "Rename these photos by date", "fix the failing test", "clean up these CSVs": Buddy delegates to a background Codex agent that writes and runs scripts, sandboxed to a folder you pick, after you approve it.
 - 🎓 **Teaches you, step by step.** "Teach me how to make a pivot table": Buddy takes the lead, plans the steps, points at where each one happens, explains why, watches you do it, corrects you, and drops pro tips along the way.
 - 💬 **Captions** next to the buddy show what you said and what it's saying.
@@ -113,7 +114,7 @@ While you hold the hotkey, **left-drag anywhere** to circle, underline or scribb
 
 ## 🖱️ Letting Buddy do it
 
-Buddy explains and points by default, even for "how do I…" questions. It only acts when you ask it to ("do it for me", "click it", "fill this in"), and then **one action at a time, each one approved by you**:
+Buddy explains and points by default, even for "how do I…" questions. It only acts when you ask it to ("do it for me", "click it", "fill this in"), and then **one action at a time**. At the default access level, **Ask every action**, you approve each one:
 
 1. Buddy says what it's about to do ("I'll open the status filter.") and shows a **ghost**: a translucent blue cursor with a pulsing dashed ring at the target and a pill like `click Status filter · Enter ✓ · Esc ✕`.
 2. Press **Enter**, or hold the hotkey and say **"yes"** / "do it" / "go ahead" (a bare "okay" counts only on its own). Say "no", "wait" or "stop", or press **Esc**, to cancel. Anything else (a question, "yes but not that one") cancels and asks that instead. For TYPE the caption shows the whole text that will be typed.
@@ -131,14 +132,46 @@ Buddy explains and points by default, even for "how do I…" questions. It only 
 - **Esc stops everything** at any moment while a task runs, and a new question (holding the hotkey and asking something that isn't yes/no) stops it too. A pending action cancels itself after 60 s.
 - While an action waits, Enter and Esc go to Buddy, not to the app in front (system-wide). Enter only starts approving 0.4 s after Buddy asks, and if you type anything else meanwhile, Enter goes back to your app and only a spoken yes approves. Both are released as soon as the action is approved, cancelled or finished, and Esc is let through when the approved action itself presses Esc.
 - Buddy never types passwords, card numbers or other secrets, never pays for anything, and labels anything that sends, buys or deletes ("click Send").
-- Don't want it? Turn off **Let Buddy click and type** in the panel and Buddy only talks and points.
+
+### Access levels
+
+Pick one in the panel, the tray menu (**Access level ▸**) or by voice ("switch to autopilot", "look only", "ask me every time", "ask once"). A colored ring around the buddy and a badge on the tray icon always show the current level.
+
+<p align="center"><img src="docs/img/levels-preview.png" alt="The buddy's ring and the tray badge at each access level" width="820"></p>
+
+| Level | Screen actions | Agent tasks |
+|---|---|---|
+| **Look only** (gray ring) | never: Buddy explains and points instead | never |
+| **Ask every action** (blue, default) | ghost + Enter/"yes" for every step | asks before each start |
+| **Ask once per task** (violet double ring) | Buddy shows its plan as a numbered list; one Enter runs the whole task, each step shown briefly as it happens. If a step doesn't match the plan, or Buddy changes the plan, it pauses and asks again | asks before each start |
+| **Autopilot** (amber dashed ring, `AUTO`) | acts without asking; each action is shown for about half a second first | starts without asking, announced |
+
+<p align="center"><img src="docs/img/plan-preview.png" alt="Ask once per task: the plan waiting for one Enter" width="640"></p>
+
+Guardrails in every level, not configurable:
+- **Esc is a kill switch** for the whole task, and so is holding the hotkey (a new question or "stop").
+- **10 steps** per task at most.
+- **Risky actions always ask**, even on Autopilot: sending, posting, submitting, replying, publishing, deleting, buying or paying, installing, account, security or permission settings, and closing unsaved work (Alt+F4, Ctrl+W, "Don't save"). Two opinions, either is enough: the model flags the action (`[CLICK!:…]`, a `!` after the tag name) and a local keyword check over the label, typed text, keys and goal.
+- **Never types into a password field.** Before typing, Buddy asks Windows UI Automation what has focus; a password field is refused ("I don't type into password fields"). If that check fails, Buddy refuses whenever the step looks like a password, PIN, code or key.
+- Switching **to Autopilot by voice** needs an Enter to confirm; lowering a level applies at once. Level changes and every action Buddy runs on its own are written to `buddy.log`.
+
+### Modes
+
+Independent of the access level (Dev + Ask once per task is fine). Panel, tray (**Mode ▸**) or voice ("switch to dev mode", "learner mode", "quiet mode", "normal mode"). The buddy shows the mode's letter in a small badge.
+
+| Mode | What changes |
+|---|---|
+| **Buddy** (B, default) | everyday companion: short spoken answers, points and draws |
+| **Learner** (L) | any how-to question starts a lesson (see Teach mode); Buddy coaches and prefers showing over doing |
+| **Dev** (D) | technical and terse; prefers handing real work (scripts, code edits, research in your folder) to an agent |
+| **Focus** (F) | captions only, no voice, no flights: for meetings and calls |
 
 ## 🤖 Agents and scripts
 
 For work inside files (editing code, running commands, digging through a folder, or a **script** for a batch rename, data cleanup or automation), Buddy hands the job to a background **Codex agent**:
 
 1. Pick a work folder once: panel → **Agent** → **Choose…**. If none is set when you ask, Buddy says "pick a folder for me to work in first", opens the panel at the Agent card, and offers the task again as soon as you choose one. Drive roots, your whole user folder, Windows and Program Files are refused, also when the folder is a junction or symlink that leads there. A pending task starts in the folder its pill showed, even if you pick another one meanwhile.
-2. Buddy says what it'll hand off and shows a pill like `start agent: rename photos · in Trip · Enter ✓ · Esc ✕`. **Enter** or "yes" starts it; **Esc** or "no" never does.
+2. Buddy says what it'll hand off and shows a pill like `start agent: rename photos · in Trip · Enter ✓ · Esc ✕`. **Enter** or "yes" starts it; **Esc** or "no" never does. (On Autopilot it starts right away and says so; on Look only Buddy never starts agents.)
 3. The agent works in the background. Captions show `agent: running …` / `agent: edited 3 files` (at most every 3 s while Buddy is quiet), and the panel lists each task with its status, elapsed time, last step and a **Cancel** button.
 4. When it's done, Buddy says "Agent finished rename photos." plus the first two sentences of the agent's summary, as soon as it isn't talking or listening. If it fails: "the agent couldn't finish …".
 
@@ -159,7 +192,7 @@ How it's sandboxed (measured on Windows with codex-cli 0.162):
 
 Ask Buddy to teach you and it takes the lead instead of just answering:
 
-- **Start a lesson** by saying "teach me how to …", "show me the best way to …", "walk me through …" or "how do I … step by step". Or switch on **Teach mode** (panel or tray menu) and any how-to question becomes a lesson.
+- **Start a lesson** by saying "teach me how to …", "show me the best way to …", "walk me through …" or "how do I … step by step". Or switch to **Learner** mode (panel, tray or "learner mode") and any how-to question becomes a lesson.
 - **Buddy plans** 2 to 8 short steps in the order a pro would do them, then **coaches one step at a time**: what to do, why, and exactly where (it points, circles or spotlights the spot). Expect a pro tip now and then: a shortcut, a better approach, or a common mistake to avoid.
 - **It watches, cheaply.** Every 4 s Buddy compares a tiny 160×90 grayscale thumbnail of your screen, on your PC. When the screen changes and then settles (and at least 15 s have passed), it takes real screenshots and checks the step. Nothing streams to Codex in between; only the plan, coaching and checks do, at most 30 checks per lesson.
 - **Right or wrong.** Done right: a word of praise and straight on to the next step, in the same answer. Not quite: a corrective hint with Buddy pointing at the fix. Miss a step twice and Buddy offers "want me to do this step for you?", which goes through the usual approve-every-action flow.
@@ -186,11 +219,11 @@ Hold the hotkey and say:
 
 ## 🎛️ Control panel
 
-**Left-click the tray icon** to open it. Right-click gives Settings…, a **Teach mode** checkbox, Setup…, Open log and Quit.
+**Left-click the tray icon** to open it. Right-click gives Settings…, **Access level ▸** and **Mode ▸**, Setup…, Open log and Quit.
 
 | | |
 |---|---|
-| <img src="docs/img/panel.png" width="340" alt="control panel"> | **Status:** Codex, ears and voice, plus your plan usage<br>**Model:** anything your plan offers with image input, plus a *Fast* (priority tier) toggle<br>**Voice:** every Kokoro voice, a speed slider and **Preview**<br>**Push-to-talk:** Ctrl+Alt · Right Alt · Ctrl+Space<br>**Display:** captions, *always show buddy*, launch at login<br>**Actions:** *Let Buddy click and type (asks every time)*<br>**Teach:** *Teach mode* toggle and the current lesson's checklist with Stop<br>**Agent:** work folder, *Allow network*, live task list with Cancel<br>**History:** the last 20 exchanges and *Forget conversation* |
+| <img src="docs/img/panel.png" width="340" alt="control panel"> | **Status:** Codex, ears and voice, plus your plan usage<br>**Model:** anything your plan offers with image input, plus a *Fast* (priority tier) toggle<br>**Voice:** every Kokoro voice, a speed slider and **Preview**<br>**Push-to-talk:** Ctrl+Alt · Right Alt · Ctrl+Space<br>**Display:** captions, *always show buddy*, launch at login<br>**Access level** and **Mode** selectors<br>**Teach:** the current lesson's checklist with Stop<br>**Agent:** work folder, *Allow network*, live task list with Cancel<br>**History:** the last 20 exchanges and *Forget conversation* |
 
 <p align="center"><img src="docs/img/onboarding.png" alt="Welcome checklist" width="520"></p>
 
@@ -227,12 +260,14 @@ flowchart LR
 | `src/prompt.js` | System prompt, per-turn context and the streaming chunk/tag parser |
 | `src/ink.js` | User ink: DIP→screenshot mapping, burning strokes into the capture, describing them in words |
 | `src/teach.js` | Teach mode: lesson triggers and voice commands, the lesson state machine, the thumbnail diff and the auto-check gate |
-| `src/actions.js` | Computer use: key names → virtual keys, screenshot px → physical px, action labels, yes/no replies, the act-loop state machine |
+| `src/actions.js` | Computer use: key names → virtual keys, screenshot px → physical px, action labels, yes/no replies, the act-loop state machine (with the approved plan) |
+| `src/policy.js` | Access levels and guardrails: risky-action check, what each level does with an action, spoken level switches, the password/credential guard |
+| `src/modes.js` | The four Buddy modes as data (style line, voice, motion, lessons) and spoken mode switches |
 | `src/agents.js` | Background `codex exec` agents: sandbox flags, JSONL progress parsing, folder checks, a queue of at most 2 with timeout and cancel |
 | `src/input.js` | Runs approved actions through the PowerShell helper (lazy start, queued commands with timeouts, idle shutdown) |
 | `src/engine/` | Hidden window: mic, Whisper and Kokoro Web Workers, gapless playback |
 | `src/overlay/` | Canvas buddy, flight arcs, annotations, sketches, captions, lesson step tracker, label layout (`layout.js`), user ink (`tracer.js`), proposed-action ghost (`ghost.js`) |
-| `src/input/helper.ps1` | PowerShell `SendInput` helper: click, type (unicode), keys, scroll, drag in physical pixels |
+| `src/input/helper.ps1` | PowerShell `SendInput` helper: click, type (unicode), keys, scroll, drag in physical pixels, plus the UI Automation focus check (password fields) |
 | `src/panel/`, `src/onboarding/` | Control panel and Welcome window |
 | `src/settings.js`, `src/hotkey.js`, `src/status.js` | Settings and history stores, push-to-talk state machine, status hints |
 | `Start-Buddy.cmd` | One-click setup check and launcher (`--check` prints PASS/FAIL only) |
@@ -253,19 +288,21 @@ If something is wrong, Buddy says so next to your cursor when you press the hotk
 ## 🧪 Development
 
 ```powershell
-npm test                              # unit tests: parser and tags, actions, agents, teach, ink, layout, settings, hotkey, status, captions, onboarding
+npm test                              # unit tests: parser and tags, actions, policy, modes, agents, teach, ink, layout, settings, hotkey, status, captions, onboarding
 npx electron . --selftest             # Kokoro→Whisper round trip + one real Codex turn → test-results/selftest.json
 npx electron . --snapshot             # renders the panel and Welcome screenshots with live status (BUDDY_SNAPSHOT_AGENTS=1 / BUDDY_SNAPSHOT_LESSON=1 add sample agent tasks / a lesson)
-npx electron scripts/preview/main.js  # renders annotation, numbered-step, user-ink, step-tracker, caption and action-ghost previews (logs label overlaps)
+npx electron scripts/preview/main.js  # renders annotation, numbered-step, user-ink, step-tracker, caption, action-ghost, access-level ring and plan previews (logs label overlaps)
 npm run probe                         # Codex streaming latency on a synthetic screenshot
 node scripts/draw-probe.mjs           # checks that the model emits drawing tags
 npx electron scripts/point-probe/render.js  # renders the dense 3440x1440 pointing fixture → test-results/point-probe/
 node scripts/point-probe.mjs [2]      # pointing accuracy on that fixture: 12 POINTs per Codex call, expects ≥ 11/12 hits
 node scripts/ink-probe.mjs            # one Codex call: orange ink around a row reaches the model
 node scripts/act-probe.mjs            # one Codex call: "set the filter to Open for me" in act mode → exactly one CLICK on the select
+node scripts/plan-probe.mjs           # two Codex calls: the same request at Ask once per task (act-plan and answer turns) → one PLAN, no action tag
+node scripts/make-icon.js tray        # regenerates the tray icons with the access-level badge (assets/tray-<level>.png)
 node scripts/teach-probe.mjs          # three Codex calls: a lesson plan that points at the filter, a check that fails on the unchanged screen, a check that passes on a rendered "done" screen
 node scripts/agent-probe.mjs          # two real codex exec runs in a temp folder: script written and run, outside write and network blocked, cancel leaves no codex.exe
-npx electron scripts/inject-check/main.js  # real input through the real overlay: tracer ink, every action, Enter swallowing, a scripted act loop → test-results/inject-check.json (moves your mouse and types for ~15 s)
+npx electron scripts/inject-check/main.js  # real input through the real overlay: tracer ink, every action, Enter swallowing, a scripted act loop, then the guardrails (password field refused via UI Automation, Autopilot loop with no Enter, risky click waits, Esc stops Autopilot, Look only runs nothing) → test-results/inject-check.json (moves your mouse and types for ~25 s)
 ```
 
 The product spec and acceptance criteria live in [`docs/SPEC.md`](docs/SPEC.md).
@@ -274,7 +311,7 @@ The product spec and acceptance criteria live in [`docs/SPEC.md`](docs/SPEC.md).
 
 - Screenshots are taken **only on hotkey release** and go only to Codex under your ChatGPT account. Each question uses a fresh ephemeral thread, and the overlay is excluded from captures.
 - The mic opens on first use and closes after 2 minutes idle. Audio is transcribed locally.
-- Buddy only clicks or types after you approve that exact action (Enter or "yes"), and you can switch it off in the panel. Ctrl+Alt+<key> shortcuts pass through, and holds under 250 ms are ignored.
+- At the default access level Buddy only clicks or types after you approve that exact action (Enter or "yes"); Look only switches acting off, and even Autopilot asks before anything risky and never types into a password field. Ctrl+Alt+<key> shortcuts pass through, and holds under 250 ms are ignored.
 - Agents only start after you approve them, only write inside the folder you picked, and have no network unless you allow it. Their progress is logged to `buddy.log`.
 - Teach mode's watcher compares tiny grayscale thumbnails in memory on your PC; screenshots only go to Codex for a lesson's plan, coaching and checks.
 - While the hotkey is held, the overlay takes the mouse so you can draw; let go and clicks reach your apps again (a 2-minute safety timer also lets go).

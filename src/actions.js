@@ -52,6 +52,8 @@ function actionLabel(a) {
     case 'scroll': return `scroll ${a.notches < 0 ? 'up' : 'down'} ${Math.abs(a.notches)}`;
     case 'drag': return a.label ? `drag ${a.label}` : 'drag';
     case 'task': return `start agent: ${a.title}${a.folder ? ` · in ${a.folder.replace(/[\\/]+$/, '').split(/[\\/]/).pop()}` : ''}`;
+    case 'plan': return `run plan: ${a.title || 'this task'} (${a.steps.length} step${a.steps.length === 1 ? '' : 's'})`;
+    case 'level': return `switch to ${a.name}`;
     default: return a.kind;
   }
 }
@@ -75,6 +77,9 @@ function classifyReply(text) {
 
 // The multi-step act loop. idle -> proposed -> awaiting -> executing -> settling -> observing ->
 // proposed ... -> done | aborted | capped. dispatch() returns false for an event the state ignores.
+// Approving a 'plan' action (Ask once per task) stores it as loop.plan instead of counting as a step;
+// lastStep is the plan step ([STEP:k/n]) of the last executed action. 'level' (a switch to Autopilot) is not a step either.
+const META = new Set(['plan', 'level']);
 const TERMINAL = new Set(['idle', 'done', 'aborted', 'capped']);
 const MOVES = {
   propose: ['idle', 'done', 'aborted', 'capped', 'observing'],
@@ -82,23 +87,27 @@ const MOVES = {
   executed: ['executing'], settled: ['settling'], finish: ['observing'], noAction: ['observing'],
 };
 function createActLoop({ maxSteps = 10 } = {}) {
-  let state = 'idle', action = null, goal = '', steps = [];
+  let state = 'idle', action = null, goal = '', steps = [], plan = null, lastStep = 0;
   const loop = {
     get state() { return state; }, get action() { return action; }, get goal() { return goal; },
-    get steps() { return steps.slice(); }, maxSteps,
+    get steps() { return steps.slice(); }, maxSteps, get plan() { return plan; }, get lastStep() { return lastStep; },
     active: () => !TERMINAL.has(state),
     dispatch(type, data = {}) {
       if (type === 'abort') { if (TERMINAL.has(state)) return false; state = 'aborted'; action = null; return true; }
       if (!MOVES[type]?.includes(state)) return false;
       switch (type) {
         case 'propose':
-          if (state !== 'observing') { goal = data.goal || ''; steps = []; }
+          if (state !== 'observing') { goal = data.goal || ''; steps = []; plan = null; lastStep = 0; }
           action = data.action; state = 'proposed'; break;
         case 'spoken': state = 'awaiting'; break;
         case 'approve': state = 'executing'; break;
         case 'reject': state = 'aborted'; action = null; break;
         case 'executed':
-          steps.push({ label: action?.label || '', result: data.result || 'done' });
+          if (action?.kind === 'plan') { plan = { title: action.title, steps: action.steps.slice() }; lastStep = 0; }
+          else if (!META.has(action?.kind)) {
+            steps.push({ label: action?.label || '', result: data.result || 'done' });
+            if (action?.step?.n) lastStep = action.step.n;
+          }
           action = null; state = steps.length >= maxSteps ? 'capped' : 'settling'; break;
         case 'settled': state = 'observing'; break;
         case 'finish': case 'noAction': state = 'done'; break;
@@ -109,14 +118,23 @@ function createActLoop({ maxSteps = 10 } = {}) {
   return loop;
 }
 
-// The user text of a MODE: act turn: the goal, what was done so far and where we are.
-function actGoalText(goal, steps, maxSteps) {
+// The user text of a MODE: act turn: the goal, the approved plan (Ask once per task), what was done so far
+// and where we are.
+function actGoalText(goal, steps, maxSteps, plan = null) {
   return [
     `Goal (what the user asked): "${goal}"`,
-    'Steps already done (each was approved and executed):',
+    ...(plan ? [`Approved plan (the user approved all of it once): ${plan.title}`, ...plan.steps.map((s, i) => `${i + 1}/${plan.steps.length}. ${s}`)] : []),
+    'Steps already done (each was executed):',
     ...(steps.length ? steps.map((s, i) => `${i + 1}. ${s.label}: ${s.result}`) : ['(none yet)']),
     `Next is step ${steps.length + 1} of ${maxSteps}. Look at the fresh screenshots: if the goal is reached (or cannot be reached), answer with [DONE:short summary]; otherwise one short sentence and exactly one action tag for the next step.`,
+    ...(plan ? ['Put [STEP:k/n:title] for the plan step this action belongs to right before the action tag.'] : []),
   ].join('\n');
 }
 
-module.exports = { parseKeys, keysLabel, actionPoint, actionLabel, classifyReply, createActLoop, actGoalText, VK };
+// The user text of a MODE: act-plan turn (Ask once per task): plan the task, don't act yet.
+const planGoalText = goal => [
+  `Goal (what the user asked): "${goal}"`,
+  'Look at the screenshots and plan how to do it: one short sentence, then [PLAN:Goal|step one|step two|...] with 1 to 10 short imperative steps. No action tag yet: the user approves the plan first.',
+].join('\n');
+
+module.exports = { parseKeys, keysLabel, actionPoint, actionLabel, classifyReply, createActLoop, actGoalText, planGoalText, VK };

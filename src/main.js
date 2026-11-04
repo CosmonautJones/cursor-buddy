@@ -12,7 +12,9 @@ const { SYSTEM_PROMPT, buildUserText, StreamParser, cleanSpeech, TARGETS } = req
 const { createStore, createHistory } = require('./settings');
 const { createHotkey } = require('./hotkey');
 const { pathLength, inkThumbnail } = require('./ink');
-const { actionPoint, actionLabel, classifyReply, createActLoop, actGoalText } = require('./actions');
+const { actionPoint, actionLabel, classifyReply, createActLoop, actGoalText, planGoalText } = require('./actions');
+const { LEVELS, LEVEL_NAMES, riskOf, decide, stepMatches, levelCommand, typeRefusal } = require('./policy');
+const { MODES, MODE_IDS, modeFor, modeCommand } = require('./modes');
 const { createInput } = require('./input');
 const { AgentManager, validateAgentFolder, firstSentences } = require('./agents');
 const { teachIntent, isHowTo, teachCommand, createLesson, frameDiff, grayscale, shouldAutoCheck } = require('./teach');
@@ -74,7 +76,7 @@ function createOverlays() {
     win.setContentProtection(true); // keep the buddy out of its own screenshots
     win.loadURL('app://buddy/src/overlay/overlay.html');
     logConsole(win, 'overlay');
-    win.webContents.on('did-finish-load', () => { const s = store.get(); win.webContents.send('settings', { captions: s.captions, alwaysShow: s.alwaysShow }); win.webContents.send('state', { mode, hint: '' }); win.webContents.send('lesson', lessonInfo()); });
+    win.webContents.on('did-finish-load', () => { win.webContents.send('settings', overlaySettings(store.get())); win.webContents.send('state', { mode, hint: '' }); win.webContents.send('lesson', lessonInfo()); });
     win.once('ready-to-show', () => { win.setBounds(display.bounds); win.showInactive(); });
     overlays.set(display.id, { win, display });
   }
@@ -195,7 +197,17 @@ function trackCursor() {
 let firstTurnDone = false;
 let mode = 'idle', turnSeq = 0, currentScreens = [], clearPointTimer = null;
 function setMode(m, hint = '') { mode = m; toOverlays('state', { mode: m, hint }); if (m === 'idle' && agentNews.length) setTimeout(flushAgentNews, 1500); }
-function caption(role, text, append = false) { if (text && store.get().captions) toOverlays('caption', { role, text, append }); }
+function caption(role, text, append = false) { if (text && overlaySettings(store.get()).captions) toOverlays('caption', { role, text, append }); }
+// What the overlays draw from the settings: Focus mode forces captions on (it has no voice).
+const overlaySettings = s => ({ captions: s.captions || s.mode === 'focus', alwaysShow: s.alwaysShow, access: s.access, mode: s.mode, badge: modeFor(s.mode).badge, motion: modeFor(s.mode).motion });
+
+// One place for what Task 4 sends to the event log: level and mode changes, auto-run and blocked actions.
+function audit(type, data) {
+  if (type === 'level') log(`access: ${data.from} -> ${data.to} (${data.by})`);
+  else if (type === 'mode') log(`mode: ${data.from} -> ${data.to} (${data.by})`);
+  else if (type === 'action') log(`action ${data.outcome} ${data.label || data.kind}${data.why ? ` (${data.why})` : ''}`);
+  else log(`${type}: ${JSON.stringify(data)}`);
+}
 
 function showHint(text, ms = 2500) {
   setMode('idle', text);
@@ -290,8 +302,10 @@ function takeOver() {
   if (!listening || tookOver) return;
   tookOver = true;
   turnSeq++;
-  if (act.state === 'proposed') awaitApproval(); // its speech was just cut off; the reply is judged on its transcript
-  else if (act.active() && act.state !== 'awaiting') abortAct('hotkey press');
+  // An action that would run on its own (Autopilot, an approved plan) never runs while the user talks: the press stops it.
+  const unasked = act.action && act.action.decision !== 'ask';
+  if (act.state === 'proposed' && !unasked) awaitApproval(); // its speech was just cut off; the reply is judged on its transcript
+  else if (act.active() && (act.state !== 'awaiting' || unasked)) abortAct('hotkey press');
   toEngine('stop-speech'); clearPoint(); clearMarks(); toOverlays('caption-clear');
   brain.interrupt().catch(() => {});
 }
@@ -334,16 +348,19 @@ ipcMain.on('transcript', async (_e, { text, ms, error, micError, turn }) => {
     act.dispatch('reject'); endAct();
     if (reply === 'reject') return say('okay, cancelled');
   }
+  const level = levelCommand(text), newMode = level ? null : modeCommand(text);
+  if (level) { toOverlays('ink-clear'); return voiceLevel(level); }
+  if (newMode) { toOverlays('ink-clear'); setBuddyMode(newMode, 'voice'); return say(`${MODES[newMode].name} mode.`); }
   const screens = capture?.turn === turn ? await capture.promise : [];
   if (turn !== turnSeq) return;
   if (lesson.active()) return teachTurn(text, screens, turn);
-  const goal = teachIntent(text) || (store.get().teachMode && isHowTo(text) ? text : null);
+  const goal = teachIntent(text) || (modeFor(store.get().mode).lessonOnHowTo && isHowTo(text) ? text : null);
   if (goal) { log(`lesson start: ${goal}`); return lessonEvent('start', { goal }, { said: text, screens, turn }); }
   await runTurn(text, screens, turn);
 });
 
-// mode 'act': `text` is the act loop's goal-and-steps text (actGoalText) instead of what the user said;
-// opts.goal is the goal of an act loop this turn starts. Teach modes pass the lesson as opts.lesson.
+// mode 'act' / 'act-plan': `text` is the act loop's goal text (actGoalText / planGoalText) instead of what the
+// user said; opts.goal is the goal of an act loop this turn starts. Teach modes pass the lesson as opts.lesson.
 async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
   currentScreens = screens;
   let offered = false; // an action went to the engine, to be proposed when its segment plays
@@ -366,7 +383,13 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
       const point = s.point ? mapPoint(s.point, screens) : null;
       const marks = s.marks.map(m => mapMark(m, screens)).filter(Boolean);
       for (const v of [point, ...marks]) if (v && (v === point || TARGETS.has(v.kind))) number(v);
-      let action = s.action && store.get().actions ? mapAction(s.action, screens, mode === 'act' ? (opts.goal ?? act.goal) : text) : null, speech = s.text;
+      let action = null, speech = s.text;
+      if (s.action && store.get().access === 'look') audit('action', { outcome: 'blocked', kind: s.action.kind, why: 'look only' });
+      else if (s.action) action = mapAction(s.action, screens, mode === 'act' || mode === 'act-plan' ? (opts.goal ?? act.goal) : text);
+      if (action) { // under an approved plan: which plan step it says it is, and whether the answer re-planned
+        action.step = parser.teach.filter(t => t.kind === 'step').pop() || null;
+        action.replanned = parser.teach.some(t => t.kind === 'plan');
+      }
       if (action?.kind === 'task' && agentFolderProblem()) { // kept, and offered again once a folder is chosen
         pendingTask = action; action = null;
         log(`agent task "${pendingTask.title}" waits for a folder (${agentFolderProblem()})`);
@@ -378,11 +401,15 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
     }
   };
   try {
-    const prompt = buildUserText(text, history.recent(10), screens, mode, opts.lesson);
+    const prompt = buildUserText(text, history.recent(10), screens, mode, opts.lesson, { access: store.get().access, style: modeFor(store.get().mode).styleLine });
     const r = await brain.ask({ text: prompt, images: screens.map(s => s.url), onDelta: d => emit(parser.push(d)) });
     if (turn !== turnSeq) return;
     emit(parser.end());
     for (const a of parser.ignored) log(`ignored extra action: ${a.kind}`);
+    // Ask once per task: a [PLAN] instead of an action is offered for one approval of the whole task.
+    const plan = !mode.startsWith('teach-') && store.get().access === 'plan' && parser.teach.find(t => t.kind === 'plan');
+    if (plan && !offered) { proposePlan(plan, mode === 'answer' ? text : (opts.goal ?? act.goal)); offered = true; }
+    if (mode === 'act-plan' && !offered) { log('act-plan: the answer had no plan'); if (lesson.state === 'doing') lessonEvent('actionCancelled'); }
     if (mode === 'act' && !offered) { // finished (DONE) or nothing left to do: the loop ends with this answer
       act.dispatch(parser.done != null ? 'finish' : 'noAction');
       log(`act loop ${act.state} after ${act.steps.length} steps${parser.done ? `: ${parser.done}` : ''}`);
@@ -395,11 +422,12 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
     if (!firstTurnDone && r.text?.trim()) { firstTurnDone = true; broadcast('first-turn', { text }); }
     toEngine('speak-end', { turn });
     log(`answer (${r.status}, first token ${r.firstDeltaMs}ms, total ${r.totalMs}ms): ${r.text}`);
-    history.add({ user: mode === 'act' ? `(continuing) ${act.goal}` : text || `(${mode})`, assistant: cleanSpeech(r.text || ''), at: new Date().toISOString() });
+    history.add({ user: mode === 'act' || mode === 'act-plan' ? `(continuing) ${opts.goal ?? act.goal}` : text || `(${mode})`, assistant: cleanSpeech(r.text || ''), at: new Date().toISOString() });
     broadcast('history', history.list());
   } catch (err) {
     log(`turn failed: ${err.message}`);
-    if (mode === 'act' || act.state === 'proposed' || act.state === 'awaiting') abortAct('turn failed'); // no speech-done will come
+    if (mode === 'act' || mode === 'act-plan' || act.state === 'proposed' || act.state === 'awaiting') abortAct('turn failed'); // no speech-done will come
+    if (mode === 'act-plan' && lesson.state === 'doing') lessonEvent('actionCancelled');
     if (mode.startsWith('teach-')) lessonFailed();
     if (turn === turnSeq) { toEngine('stop-speech'); toOverlays('ink-clear'); showHint(turnFailureHint(err)); }
   }
@@ -435,7 +463,7 @@ ipcMain.on('speech-done', (_e, { turn } = {}) => {
 });
 ipcMain.on('level', (_e, v) => toOverlays('level', v));
 ipcMain.on('log', (_e, m) => log(`[engine] ${m}`));
-ipcMain.on('engine-hello', e => e.sender.send('init', store.get()));
+ipcMain.on('engine-hello', e => e.sender.send('init', { ...store.get(), mute: !modeFor(store.get().mode).voice }));
 const progress = {};
 ipcMain.on('engine-progress', (_e, { name, file, pct }) => {
   if (status[name] === 'ready') return;
@@ -455,9 +483,12 @@ ipcMain.on('engine-voices', (_e, voices) => { status.voices = voices; statusChan
 ipcMain.on('engine-error', (_e, { name, message }) => { status[name] = 'error'; log(`${name} failed: ${message}`); statusChanged(); });
 
 // ---------- computer use ----------
-// One action per answer, shown as a ghost and spoken, executed only after Enter or a spoken yes. Then
-// fresh screenshots and a MODE: act turn for the next step, up to ACT_MAX steps. Esc stops it all.
-const ACT_MAX = 10, ACT_WAIT_MS = 60_000, SETTLE_MS = 700;
+// One action per answer, shown as a ghost and spoken. What happens next is the access level's call (policy.decide):
+// ask -> Enter or a spoken yes runs it; run-shown -> it runs SHOWN_MS after its sentence; block -> never.
+// Then fresh screenshots and a MODE: act turn for the next step, up to ACT_MAX steps. Esc stops it all, in
+// every level. Ask once per task: a 'plan' action is approved once, then plan steps run shown.
+const ACT_MAX = 10, ACT_WAIT_MS = 60_000, SETTLE_MS = 700, SHOWN_MS = 600, FOCUS_MS = 1000;
+const META_KINDS = new Set(['plan', 'level']); // approvals of something else (a plan, a switch to Autopilot): always asked
 const act = createActLoop({ maxSteps: ACT_MAX });
 let actTimer = null, enterArmTimer = null, actProposedAt = 0;
 const ENTER_ARM_MS = 400;
@@ -478,27 +509,53 @@ function mapAction(a, screens, goal) {
   return { ...a, label: actionLabel(a), goal, at, displayId: at ? at.local.displayId : cursorDisplay.id, x: at?.local.x, y: at?.local.y, x2: at?.to?.local.x, y2: at?.to?.local.y };
 }
 
-// Its segment started playing: show the ghost. Approval waits until the speech is over.
+// Its segment started playing: show the ghost (or the plan). The access level decides what happens once the
+// speech is over (awaitApproval).
 function proposeAction(a) {
-  if (!store.get().actions || !act.dispatch('propose', { action: a, goal: a.goal })) return log(`action ${a.label} not proposed (loop ${act.state})`);
+  if (!act.dispatch('propose', { action: a, goal: a.goal })) return log(`action ${a.label} not proposed (loop ${act.state})`);
+  const level = store.get().access;
+  const risk = META_KINDS.has(a.kind) ? { risky: false, why: '' } : riskOf(a, act.goal);
+  const matches = !a.replanned && stepMatches(a.step, act.plan, act.lastStep);
+  a.decision = META_KINDS.has(a.kind) ? 'ask' : decide({ level, kind: a.kind, risky: risk.risky, planApproved: !!act.plan, stepMatches: matches });
+  a.risk = risk;
+  if (a.decision === 'block') { audit('action', { outcome: 'blocked', label: a.label, why: LEVEL_NAMES[level] }); act.dispatch('abort'); endAct(); return; }
   const { kind, label, x, y, x2, y2, notches, displayId } = a;
+  const unasked = a.decision !== 'ask';
   toOverlays('action-clear');
-  overlays.get(displayId)?.win.webContents.send('action-pending', { kind, label, x, y, x2, y2, notches, displayId });
+  if (kind === 'plan') overlays.get(displayId)?.win.webContents.send('plan-pending', { title: a.title, steps: a.steps });
+  else overlays.get(displayId)?.win.webContents.send('action-pending', { kind, label: unasked ? `doing: ${label}` : label, auto: unasked, risky: risk.risky, x, y, x2, y2, notches, displayId });
   shortcut('Escape', true, () => abortAct('esc', 'stopped'));
   actProposedAt = Date.now();
-  log(`action proposed: ${label} (step ${act.steps.length + 1}/${ACT_MAX})`);
+  log(`action proposed: ${label} (step ${act.steps.length + 1}/${ACT_MAX}, ${level}: ${a.decision}${risk.risky ? `, risky: ${risk.why}` : ''}${a.step ? `, plan step ${a.step.n}/${a.step.total}` : ''})`);
+}
+
+// Ask once per task: the plan from a [PLAN] tag, approved like an action. Approval stores it on the loop.
+function proposePlan(plan, goal) {
+  const a = { kind: 'plan', title: plan.title, steps: plan.steps.slice(0, ACT_MAX), goal, displayId: screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id };
+  a.label = actionLabel(a);
+  proposeAction(a);
 }
 
 function awaitApproval() {
   if (!act.dispatch('spoken')) return;
+  shortcut('Escape', true, () => abortAct('esc', 'stopped'));
+  const a = act.action;
+  const typed = a.kind === 'type' ? ` · will type: "${a.text}"` : ''; // the whole text, not the ghost's 40 chars
+  if (a.decision !== 'ask') { // shown briefly, then it runs; Esc (or the hotkey) still stops it
+    caption('buddy', `doing: ${a.label} · Esc stops${typed}`);
+    clearTimeout(actTimer);
+    actTimer = setTimeout(() => { if (act.state === 'awaiting') approveAction('auto'); }, SHOWN_MS);
+    return;
+  }
   // Enter is a system-wide hotkey while armed: armed after a beat, and disarmed by any other typing
   // (the user went back to work), after which only a spoken yes approves.
   clearTimeout(enterArmTimer);
   enterArmTimer = setTimeout(() => { if (act.state === 'awaiting') shortcut('Enter', true, () => approveAction('enter')); }, ENTER_ARM_MS);
-  shortcut('Escape', true, () => abortAct('esc', 'stopped'));
-  const a = act.action;
-  const typed = a.kind === 'type' ? ` · will type: "${a.text}"` : ''; // the whole text, not the ghost's 40 chars
-  caption('buddy', `Enter to do it (Buddy holds Enter and Esc until you answer) · Esc to cancel${typed}`);
+  const level = store.get().access;
+  const why = a.risk?.risky && (level === 'plan' || level === 'auto') ? `needs your OK (${a.risk.why}) · ` : '';
+  if (a.kind === 'plan') caption('buddy', `Enter to run this plan (${a.steps.length} step${a.steps.length === 1 ? '' : 's'}) · Esc to cancel`);
+  else if (a.kind === 'level') caption('buddy', `Enter to switch to ${a.name} · Esc to cancel`);
+  else caption('buddy', `${why}Enter to do it (Buddy holds Enter and Esc until you answer) · Esc to cancel${typed}`);
   clearTimeout(actTimer);
   actTimer = setTimeout(() => { if (act.state === 'awaiting') abortAct('no answer in 60 s', 'action cancelled'); }, ACT_WAIT_MS);
 }
@@ -506,7 +563,7 @@ function awaitApproval() {
 // Any other key while awaiting (not Enter, Esc, a modifier or the push-to-talk hotkey) means the user is
 // typing in an app again: their next Enter belongs to that app, so Enter stops approving.
 function disarmEnterOnTyping(code) {
-  if (act.state !== 'awaiting' || ptt.listening) return;
+  if (act.state !== 'awaiting' || ptt.listening || act.action?.decision !== 'ask') return;
   const K = UiohookKey;
   if ([K.Enter, K.NumpadEnter, K.Escape, K.Ctrl, K.CtrlRight, K.Alt, K.AltRight, K.Shift, K.ShiftRight, K.Meta, K.MetaRight].includes(code)) return;
   clearTimeout(enterArmTimer);
@@ -523,13 +580,25 @@ function runAction(a) {
     case 'click': return input.click(p);
     case 'doubleclick': return input.click({ ...p, count: 2 });
     case 'rightclick': return input.click({ ...p, button: 'right' });
-    case 'type': return input.type(a.text);
+    case 'type': return guardedType(a);
     case 'key': return input.keys(a.vks);
     case 'scroll': return input.scroll({ ...p, delta: -a.notches * 120 });
     case 'drag': return input.drag({ x1: p.x, y1: p.y, x2: a.at.to.physical.x, y2: a.at.to.physical.y });
     case 'task': return startAgent(a);
+    case 'plan': return Promise.resolve(); // approving it is all: the loop keeps it
+    case 'level': setAccess(a.to, 'voice'); return Promise.resolve();
     default: return Promise.reject(new Error(`unknown action ${a.kind}`));
   }
+}
+
+// Never type into a password field: UI Automation says what has focus. If it can't tell (error or 1 s
+// timeout), refuse when the label, goal or text looks like a credential.
+async function guardedType(a) {
+  const focus = await input.focus(FOCUS_MS).catch(err => { log(`focus check failed: ${err.message}`); return null; });
+  const why = typeRefusal(focus, { label: a.label, goal: act.goal, text: a.text });
+  if (!why) return input.type(a.text);
+  audit('action', { outcome: 'blocked', label: a.label, why });
+  throw Object.assign(new Error(`refused to type: ${why}`), { hint: focus?.isPassword ? "I don't type into password fields" : "I don't type passwords or codes" });
 }
 
 async function approveAction(by) {
@@ -540,31 +609,34 @@ async function approveAction(by) {
   shortcut('Enter', false);
   toOverlays('action-clear');
   setInk(false);
-  log(`action ${a.kind} ${a.label} approved by ${by}`);
+  if (by === 'auto') audit('action', { outcome: 'auto', label: a.label, kind: a.kind });
+  else log(`action ${a.kind} ${a.label} approved by ${by}`);
   setMode('thinking');
   const escKey = a.kind === 'key' && a.vks.includes(0x1B);
   if (escKey) shortcut('Escape', false); // our own hotkey would swallow the approved Esc before the app sees it
   try { await runAction(a); } catch (err) {
     log(`action failed: ${err.message}`);
-    if (act.state === 'executing') { act.dispatch('abort'); endAct(); showHint("couldn't do that"); }
+    if (act.state === 'executing') { act.dispatch('abort'); endAct(); showHint(err.hint || "couldn't do that"); }
     return;
   } finally {
     if (escKey && act.active()) shortcut('Escape', true, () => abortAct('esc', 'stopped'));
   }
   if (!act.dispatch('executed', { result: a.kind === 'task' ? 'agent started' : 'done' })) return; // stopped while it ran
   if (a.kind === 'task') { act.dispatch('settled'); act.dispatch('finish'); endAct(); setMode('idle'); return caption('buddy', `agent: started ${a.title}`); } // it runs in the background
+  if (a.kind === 'level') { act.dispatch('settled'); act.dispatch('finish'); endAct(); setMode('idle'); return say(`${LEVEL_NAMES[a.to]} on. Esc stops me any time.`); }
+  if (a.kind === 'plan') log(`plan approved: ${a.title} (${a.steps.length} steps)`);
   if (act.state === 'capped') { log('act loop capped'); endAct(); return say(`I've done ${ACT_MAX} steps, want me to keep going?`); }
   await sleep(SETTLE_MS);
   if (!act.dispatch('settled')) return;
   const turn = ++turnSeq;
   const screens = await captureScreens().catch(err => { log(`capture failed: ${err.message}`); return []; });
   if (turn !== turnSeq || act.state !== 'observing') return;
-  await runTurn(actGoalText(act.goal, act.steps, ACT_MAX), screens, turn, 'act');
+  await runTurn(actGoalText(act.goal, act.steps, ACT_MAX, act.plan), screens, turn, 'act');
 }
 
 // Shortcuts off and the ghost gone: on every way out of the loop.
 function endAct() {
-  clearTimeout(actTimer); clearTimeout(enterArmTimer);
+  clearTimeout(actTimer); clearTimeout(enterArmTimer); enterArmTimer = null;
   shortcut('Enter', false); shortcut('Escape', false);
   toOverlays('action-clear');
   if (lesson.state === 'doing') lessonEvent('actionCancelled'); // stopped before it finished the step
@@ -640,11 +712,13 @@ async function lessonCall(kind, { said = '', screens = null, turn = null } = {})
 // "do it": the current step goes to the act loop (each action still needs Enter or a yes); when the loop
 // ends the step is checked, and if it is stopped the lesson goes back to coaching.
 async function lessonAct({ screens = null, turn = null } = {}) {
-  if (!store.get().actions) { lessonEvent('actionCancelled'); return say("I'm not allowed to click and type. Switch on Let Buddy click and type in the panel."); }
+  const access = store.get().access;
+  if (access === 'look') { lessonEvent('actionCancelled'); return say("I'm on Look only, so I can't click or type. Change the access level if you want me to."); }
   if (turn == null || turn !== turnSeq) { turn = ++turnSeq; screens = null; }
   if (!screens) { setMode('thinking'); screens = await captureScreens().catch(() => []); if (turn !== turnSeq) return; }
   const goal = `${lesson.steps[lesson.step]} (step ${lesson.step + 1} of the lesson "${lesson.goal}")`;
   log(`lesson: Buddy does step ${lesson.step + 1}`);
+  if (access === 'plan') return runTurn(planGoalText(goal), screens, turn, 'act-plan', { goal }); // plan first, approved once
   await runTurn(actGoalText(goal, [], ACT_MAX), screens, turn, 'act', { goal });
 }
 
@@ -747,8 +821,9 @@ function reofferTask() {
   pendingTask = null;
   a.label = actionLabel(a);
   proposeAction(a);
+  if (!act.active()) return; // blocked (Look only)
   awaitApproval();
-  say(`Got it. Shall I start the agent on ${a.title}?`);
+  say(a.decision === 'ask' ? `Got it. Shall I start the agent on ${a.title}?` : `Got it. Starting the agent on ${a.title}.`);
 }
 
 function onAgentUpdate(u) {
@@ -845,8 +920,18 @@ function onSettingsChange(keys, s) {
   if (has('fast')) brain.serviceTier = s.fast ? 'priority' : null;
   if (has('voice') || has('speed')) toEngine('settings', { voice: s.voice, speed: s.speed });
   if (has('hotkey')) ptt.setCombo(s.hotkey);
-  if (has('actions') && !s.actions) abortAct('actions turned off');
-  if (has('captions') || has('alwaysShow')) toOverlays('settings', { captions: s.captions, alwaysShow: s.alwaysShow });
+  if (has('access')) {
+    audit('level', { from: lastAccess, to: s.access, by: changeBy || 'panel' });
+    lastAccess = s.access;
+    if (s.access === 'look') abortAct('look only', act.active() ? 'stopped: look only' : '');
+  }
+  if (has('mode')) {
+    audit('mode', { from: lastMode, to: s.mode, by: changeBy || 'panel' });
+    lastMode = s.mode;
+    toEngine('settings', { mute: !modeFor(s.mode).voice });
+  }
+  changeBy = null;
+  if (has('captions') || has('alwaysShow') || has('access') || has('mode')) toOverlays('settings', overlaySettings(s));
   if (has('launchAtLogin')) {
     const login = { path: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath, args: app.isPackaged ? [] : [ROOT] }; // portable exe runs from a temp copy
     app.setLoginItemSettings({ ...login, openAtLogin: s.launchAtLogin });
@@ -857,15 +942,40 @@ function onSettingsChange(keys, s) {
   refreshTray();
 }
 
+// ---------- access level and mode ----------
+let lastAccess = null, lastMode = null, changeBy = null; // changeBy: who made the next settings change (panel by default)
+function setAccess(level, by) { if (LEVELS.includes(level)) { changeBy = by; store.set({ access: level }); changeBy = null; } }
+function setBuddyMode(id, by) { if (MODE_IDS.includes(id)) { changeBy = by; store.set({ mode: id }); changeBy = null; } }
+
+// "switch to ..." by voice. Lowering applies at once; raising to Autopilot is approved like an action.
+function voiceLevel(level) {
+  if (level === store.get().access) return say(`Already on ${LEVEL_NAMES[level]}.`);
+  if (level !== 'auto') { setAccess(level, 'voice'); return say(`Okay, ${LEVEL_NAMES[level]}.`); }
+  const a = { kind: 'level', to: 'auto', name: LEVEL_NAMES.auto, displayId: screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id };
+  a.label = actionLabel(a);
+  proposeAction(a);
+  if (!act.active()) return;
+  awaitApproval();
+  say('Switch to Autopilot? I would act without asking. Press Enter to confirm.');
+}
+
 // ---------- tray ----------
+let trayLevel = null;
 function refreshTray() {
   if (!tray) return;
   const settings = store.get(), keyLabel = HOTKEY_LABELS[settings.hotkey];
   const hint = hintFor(status, settings), allReady = !hint;
-  tray.setToolTip(allReady ? `Cursor Buddy: hold ${keyLabel} and talk` : `Cursor Buddy: ${hint}`);
+  if (trayLevel !== settings.access) { // the badge shows the access level
+    trayLevel = settings.access;
+    const img = nativeImage.createFromPath(path.join(ROOT, 'assets', `tray-${settings.access}.png`));
+    tray.setImage(img.isEmpty() ? nativeImage.createFromPath(path.join(ROOT, 'assets', 'icon.png')) : img);
+  }
+  const where = `${LEVEL_NAMES[settings.access]} · ${modeFor(settings.mode).name} mode`;
+  tray.setToolTip(allReady ? `Cursor Buddy: hold ${keyLabel} and talk (${where})` : `Cursor Buddy: ${hint}`);
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Settings…', click: showPanel },
-    { label: 'Teach mode', type: 'checkbox', checked: settings.teachMode, click: m => store.set({ teachMode: m.checked }) },
+    { label: 'Access level', submenu: LEVELS.map(l => ({ label: LEVEL_NAMES[l], type: 'radio', checked: settings.access === l, click: () => setAccess(l, 'tray') })) },
+    { label: 'Mode', submenu: MODE_IDS.map(m => ({ label: MODES[m].name, type: 'radio', checked: settings.mode === m, click: () => setBuddyMode(m, 'tray') })) },
     { label: 'Setup…', click: () => openOnboarding() },
     { label: 'Open log', click: () => shell.openPath(logFile) },
     { label: 'Quit', click: () => app.quit() },
@@ -973,6 +1083,8 @@ if (primary) app.whenReady().then(async () => {
   store = createStore(app.getPath('userData'));
   history = createHistory(app.getPath('userData'));
   const settings = store.get();
+  lastAccess = settings.access; lastMode = settings.mode;
+  log(`access: ${settings.access}, mode: ${settings.mode}`);
   protocol.handle('app', req => {
     const { pathname } = new URL(req.url);
     const file = path.normalize(path.join(ROOT, decodeURIComponent(pathname)));

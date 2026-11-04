@@ -49,11 +49,11 @@ function createInput({ log = () => {}, timeoutMs = 5000, idleMs = 60_000, helper
     if (p) { try { p.stdin.end(); p.kill(); } catch {} }
   }
 
-  async function run(cmd) {
+  async function run(cmd, ms = timeoutMs) {
     await start();
     const p = proc;
     const reply = await new Promise(resolve => {
-      const t = setTimeout(() => { if (proc === p) waiter = null; resolve({ ok: false, error: `input helper timed out on ${cmd.op}` }); kill(); }, timeoutMs);
+      const t = setTimeout(() => { if (proc === p) waiter = null; resolve({ ok: false, error: `input helper timed out on ${cmd.op}` }); kill(); }, ms);
       waiter = msg => { clearTimeout(t); resolve(msg); };
       p.stdin.write(JSON.stringify(cmd) + '\n');
     });
@@ -64,7 +64,7 @@ function createInput({ log = () => {}, timeoutMs = 5000, idleMs = 60_000, helper
   }
 
   // Commands queue up behind each other; a failed one doesn't block the next.
-  const send = cmd => { const r = chain.then(() => run(cmd)); chain = r.catch(() => {}); return r; };
+  const send = (cmd, ms) => { const r = chain.then(() => run(cmd, ms)); chain = r.catch(() => {}); return r; };
 
   return {
     send,
@@ -74,6 +74,9 @@ function createInput({ log = () => {}, timeoutMs = 5000, idleMs = 60_000, helper
     scroll: ({ x, y, delta }) => send({ op: 'scroll', x, y, delta }),
     drag: ({ x1, y1, x2, y2 }) => send({ op: 'drag', x1, y1, x2, y2 }),
     fg: () => send({ op: 'fg' }).then(r => r.hwnd),
+    // The focused element per UI Automation: {controlType, isPassword, name}. Its own timeout counts from
+    // after the helper is up; a timeout restarts the helper.
+    focus: (ms = 1000) => send({ op: 'focus' }, ms).then(({ controlType, isPassword, name }) => ({ controlType, isPassword: !!isPassword, name })),
     stop: kill,
     get running() { return !!proc; },
   };

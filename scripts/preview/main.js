@@ -101,5 +101,36 @@ app.whenReady().then(async () => {
     await new Promise(r => setTimeout(r, 2000));
     await capture(win, `action-${name}-preview.png`);
   }
+
+  // Access levels: the buddy's ring and mode badge at each level (cropped around the buddy, side by side, the
+  // matching tray icon under each), over the light fixture and a dark strip.
+  const crops = [];
+  const levels = [['look', 'buddy', 'B'], ['ask', 'learner', 'L'], ['plan', 'dev', 'D'], ['auto', 'focus', 'F']];
+  for (const [access, mode, badge] of levels) {
+    await win.loadFile(path.join(__dirname, 'preview.html'));
+    await win.webContents.executeJavaScript(`document.body.style.background = 'linear-gradient(90deg, #fff 200px, #1e1e1e 200px)';
+      fire('settings',{access:'${access}',mode:'${mode}',badge:'${badge}',motion:'full'}); fire('cursor',{x:178,y:82}); fire('state',{mode:'idle'});`);
+    await new Promise(r => setTimeout(r, 900));
+    crops.push((await win.webContents.capturePage({ x: 100, y: 40, width: 220, height: 110 })).toDataURL());
+  }
+  const trays = levels.map(([l]) => nativeImage.createFromPath(path.join(__dirname, '..', '..', 'assets', `tray-${l}.png`)).toDataURL());
+  await win.loadURL(`data:text/html,${encodeURIComponent(`<meta charset="utf-8"><body style="margin:0;background:#888;display:grid;grid-template-columns:repeat(4,220px);gap:4px;font:12px Segoe UI">
+    ${crops.map((c, i) => `<div><img src="${c}" style="display:block"><div style="display:flex;gap:8px;align-items:center;padding:4px;background:#222;color:#eee"><img src="${trays[i]}" width="32"><img src="${trays[i]}" width="16">${levels[i][0]} · ${levels[i][1]}</div></div>`).join('')}</body>`)}`);
+  await new Promise(r => setTimeout(r, 500));
+  const lv = await win.webContents.capturePage({ x: 0, y: 0, width: 892, height: 156 });
+  fs.writeFileSync(path.join(__dirname, '..', '..', 'test-results', 'levels-preview.png'), lv.toPNG());
+  console.log('wrote levels-preview.png');
+
+  // Ask once per task: the plan card waiting for its one approval, with Buddy's sentence in the captions.
+  await win.loadFile(path.join(__dirname, 'preview.html'));
+  const plan = parseTag('[PLAN:Show only open work orders|Open the All statuses filter|Choose Open|Check that only open orders show]');
+  await win.webContents.executeJavaScript(`fire('settings',{access:'plan',mode:'buddy',badge:'B'}); fire('cursor',{x:330,y:300}); fire('state',{mode:'speaking'});
+    fire('caption',{role:'buddy',text:"Here's my plan: three steps to show only open orders."});
+    fire('plan-pending', ${JSON.stringify({ title: plan.title, steps: plan.steps })});`);
+  await new Promise(r => setTimeout(r, 2500));
+  await capture(win, 'plan-preview.png');
+  const [planRect, capRect] = await win.webContents.executeJavaScript('[window.buddyPlanRect, window.buddyCaptionRect]');
+  const hit = planRect && capRect && planRect.x < capRect.x + capRect.w && capRect.x < planRect.x + planRect.w && planRect.y < capRect.y + capRect.h && capRect.y < planRect.y + planRect.h;
+  console.log(`plan-preview plan ${JSON.stringify(planRect)} caption ${JSON.stringify(capRect)} overlap: ${!!hit}`);
   app.quit();
 });

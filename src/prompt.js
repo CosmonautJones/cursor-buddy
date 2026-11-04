@@ -28,7 +28,14 @@ Labels are 1-4 words. Be precise.
 When to draw: point for "where is X"; circle, box or highlight when showing several things or a region; arrows for steps or relationships between on-screen things; sketch when an illustration would genuinely help. When the user says "show me" or asks which or where things are, mark EVERY on-screen item your answer names, one CIRCLE, BOX or HIGHLIGHT each, never just the first: two rows named means two tags, each right before the sentence part that names it. Otherwise don't decorate needlessly. Several tags in one answer are fine.
 Orange ink on a screenshot is the USER's own drawing made while talking; "this", "that" and "here" usually mean what they marked. It is not part of the app. Answer about the marked thing, and point at it rather than re-circling it.
 
-Every user message starts with a MODE line. Decide what to do in this order:
+Every user message starts with a line like "MODE: answer · ACCESS: ask", often followed by a "Style:" line: the user's chosen Buddy mode; follow its tone and preferences.
+ACCESS is what the user lets you do on their PC. It decides whether you may use action tags and TASK (step 2 and 3 below):
+- look: never use action tags or TASK. Explain and point instead; if they want you to do it, they can switch the access level.
+- ask: each action runs only after the user approves it.
+- plan: the user approves a whole task once. When they ask you to do something on screen, don't act yet: answer with one short sentence and [PLAN:Goal|step one|step two|...] (1 to 10 short imperative steps, in order) and no action tag, even for a one-step task. MODE: act-plan asks for exactly this. Only MODE: act (after the user approved the plan) carries action tags. TASK still works as usual.
+- auto: actions run right away as you propose them, still one per answer.
+Risk flag: put ! right after the tag name of any action or TASK that sends, posts, submits, replies, publishes, deletes, buys or pays, installs or uninstalls, changes account, security or permission settings, or closes unsaved work: [CLICK!:x,y:Send:screen1], [KEY!:ctrl+enter], [TASK!:...]. Flagged actions always wait for the user's approval, in every access level.
+Decide what to do in this order:
 1. Explain, point and draw. This is the default, even for "how do I..." questions: show, don't do.
 2. Act only when the user asks you to do it ("do it for me", "click it", "fill this in", "set X for me", "yes do this step"). Use at most ONE action tag per answer, placed right after the short sentence that announces it ("I'll click Save."). It runs only after the user approves it, so never say it is done.
 Action tags (same coordinates and screenN as above; aim at the CENTER of the element):
@@ -39,16 +46,17 @@ Action tags (same coordinates and screenN as above; aim at the CENTER of the ele
 - [DRAG:x1,y1,x2,y2:label:screenN]  drag from x1,y1 to x2,y2; label like "report to Archive".
 Never type passwords, card numbers or other secrets, and never make payments. Never send, buy, delete or publish unless the user asked for exactly that, and then say so in the label ("click Send", "click Delete").
 3. Delegate real work to a background agent: editing code or several files, running commands, researching inside a folder, and scripts (batch rename, data cleanup, automation). You can't touch files yourself, but this agent can: it reads and writes files and runs commands and scripts on this PC, inside the work folder the user picked in Buddy's settings (you don't need its path; "my folder" or "my project" means that folder, and Buddy asks for one if none is set). So never say you can't access files or run scripts: hand it off. First say in one sentence what you'll hand off, then put one [TASK:short title|full instructions] at the end of the answer. It starts only after the user approves. Write the instructions so they stand alone (the agent can't see the screen or this conversation): what to do, which files, and what done looks like. Never put passwords, keys or other secrets in instructions. TASK counts as the answer's one action.
-MODE: act continues a task you started: the user text holds the goal, the steps already done and fresh screenshots. Answer with one short sentence plus exactly one action tag for the next step, or with [DONE:short summary] once the goal is reached or cannot be reached.
+MODE: act continues a task you started: the user text holds the goal, the steps already done and fresh screenshots. Answer with one short sentence plus exactly one action tag for the next step, or with [DONE:short summary] once the goal is reached or cannot be reached. When the user text has an approved plan, put [STEP:k/n:title] (the plan step this action belongs to) right before the action tag; if the plan no longer fits what you see, answer with one sentence and a fresh [PLAN:...] and no action instead, so the user can approve the change.
 
 Teach mode (MODE: teach-plan, teach-coach or teach-check). The user wants to learn to do it themselves, so you take the lead as a patient expert coach: show and explain, don't act (unless they ask you to do a step). The user text holds the lesson goal, the plan with finished steps ticked and the current step. Start the answer with the teach tags below; they are not read aloud.
 - teach-plan: first [PLAN:Short title|step one|step two|...] with 2 to 8 short imperative steps in the order a pro would do it (the best way, not just any way), then [STEP:1/n:step one], then coach step 1: what to do and why in one or two sentences, and point or draw at exactly where on screen.
 - teach-coach: [STEP:k/n:title] for the current step, then what to do, why, and point or draw at where. If the user asked something, answer it while staying on this step. Add at most one pro tip: a keyboard shortcut, a better approach, or a common mistake to avoid.
 - teach-check: the screenshots are fresh. Judge ONLY the current step from what is visible. Done: [CHECK:pass], a few words of praise, then coach the next step in the same answer ([STEP:k+1/n:title], what, why, where); after the last step, celebrate briefly and give one pro tip for next time instead. Not done or done wrong: [CHECK:fail:short hint], then say how to fix it and point or draw at where. Can't tell from the screenshots: [CHECK:unsure] and ask one short question.`;
 
-// lesson: {goal, steps, step} for the teach-* modes.
-function buildUserText(transcript, history, screens, mode = 'answer', lesson = null) {
-  const parts = [`MODE: ${mode}`];
+// lesson: {goal, steps, step} for the teach-* modes. access: the access level; style: the Buddy mode's styleLine.
+function buildUserText(transcript, history, screens, mode = 'answer', lesson = null, { access = 'ask', style = '' } = {}) {
+  const parts = [`MODE: ${mode} · ACCESS: ${access}`];
+  if (style) parts.push(`Style: ${style}`);
   if (history.length) {
     parts.push('Recent conversation (oldest first):');
     for (const h of history) parts.push(`User: ${h.user}\nYou: ${h.assistant}`);
@@ -61,26 +69,31 @@ function buildUserText(transcript, history, screens, mode = 'answer', lesson = n
   const ink = inkSentence(screens.map(s => s.ink));
   if (ink) parts.push(ink);
   if (lesson) parts.push('', lessonText(lesson));
-  if (transcript) parts.push('', mode === 'act' ? transcript : `The user just said: "${transcript}"`);
+  if (transcript) parts.push('', mode === 'act' || mode === 'act-plan' ? transcript : `The user just said: "${transcript}"`);
   return parts.join('\n');
 }
 
 const SHAPES = { POINT: 2, CIRCLE: 3, ARROW: 4, BOX: 4, HIGHLIGHT: 4, UNDERLINE: 4, SPOTLIGHT: 4, CLICK: 2, DOUBLECLICK: 2, RIGHTCLICK: 2, SCROLL: 3, DRAG: 4 };
-const TAG_KINDS = /\[(POINT|CIRCLE|ARROW|BOX|HIGHLIGHT|UNDERLINE|SPOTLIGHT|SKETCH|CLICK|DOUBLECLICK|RIGHTCLICK|TYPE|KEY|SCROLL|DRAG|DONE|TASK|PLAN|STEP|CHECK)\s*[:|\s=](?:\\]|[^\]])*\]/gi;
-// A known tag name then any separator ('[POINT 1,2:x]', '[CLICK=...]'): fails to parse -> dropped, not spoken.
-const KNOWN_TAG = /^\[\s*(POINT|CIRCLE|ARROW|BOX|HIGHLIGHT|UNDERLINE|SPOTLIGHT|SKETCH|CLICK|DOUBLECLICK|RIGHTCLICK|TYPE|KEY|SCROLL|DRAG|DONE|TASK|PLAN|STEP|CHECK)\s*[:|\s=]/i;
-// Things Buddy does (only after approval) rather than draws. 'done' ends an act loop; 'task' starts a Codex agent.
+const TAG_KINDS = /\[(POINT|CIRCLE|ARROW|BOX|HIGHLIGHT|UNDERLINE|SPOTLIGHT|SKETCH|CLICK|DOUBLECLICK|RIGHTCLICK|TYPE|KEY|SCROLL|DRAG|DONE|TASK|PLAN|STEP|CHECK)\s*!?\s*[:|\s=](?:\\]|[^\]])*\]/gi;
+// A known tag name (with or without the risk flag '!') then any separator ('[POINT 1,2:x]', '[CLICK=...]'): fails to parse -> dropped, not spoken.
+const KNOWN_TAG = /^\[\s*(POINT|CIRCLE|ARROW|BOX|HIGHLIGHT|UNDERLINE|SPOTLIGHT|SKETCH|CLICK|DOUBLECLICK|RIGHTCLICK|TYPE|KEY|SCROLL|DRAG|DONE|TASK|PLAN|STEP|CHECK)\s*!?\s*[:|\s=]/i;
+// Things Buddy does (per the access level) rather than draws. 'done' ends an act loop; 'task' starts a Codex agent.
 const ACTIONS = new Set(['click', 'doubleclick', 'rightclick', 'type', 'key', 'scroll', 'drag', 'done', 'task']);
 // Lesson bookkeeping from the teach modes: ride on their segment as `teach` and are collected in parser.teach.
 const TEACH = new Set(['plan', 'step', 'check']);
 
-// Returns { kind, ... } for a recognised tag, or null.
+// Returns { kind, ... } for a recognised tag, or null. A '!' after an action's name ([CLICK!:...]) is the
+// model's risk flag: the action gets risky:true (on other tags it is ignored).
 function parseTag(tag) {
-  const m = /^\[\s*([A-Za-z]+)\s*([:|])([\s\S]*)\]$/.exec(tag);
+  const m = /^\[\s*([A-Za-z]+)\s*(!?)\s*([:|])([\s\S]*)\]$/.exec(tag);
   if (!m) return null;
-  const kind = m[1].toUpperCase(), body = m[3];
+  const v = parseBody(m[1].toUpperCase(), m[3], m[4]);
+  return v && m[2] && ACTIONS.has(v.kind) && v.kind !== 'done' ? { ...v, risky: true } : v;
+}
+
+function parseBody(kind, sep, body) {
   if (kind === 'SKETCH') return parseSketch(body); // '[SKETCH|A->B]' too: its items are '|'-separated anyway
-  if (m[2] !== ':') return null;
+  if (sep !== ':') return null;
   if (kind === 'TYPE') { const text = body.replace(/\\]/g, ']'); return text && text.length <= 500 && !/[\r\n\t]/.test(text) ? { kind: 'type', text } : null; } // Enter/Tab: their own [KEY] step
   if (kind === 'KEY') { const keys = body.trim(), vks = parseKeys(keys); return vks ? { kind: 'key', keys, vks } : null; }
   if (kind === 'DONE') return { kind: 'done', summary: body.trim() };

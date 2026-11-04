@@ -1,0 +1,91 @@
+// Access levels and the guardrails that hold in every level: which proposed actions are risky, what to do
+// with an action at a level, spoken level switches and credential-looking text. Pure, unit tested.
+
+const LEVELS = ['look', 'ask', 'plan', 'auto'];
+const LEVEL_NAMES = { look: 'Look only', ask: 'Ask every action', plan: 'Ask once per task', auto: 'Autopilot' };
+
+// Words that make an action risky wherever they appear: the action's label, the text it types, or the goal.
+const RISKY_WORDS = new RegExp(`\\b(${[
+  'send', 'sends', 'sent', 'sending', 'post', 'posts', 'posted', 'posting', 'submit\\w*', 'reply', 'replies', 'replied', 'replying',
+  'publish\\w*', 'delet\\w*', 'remov\\w*', 'trash\\w*', 'eras\\w*', 'buy\\w*', 'bought', 'purchas\\w*', 'pay', 'pays', 'paid', 'paying',
+  'payments?', 'checkout', 'check out', 'order', 'ordering', 'subscrib\\w*', 'transfer\\w*', 'install\\w*', 'uninstall\\w*', 'admin\\w*',
+  'password\\w*', 'security', 'accounts?', 'permissions?', 'sign out', 'signing out', 'log out', 'logging out', 'discard\\w*',
+  "don'?t save", 'do not save', 'close', 'closing',
+].join('|')})\\b`, 'i');
+// Key combos that close, send or destroy. Plain Enter only counts when the goal is about sending.
+const RISKY_KEYS = new Set(['alt+f4', 'ctrl+w', 'ctrl+q', 'shift+delete', 'ctrl+enter']);
+const SEND_GOAL = /\b(send|submit|post)\b/i;
+const normKeys = keys => String(keys || '').toLowerCase().replace(/\s+/g, '')
+  .split('+').map(k => ({ control: 'ctrl', del: 'delete', return: 'enter' }[k] || k)).join('+');
+
+// {risky, why}: the model's own flag ([CLICK!:...]) or a local second opinion. Either one suffices.
+function riskOf(action, goal = '') {
+  if (!action) return { risky: false, why: '' };
+  if (action.risky) return { risky: true, why: 'flagged by the model' };
+  if (action.kind === 'key') {
+    const keys = normKeys(action.keys);
+    if (RISKY_KEYS.has(keys)) return { risky: true, why: `key ${keys}` };
+    if (keys === 'enter' && SEND_GOAL.test(goal)) return { risky: true, why: 'enter while sending' };
+  }
+  const where = [['label', action.label], ['text', action.text], ['title', action.title], ['goal', goal]];
+  for (const [name, value] of where) {
+    const m = value && RISKY_WORDS.exec(value);
+    if (m) return { risky: true, why: `${name} says "${m[1].toLowerCase()}"` };
+  }
+  return { risky: false, why: '' };
+}
+
+// What happens to a proposed action at an access level:
+//   block      never runs (Look only)
+//   ask        ghost + Enter/"yes" (today's flow)
+//   run-shown  shown briefly as it happens, then runs
+//   run        runs without a ghost (an agent task on Autopilot, announced)
+// kind 'task' is an agent start. stepMatches: the action belongs to the approved plan's current or next step.
+function decide({ level, kind, risky = false, planApproved = false, stepMatches = false }) {
+  if (!LEVELS.includes(level) || level === 'look') return 'block';
+  if (level === 'ask' || risky) return 'ask';
+  if (level === 'auto') return kind === 'task' ? 'run' : 'run-shown';
+  if (kind === 'task') return 'ask'; // plan: the task is its own plan, approved once
+  return planApproved && stepMatches ? 'run-shown' : 'ask';
+}
+
+// [STEP:k/n] of an action under an approved plan: the same step continuing (k = last) or the next one.
+function stepMatches(step, plan, lastStep = 0) {
+  if (!step || !plan?.steps?.length) return false;
+  return step.n >= 1 && step.n <= plan.steps.length && (step.n === lastStep || step.n === lastStep + 1);
+}
+
+// Spoken commands: a short whole utterance like "switch to autopilot", "ask me every time", "dev mode".
+const LEAD = "(?:(?:ok|okay|hey|buddy|please|now|so)\\s+)*(?:(?:switch|change|go|set|put|turn|move|use)(?:\\s+(?:it|yourself|access|the access|access level|the access level|level|mode))?(?:\\s+back)?(?:\\s+(?:to|into|on|in))?\\s+|back to\\s+)?";
+const TAIL = "(?:\\s+(?:mode|level|access))?(?:\\s+(?:please|now|buddy|thanks))*";
+const normalize = text => String(text || '').toLowerCase().replace(/[’]/g, "'").replace(/[^a-z' ]+/g, ' ').replace(/\s+/g, ' ').trim();
+function command(table, text) {
+  const t = normalize(text);
+  const words = t ? t.split(' ').length : 0;
+  if (!words || words > 9) return null;
+  for (const [id, alts] of table) if (new RegExp(`^${LEAD}(?:${alts})${TAIL}$`).test(t)) return id;
+  return null;
+}
+
+const LEVEL_COMMANDS = [
+  ['look', "look only|just look|looking only|look but don't touch|hands off|read only|view only|no actions|don't touch anything"],
+  ['ask', "ask me every time|ask every time|ask every action|ask me every action|ask each time|ask me each time|ask each action|ask first|ask me first|ask for every action|confirm every action|confirm each action"],
+  ['plan', "ask once|ask me once|ask once per task|ask me once per task|ask once a task|once per task|plan first|plan"],
+  ['auto', "auto ?pilot|auto|automatic|full auto|fully automatic"],
+];
+// A lone word ("plan", "auto") is too easily something else; "autopilot" on its own is clear enough.
+const levelCommand = text => (/\s/.test(normalize(text)) || /^auto ?pilot$/.test(normalize(text)) ? command(LEVEL_COMMANDS, text) : null);
+
+// Text that looks like it is about a secret: refuse typing it when UI Automation can't tell us the field.
+const CREDENTIAL = /\b(pass ?words?|pass ?codes?|pass ?phrases?|pins?|2fa|mfa|otp|one[- ]time (?:code|password)|verification code|security code|auth(?:entication)? code|secrets?|api[- ]?keys?|tokens?|card numbers?|credit card|debit card|cvv|cvc|ssn|social security)\b/i;
+const credentialLike = text => CREDENTIAL.test(String(text || ''));
+
+// Before typing: null when it may go ahead, or why not. focus is {isPassword, ...} from UI Automation,
+// or null when that failed or timed out.
+function typeRefusal(focus, { label = '', goal = '', text = '' } = {}) {
+  if (focus?.isPassword) return 'password field';
+  if (!focus && credentialLike(`${label} ${goal} ${text}`)) return 'looks like a credential and the field could not be checked';
+  return null;
+}
+
+module.exports = { LEVELS, LEVEL_NAMES, riskOf, decide, stepMatches, levelCommand, credentialLike, typeRefusal, command };

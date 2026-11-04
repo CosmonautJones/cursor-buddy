@@ -14,8 +14,33 @@ test('defaults when no file, and new keys are written to disk', () => {
   assert.deepStrictEqual(s.get(), DEFAULTS);
   assert.strictEqual(read(dir, 'settings.json').hotkey, 'ctrl-alt');
   assert.strictEqual(DEFAULTS.onboardingDone, false);
-  assert.strictEqual(DEFAULTS.actions, true); // Buddy may click and type, always after asking
-  assert.strictEqual(DEFAULTS.teachMode, false); // lessons start only on 'teach me...' unless switched on
+  assert.strictEqual(DEFAULTS.access, 'ask'); // Buddy may click and type, always after asking
+  assert.strictEqual(DEFAULTS.mode, 'buddy'); // lessons start only on 'teach me...' unless in learner mode
+  assert.ok(!('actions' in DEFAULTS) && !('teachMode' in DEFAULTS));
+});
+
+test('access and mode are validated', () => {
+  const { normalize } = createStore(tmp());
+  for (const access of ['look', 'ask', 'plan', 'auto']) assert.strictEqual(normalize({ access }).access, access);
+  for (const mode of ['buddy', 'learner', 'dev', 'focus']) assert.strictEqual(normalize({ mode }).mode, mode);
+  assert.strictEqual(normalize({ access: 'root' }).access, 'ask');
+  assert.strictEqual(normalize({ mode: 7 }).mode, 'buddy');
+});
+
+test('v0.3 actions/teachMode migrate to access/mode and are dropped', () => {
+  const { normalize } = createStore(tmp());
+  assert.deepStrictEqual([normalize({ actions: false }).access, normalize({ actions: true }).access], ['look', 'ask']);
+  assert.deepStrictEqual([normalize({ teachMode: true }).mode, normalize({ teachMode: false }).mode], ['learner', 'buddy']);
+  const both = normalize({ actions: false, teachMode: true });
+  assert.ok(!('actions' in both) && !('teachMode' in both));
+  assert.strictEqual(normalize({ actions: false, access: 'auto' }).access, 'auto'); // an explicit level wins
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ actions: false, teachMode: true, voice: 'bf_emma' }));
+  const s = createStore(dir);
+  assert.deepStrictEqual([s.get().access, s.get().mode, s.get().voice], ['look', 'learner', 'bf_emma']);
+  const disk = read(dir, 'settings.json');
+  assert.ok(!('actions' in disk) && !('teachMode' in disk));
+  assert.strictEqual(disk.access, 'look');
 });
 
 test('existing file merges over defaults and unknown keys are dropped', () => {
