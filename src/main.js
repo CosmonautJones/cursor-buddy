@@ -5,7 +5,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 const { pathToFileURL } = require('node:url');
 const { spawn } = require('node:child_process');
-const { uIOhook } = require('uiohook-napi');
+const { uIOhook, UiohookKey } = require('uiohook-napi');
 const { CodexBrain, backoffMs } = require('./codex');
 const { hintFor, micHint, turnFailureHint, usageLine, panelBounds } = require('./status');
 const { SYSTEM_PROMPT, buildUserText, StreamParser, cleanSpeech, TARGETS } = require('./prompt');
@@ -276,6 +276,7 @@ async function beginListening() {
   const hint = hintFor(status, store.get());
   if (hint) { log(`not ready: ${hint}`); setInk(false); showHint(hint); return; }
   setInk(act.state !== 'executing'); // never ink while Buddy drives the mouse
+  currentInk = []; // from the press itself, so a quick stroke before takeOver still counts
   listening = true; cancelled = false; tookOver = false; listenStartedAt = Date.now();
   resumeMode = mode;
   brain.start().catch(() => {});
@@ -289,7 +290,6 @@ function takeOver() {
   if (!listening || tookOver) return;
   tookOver = true;
   turnSeq++;
-  currentInk = [];
   if (act.state === 'proposed') awaitApproval(); // its speech was just cut off; the reply is judged on its transcript
   else if (act.active() && act.state !== 'awaiting') abortAct('hotkey press');
   toEngine('stop-speech'); clearPoint(); clearMarks(); toOverlays('caption-clear');
@@ -328,8 +328,9 @@ ipcMain.on('transcript', async (_e, { text, ms, error, micError, turn }) => {
   caption('user', text);
   if (act.state === 'awaiting') {
     const reply = classifyReply(text);
-    log(`reply to "${act.action.label}": ${reply}`);
-    if (reply === 'approve') return approveAction('voice');
+    const early = listenStartedAt < actProposedAt; // the press began before the proposal was shown: not an answer to it
+    log(`reply to "${act.action.label}": ${reply}${early ? ' (press began before the proposal, not counted as yes)' : ''}`);
+    if (reply === 'approve' && !early) return approveAction('voice');
     act.dispatch('reject'); endAct();
     if (reply === 'reject') return say('okay, cancelled');
   }
@@ -398,7 +399,7 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
     broadcast('history', history.list());
   } catch (err) {
     log(`turn failed: ${err.message}`);
-    if (mode === 'act') abortAct('turn failed');
+    if (mode === 'act' || act.state === 'proposed' || act.state === 'awaiting') abortAct('turn failed'); // no speech-done will come
     if (mode.startsWith('teach-')) lessonFailed();
     if (turn === turnSeq) { toEngine('stop-speech'); toOverlays('ink-clear'); showHint(turnFailureHint(err)); }
   }
@@ -458,7 +459,8 @@ ipcMain.on('engine-error', (_e, { name, message }) => { status[name] = 'error'; 
 // fresh screenshots and a MODE: act turn for the next step, up to ACT_MAX steps. Esc stops it all.
 const ACT_MAX = 10, ACT_WAIT_MS = 60_000, SETTLE_MS = 700;
 const act = createActLoop({ maxSteps: ACT_MAX });
-let actTimer = null;
+let actTimer = null, enterArmTimer = null, actProposedAt = 0;
+const ENTER_ARM_MS = 400;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 function shortcut(key, on, fn) {
@@ -472,7 +474,7 @@ function mapAction(a, screens, goal) {
   const pointed = 'x' in a || 'x1' in a;
   if (pointed && !at) { log(`action ${a.kind} off screen, ignored`); return null; }
   const cursorDisplay = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
-  if (a.kind === 'task') a = { ...a, folder: store.get().agentFolder };
+  if (a.kind === 'task') a = { ...a, folder: store.get().agentFolder, network: store.get().agentNetwork }; // what gets approved
   return { ...a, label: actionLabel(a), goal, at, displayId: at ? at.local.displayId : cursorDisplay.id, x: at?.local.x, y: at?.local.y, x2: at?.to?.local.x, y2: at?.to?.local.y };
 }
 
@@ -483,16 +485,36 @@ function proposeAction(a) {
   toOverlays('action-clear');
   overlays.get(displayId)?.win.webContents.send('action-pending', { kind, label, x, y, x2, y2, notches, displayId });
   shortcut('Escape', true, () => abortAct('esc', 'stopped'));
+  actProposedAt = Date.now();
   log(`action proposed: ${label} (step ${act.steps.length + 1}/${ACT_MAX})`);
 }
 
 function awaitApproval() {
   if (!act.dispatch('spoken')) return;
-  shortcut('Enter', true, () => approveAction('enter'));
+  // Enter is a system-wide hotkey while armed: armed after a beat, and disarmed by any other typing
+  // (the user went back to work), after which only a spoken yes approves.
+  clearTimeout(enterArmTimer);
+  enterArmTimer = setTimeout(() => { if (act.state === 'awaiting') shortcut('Enter', true, () => approveAction('enter')); }, ENTER_ARM_MS);
   shortcut('Escape', true, () => abortAct('esc', 'stopped'));
-  caption('buddy', 'Enter to do it · Esc to cancel');
+  const a = act.action;
+  const typed = a.kind === 'type' ? ` · will type: "${a.text}"` : ''; // the whole text, not the ghost's 40 chars
+  caption('buddy', `Enter to do it (Buddy holds Enter and Esc until you answer) · Esc to cancel${typed}`);
   clearTimeout(actTimer);
   actTimer = setTimeout(() => { if (act.state === 'awaiting') abortAct('no answer in 60 s', 'action cancelled'); }, ACT_WAIT_MS);
+}
+
+// Any other key while awaiting (not Enter, Esc, a modifier or the push-to-talk hotkey) means the user is
+// typing in an app again: their next Enter belongs to that app, so Enter stops approving.
+function disarmEnterOnTyping(code) {
+  if (act.state !== 'awaiting' || ptt.listening) return;
+  const K = UiohookKey;
+  if ([K.Enter, K.NumpadEnter, K.Escape, K.Ctrl, K.CtrlRight, K.Alt, K.AltRight, K.Shift, K.ShiftRight, K.Meta, K.MetaRight].includes(code)) return;
+  clearTimeout(enterArmTimer);
+  if (!globalShortcut.isRegistered('Enter') && !enterArmTimer) return;
+  enterArmTimer = null;
+  shortcut('Enter', false);
+  log('typing while awaiting: Enter no longer approves');
+  caption('buddy', 'Hold the hotkey and say yes to do it · Esc to cancel');
 }
 
 function runAction(a) {
@@ -520,10 +542,14 @@ async function approveAction(by) {
   setInk(false);
   log(`action ${a.kind} ${a.label} approved by ${by}`);
   setMode('thinking');
+  const escKey = a.kind === 'key' && a.vks.includes(0x1B);
+  if (escKey) shortcut('Escape', false); // our own hotkey would swallow the approved Esc before the app sees it
   try { await runAction(a); } catch (err) {
     log(`action failed: ${err.message}`);
     if (act.state === 'executing') { act.dispatch('abort'); endAct(); showHint("couldn't do that"); }
     return;
+  } finally {
+    if (escKey && act.active()) shortcut('Escape', true, () => abortAct('esc', 'stopped'));
   }
   if (!act.dispatch('executed', { result: a.kind === 'task' ? 'agent started' : 'done' })) return; // stopped while it ran
   if (a.kind === 'task') { act.dispatch('settled'); act.dispatch('finish'); endAct(); setMode('idle'); return caption('buddy', `agent: started ${a.title}`); } // it runs in the background
@@ -538,7 +564,7 @@ async function approveAction(by) {
 
 // Shortcuts off and the ghost gone: on every way out of the loop.
 function endAct() {
-  clearTimeout(actTimer);
+  clearTimeout(actTimer); clearTimeout(enterArmTimer);
   shortcut('Enter', false); shortcut('Escape', false);
   toOverlays('action-clear');
   if (lesson.state === 'doing') lessonEvent('actionCancelled'); // stopped before it finished the step
@@ -700,8 +726,9 @@ let pendingTask = null, agentCaptionAt = 0;
 const agentNews = [];
 const agentFolderProblem = (folder = store.get().agentFolder) => validateAgentFolder(folder, { home: app.getPath('home'), env: process.env });
 
+// Starts in the folder that was shown and approved; network only if it was on then and still is.
 function startAgent(a) {
-  const { agentFolder: folder, agentNetwork: network } = store.get(), why = agentFolderProblem(folder);
+  const folder = a.folder, network = !!a.network && store.get().agentNetwork, why = agentFolderProblem(folder);
   if (why) return Promise.reject(new Error(`agent folder: ${why}`));
   agents.start({ title: a.title, instructions: a.instructions, folder, network });
   return Promise.resolve();
@@ -716,7 +743,7 @@ function openAgentCard() {
 // A folder was just chosen: offer the task that was waiting for one, like any other action.
 function reofferTask() {
   if (!pendingTask || act.active() || listening) return;
-  const a = { ...pendingTask, folder: store.get().agentFolder };
+  const a = { ...pendingTask, folder: store.get().agentFolder, network: store.get().agentNetwork };
   pendingTask = null;
   a.label = actionLabel(a);
   proposeAction(a);
@@ -983,7 +1010,7 @@ if (primary) app.whenReady().then(async () => {
     tray.on('click', togglePanel);
     createPanel();
     if (!settings.onboardingDone) { onboardingShownForCodex = true; openOnboarding(); }
-    uIOhook.on('keydown', e => ptt.keydown(e.keycode, e));
+    uIOhook.on('keydown', e => { ptt.keydown(e.keycode, e); disarmEnterOnTyping(e.keycode); });
     uIOhook.on('keyup', e => ptt.keyup(e.keycode));
     uIOhook.start();
     // Keyups over the lock screen or Ctrl+Alt+Del never reach the hook.

@@ -75,7 +75,7 @@ Guard rails:
 - At boot Buddy calls `account/read` and **refuses to run unless the account type is `chatgpt`**.
 - It strips `OPENAI_API_KEY`, `CODEX_API_KEY` and `OPENAI_BASE_URL` from Codex's environment, so it can never fall back to API-key billing.
 - It forces `forced_login_method=chatgpt` and disables Codex's tools, shell, MCP, web search and history. The model can only *see, point, draw* and *propose* clicks and keystrokes, which Buddy runs only after you approve each one.
-- Background agents (below) are separate `codex exec` runs with the same sign-in and the same environment stripping, so they count against the same plan's Codex usage. Teach mode's plan, coaching and check calls are ordinary Buddy turns.
+- Background agents (below) are separate `codex exec` runs with the same sign-in. Their environment is an allowlist (Windows basics, `PATH`, `TEMP`, profile folders, `CODEX_HOME`, proxies), so no API key, token or other secret in Buddy's environment reaches them, so they count against the same plan's Codex usage. Teach mode's plan, coaching and check calls are ordinary Buddy turns.
 
 That's why sign-in feels effortless. If Codex is already logged in on your PC, Buddy just reuses that session.
 
@@ -116,20 +116,20 @@ While you hold the hotkey, **left-drag anywhere** to circle, underline or scribb
 Buddy explains and points by default, even for "how do I…" questions. It only acts when you ask it to ("do it for me", "click it", "fill this in"), and then **one action at a time, each one approved by you**:
 
 1. Buddy says what it's about to do ("I'll open the status filter.") and shows a **ghost**: a translucent blue cursor with a pulsing dashed ring at the target and a pill like `click Status filter · Enter ✓ · Esc ✕`.
-2. Press **Enter**, or hold the hotkey and say **"yes"** / "do it" / "go ahead". Say "no" or "stop", or press **Esc**, to cancel. Saying anything else cancels and asks that instead.
+2. Press **Enter**, or hold the hotkey and say **"yes"** / "do it" / "go ahead" (a bare "okay" counts only on its own). Say "no", "wait" or "stop", or press **Esc**, to cancel. Anything else (a question, "yes but not that one") cancels and asks that instead. For TYPE the caption shows the whole text that will be typed.
 3. Buddy clicks or types, waits a moment, takes fresh screenshots and proposes the next step, until it says it's done. It stops after 10 steps and asks before going on.
 
 | Tag | Action |
 |---|---|
 | `[CLICK:x,y:label:screenN]` · `[DOUBLECLICK:…]` · `[RIGHTCLICK:…]` | click the target |
-| `[TYPE:text]` | type into the focused field (unicode is fine, up to 500 characters) |
+| `[TYPE:text]` | type one line into the focused field (unicode is fine, up to 500 characters; no line breaks or tabs, so Enter or Tab is always its own approved `[KEY]` step) |
 | `[KEY:ctrl+s]` | press a key or combo |
 | `[SCROLL:x,y,notches:screenN]` | scroll over a spot (positive = down) |
 | `[DRAG:x1,y1,x2,y2:label:screenN]` | drag from one spot to another |
 | `[DONE:summary]` | the task is finished; Buddy says the summary |
 
 - **Esc stops everything** at any moment while a task runs, and a new question (holding the hotkey and asking something that isn't yes/no) stops it too. A pending action cancels itself after 60 s.
-- While an action waits, Enter and Esc go to Buddy, not to the app in front. They're released as soon as it's approved, cancelled or finished.
+- While an action waits, Enter and Esc go to Buddy, not to the app in front (system-wide). Enter only starts approving 0.4 s after Buddy asks, and if you type anything else meanwhile, Enter goes back to your app and only a spoken yes approves. Both are released as soon as the action is approved, cancelled or finished, and Esc is let through when the approved action itself presses Esc.
 - Buddy never types passwords, card numbers or other secrets, never pays for anything, and labels anything that sends, buys or deletes ("click Send").
 - Don't want it? Turn off **Let Buddy click and type** in the panel and Buddy only talks and points.
 
@@ -137,7 +137,7 @@ Buddy explains and points by default, even for "how do I…" questions. It only 
 
 For work inside files (editing code, running commands, digging through a folder, or a **script** for a batch rename, data cleanup or automation), Buddy hands the job to a background **Codex agent**:
 
-1. Pick a work folder once: panel → **Agent** → **Choose…**. If none is set when you ask, Buddy says "pick a folder for me to work in first", opens the panel at the Agent card, and offers the task again as soon as you choose one. Drive roots, your whole user folder, Windows and Program Files are refused.
+1. Pick a work folder once: panel → **Agent** → **Choose…**. If none is set when you ask, Buddy says "pick a folder for me to work in first", opens the panel at the Agent card, and offers the task again as soon as you choose one. Drive roots, your whole user folder, Windows and Program Files are refused, also when the folder is a junction or symlink that leads there. A pending task starts in the folder its pill showed, even if you pick another one meanwhile.
 2. Buddy says what it'll hand off and shows a pill like `start agent: rename photos · in Trip · Enter ✓ · Esc ✕`. **Enter** or "yes" starts it; **Esc** or "no" never does.
 3. The agent works in the background. Captions show `agent: running …` / `agent: edited 3 files` (at most every 3 s while Buddy is quiet), and the panel lists each task with its status, elapsed time, last step and a **Cancel** button.
 4. When it's done, Buddy says "Agent finished rename photos." plus the first two sentences of the agent's summary, as soon as it isn't talking or listening. If it fails: "the agent couldn't finish …".
@@ -147,7 +147,8 @@ For work inside files (editing code, running commands, digging through a folder,
 | `[TASK:short title\|full instructions]` | start a background agent in your work folder (counts as the answer's one action) |
 
 How it's sandboxed (measured on Windows with codex-cli 0.162):
-- `codex exec --sandbox workspace-write -C <your folder>` with `windows.sandbox="unelevated"`: writes inside the folder work, writes elsewhere are denied.
+- `codex exec --sandbox workspace-write -C <your folder>` with `windows.sandbox="unelevated"` and `sandbox_workspace_write.exclude_tmpdir_env_var/exclude_slash_tmp=true`: writes inside the folder work, writes elsewhere (including `%TEMP%`, which workspace-write otherwise opens) are denied. Measured with codex-cli 0.166.
+- `allow_login_shell=false`: the agent's PowerShell doesn't load your profile, so its output stays clean.
 - `--ignore-user-config --ignore-rules`, `mcp_servers={}`, web search, apps, hooks and sub-agents off. Your own Codex config and MCP servers are **not** loaded. This matters: in testing, with the user config loaded, the sandboxed shell failed and the agent simply ran its commands through a user-installed MCP tool (`node_repl`), which is not sandboxed. `--ignore-user-config` closes that hole.
 - **No network** unless you tick *Allow network* in the Agent card. It's best effort: HTTPS may still fail inside the Windows sandbox.
 - Scripts are written into the folder (e.g. `scripts\rename.ps1`), run, and kept, so you can read or rerun them.

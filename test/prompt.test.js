@@ -289,3 +289,29 @@ test('buildUserText adds the lesson context for teach modes', () => {
 test('SYSTEM_PROMPT has the teach modes', () => {
   for (const s of ['teach-plan', 'teach-coach', 'teach-check', '[PLAN:', '[STEP:1/n:', '[CHECK:pass]', '[CHECK:fail:', '[CHECK:unsure]', 'pro tip', '2 to 8']) assert.ok(SYSTEM_PROMPT.includes(s), s);
 });
+
+test('malformed separators: a SKETCH with | parses, other known tags with a wrong separator are dropped, never spoken', () => {
+  const s = feed(['[SKETCH|Open->In progress|In progress->Done] An order starts Open.']);
+  assert.strictEqual(s[0].text, 'An order starts Open.');
+  assert.deepStrictEqual(s[0].marks[0], { kind: 'sketch', title: '', nodes: ['Open', 'In progress', 'Done'], edges: [{ from: 'Open', to: 'In progress', label: '' }, { from: 'In progress', to: 'Done', label: '' }] });
+  for (const t of ['[POINT 100,200:Save] Click save.', '[CLICK=10,20:Save] Click save.', '[BOX|1,2,3,4] Click save.']) {
+    const out = feed([t]);
+    assert.strictEqual(out.map(x => x.text).join(' '), 'Click save.', t);
+    assert.ok(out.every(x => !x.action && !x.marks.length && !x.point), t);
+  }
+  assert.strictEqual(cleanSpeech('a [POINT 1,2:x] b [CLICK=1,2] c [SKETCH|A->B] d'), 'a b c d');
+  assert.strictEqual(parseTag('[CLICK|1,2:Save]'), null);
+});
+
+test('TYPE with a line break or tab is refused, so Enter is always its own approved step', () => {
+  assert.strictEqual(parseTag('[TYPE:Thanks, see you Monday\nshutdown /s /t 0\n]'), null);
+  assert.strictEqual(parseTag('[TYPE:a\tb]'), null);
+  assert.strictEqual(parseTag('[TYPE:a\r]'), null);
+  const out = feed(["I'll type it. [TYPE:hi\nthere] Done."]);
+  assert.ok(out.every(x => !x.action));
+  assert.match(SYSTEM_PROMPT, /No line breaks or tabs/);
+});
+
+test('SYSTEM_PROMPT: show-me answers mark every named item', () => {
+  assert.match(SYSTEM_PROMPT, /mark EVERY on-screen item your answer names/);
+});

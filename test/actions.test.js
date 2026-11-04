@@ -81,6 +81,14 @@ test('classifyReply: approve, reject or a new request', () => {
     assert.strictEqual(classifyReply(t), 'other', t);
 });
 
+test('classifyReply: no-words, questions and a bare okay with more words never approve', () => {
+  for (const t of ['okay wait', 'okay stop', 'ok no', 'yeah no', 'okay, cancel that', "sure, don't", 'okay hold on', 'yes but not that one',
+    'okay what does this do', 'okay so which button is it', 'yes?', 'okay great', 'go ahead, how long will it take'])
+    assert.notStrictEqual(classifyReply(t), 'approve', t);
+  for (const t of ['okay wait', 'okay stop', 'ok no', 'okay hold on']) assert.strictEqual(classifyReply(t), 'reject', t);
+  for (const t of ['Okay.', 'okay do it', 'OK, yes.', 'yes go ahead']) assert.strictEqual(classifyReply(t), 'approve', t);
+});
+
 const click = { kind: 'click', x: 1, y: 2, label: 'click Save' };
 
 test('act loop: a full multi-step run to done', () => {

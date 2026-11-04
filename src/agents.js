@@ -17,8 +17,23 @@ function buildExecArgs({ folder, network = false }) {
     '-c', 'forced_login_method="chatgpt"', '-c', 'windows.sandbox="unelevated"',
     '-c', `sandbox_workspace_write.network_access=${network ? 'true' : 'false'}`, '-c', 'approval_policy="never"',
     '-c', 'mcp_servers={}', '-c', 'features.apps=false', '-c', 'features.hooks=false', '-c', 'features.multi_agent=false',
-    '-c', 'web_search="disabled"', '-c', 'history.persistence="none"', '-',
+    '-c', 'web_search="disabled"', '-c', 'history.persistence="none"',
+    // workspace-write also opens %TEMP% and /tmp by default; keep the agent to the chosen folder only.
+    '-c', 'sandbox_workspace_write.exclude_tmpdir_env_var=true', '-c', 'sandbox_workspace_write.exclude_slash_tmp=true',
+    '-c', 'allow_login_shell=false', '-', // no login shell: the agent's PowerShell skips the user's profile
   ];
+}
+
+// The agent's environment is an allowlist: Windows basics plus what codex needs to find its ChatGPT sign-in.
+// Everything else (API keys, tokens, OPENAI_BASE_URL...) never reaches the agent or the commands it runs.
+const KEEP_ENV = new Set(['systemroot', 'windir', 'systemdrive', 'path', 'pathext', 'temp', 'tmp', 'userprofile', 'appdata', 'localappdata',
+  'homedrive', 'homepath', 'comspec', 'codex_home', 'number_of_processors', 'os', 'programdata', 'programfiles', 'programfiles(x86)',
+  'programw6432', 'commonprogramfiles', 'commonprogramfiles(x86)', 'commonprogramw6432', 'allusersprofile', 'public', 'username',
+  'computername', 'psmodulepath', 'http_proxy', 'https_proxy', 'no_proxy']);
+function agentEnv(env) {
+  const out = {};
+  for (const [k, v] of Object.entries(env)) if (KEEP_ENV.has(k.toLowerCase()) || /^processor_/i.test(k)) out[k] = v;
+  return out;
 }
 
 function agentPrompt(title, instructions, folder) {
@@ -66,10 +81,22 @@ function unwrapShell(cmd) {
 }
 
 // Refuses folders an agent must never get write access to. Returns null when fine, else a short reason.
-// isDir is injectable so the checks stay testable without touching the disk.
-function validateAgentFolder(p, { home = '', env = {}, isDir = d => { try { return fs.statSync(d).isDirectory(); } catch { return false; } } } = {}) {
-  const w = path.win32;
+// The rules run on the path and on its real target, so a junction or symlink can't point past them.
+// isDir and realpath are injectable so the checks stay testable without touching the disk.
+function validateAgentFolder(p, { home = '', env = {}, isDir = d => { try { return fs.statSync(d).isDirectory(); } catch { return false; } },
+  realpath = d => { try { return fs.realpathSync.native(d); } catch { return d; } } } = {}) {
   if (!p || typeof p !== 'string' || !p.trim()) return 'no folder chosen';
+  if (!path.win32.isAbsolute(p) || !/^([a-z]:|\\\\)/i.test(p)) return 'not a full path';
+  const why = folderRule(p, home, env);
+  if (why) return why;
+  if (!isDir(p)) return 'that folder does not exist';
+  const real = realpath(p);
+  if (real && real !== p) { const r = folderRule(real.replace(/^\\\\\?\\/, ''), home, env); if (r) return `that folder links to ${real}: ${r}`; }
+  return null;
+}
+
+function folderRule(p, home, env) {
+  const w = path.win32;
   if (!w.isAbsolute(p) || !/^([a-z]:|\\\\)/i.test(p)) return 'not a full path';
   const norm = d => w.resolve(d).replace(/[\\/]+$/, '').toLowerCase();
   const target = norm(p);
@@ -79,7 +106,6 @@ function validateAgentFolder(p, { home = '', env = {}, isDir = d => { try { retu
   if (home && norm(home).startsWith(target + '\\')) return 'that folder contains your whole user folder';
   if (inside(env.WINDIR || env.windir || env.SystemRoot)) return 'Windows system folders are off limits';
   for (const k of ['ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432']) if (inside(env[k])) return 'Program Files is off limits';
-  if (!isDir(p)) return 'that folder does not exist';
   return null;
 }
 
@@ -88,7 +114,6 @@ function firstSentences(text, n = 2) {
   return String(text || '').replace(/\s+/g, ' ').trim().split(/(?<=[.!?])\s/).slice(0, n).join(' ');
 }
 
-const STRIP_ENV = /^(OPENAI_API_KEY|CODEX_API_KEY|OPENAI_BASE_URL)$/i;
 const PUBLIC = ['id', 'title', 'folder', 'status', 'startedAt', 'endedAt', 'last', 'summary'];
 
 // Runs at most maxRunning agents at once and queues the rest. Emits 'update' with a task's public view
@@ -121,10 +146,14 @@ class AgentManager extends EventEmitter {
     return true;
   }
 
-  cancelAll() { for (const t of this.tasks) this.cancel(t.id); }
+  // On quit: nothing queued may start while the running ones are being killed.
+  cancelAll() {
+    this.stopping = true;
+    for (const t of this.tasks) this.cancel(t.id);
+  }
 
   _pump() {
-    while (this.tasks.filter(t => t.status === 'running').length < this.maxRunning) {
+    while (!this.stopping &&this.tasks.filter(t => t.status === 'running').length < this.maxRunning) {
       const t = this.tasks.find(x => x.status === 'queued');
       if (!t) return;
       this._run(t);
@@ -135,8 +164,7 @@ class AgentManager extends EventEmitter {
     t.status = 'running'; t.startedAt = Date.now(); t.last = 'starting';
     let exe;
     try { exe = this.exe(); } catch (err) { return this._finish(t, 'failed', err.message); }
-    const env = { ...process.env };
-    for (const k of Object.keys(env)) if (STRIP_ENV.test(k)) delete env[k];
+    const env = agentEnv(process.env);
     const child = t.child = this.spawnFn(exe, buildExecArgs({ folder: t.folder, network: t.network }), { cwd: t.folder, env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     this.log(`agent ${t.id} running pid=${child.pid}`);
     this._emit(t);

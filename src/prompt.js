@@ -25,7 +25,7 @@ Labels are 1-4 words. Be precise.
 - [UNDERLINE:x1,y1,x2,y2:screenN]  underline text from x1,y1 to x2,y2 (just below the text).
 - [SPOTLIGHT:x1,y1,x2,y2:label:screenN]  dim everything except this region; use it to focus attention on one region when the screen is busy.
 - [SKETCH:Title|A->B|B->C:edge label|D]  draw a small whiteboard diagram next to the cursor. Items are separated by |; "A->B" is an arrow between boxes, optional ":label" names the arrow, a bare word is a lone box. Max 8 boxes, labels under 4 words. Use it to explain concepts, flows, architectures or comparisons that aren't on screen.
-When to draw: point for "where is X"; circle, box or highlight when showing several things or a region; arrows for steps or relationships between on-screen things; sketch when an illustration would genuinely help. Don't decorate needlessly. Several tags in one answer are fine.
+When to draw: point for "where is X"; circle, box or highlight when showing several things or a region; arrows for steps or relationships between on-screen things; sketch when an illustration would genuinely help. When the user says "show me" or asks which or where things are, mark EVERY on-screen item your answer names, one CIRCLE, BOX or HIGHLIGHT each, never just the first: two rows named means two tags, each right before the sentence part that names it. Otherwise don't decorate needlessly. Several tags in one answer are fine.
 Orange ink on a screenshot is the USER's own drawing made while talking; "this", "that" and "here" usually mean what they marked. It is not part of the app. Answer about the marked thing, and point at it rather than re-circling it.
 
 Every user message starts with a MODE line. Decide what to do in this order:
@@ -33,7 +33,7 @@ Every user message starts with a MODE line. Decide what to do in this order:
 2. Act only when the user asks you to do it ("do it for me", "click it", "fill this in", "set X for me", "yes do this step"). Use at most ONE action tag per answer, placed right after the short sentence that announces it ("I'll click Save."). It runs only after the user approves it, so never say it is done.
 Action tags (same coordinates and screenN as above; aim at the CENTER of the element):
 - [CLICK:x,y:label:screenN]  [DOUBLECLICK:x,y:label:screenN]  [RIGHTCLICK:x,y:label:screenN]  label names the target, e.g. "Save".
-- [TYPE:text]  types into the focused field (click the field first, in its own step, if it isn't focused). Write \\] for a literal ]. Max 500 characters.
+- [TYPE:text]  types one line into the focused field (click the field first, in its own step, if it isn't focused). No line breaks or tabs: Enter or Tab is its own [KEY:enter] step. Write \\] for a literal ]. Max 500 characters.
 - [KEY:ctrl+s]  a key or combo joined by +. Names: ctrl alt shift win enter esc tab space backspace delete up down left right home end pageup pagedown f1-f12 a-z 0-9.
 - [SCROLL:x,y,notches:screenN]  scroll with the mouse over x,y; positive notches scroll down, negative up, at most 15.
 - [DRAG:x1,y1,x2,y2:label:screenN]  drag from x1,y1 to x2,y2; label like "report to Archive".
@@ -66,8 +66,9 @@ function buildUserText(transcript, history, screens, mode = 'answer', lesson = n
 }
 
 const SHAPES = { POINT: 2, CIRCLE: 3, ARROW: 4, BOX: 4, HIGHLIGHT: 4, UNDERLINE: 4, SPOTLIGHT: 4, CLICK: 2, DOUBLECLICK: 2, RIGHTCLICK: 2, SCROLL: 3, DRAG: 4 };
-const TAG_KINDS = /\[(POINT|CIRCLE|ARROW|BOX|HIGHLIGHT|UNDERLINE|SPOTLIGHT|SKETCH|CLICK|DOUBLECLICK|RIGHTCLICK|TYPE|KEY|SCROLL|DRAG|DONE|TASK|PLAN|STEP|CHECK):(?:\\]|[^\]])*\]/gi;
-const KNOWN_TAG = /^\[\s*(POINT|CIRCLE|ARROW|BOX|HIGHLIGHT|UNDERLINE|SPOTLIGHT|SKETCH|CLICK|DOUBLECLICK|RIGHTCLICK|TYPE|KEY|SCROLL|DRAG|DONE|TASK|PLAN|STEP|CHECK)\s*:/i; // fails to parse -> dropped, not spoken
+const TAG_KINDS = /\[(POINT|CIRCLE|ARROW|BOX|HIGHLIGHT|UNDERLINE|SPOTLIGHT|SKETCH|CLICK|DOUBLECLICK|RIGHTCLICK|TYPE|KEY|SCROLL|DRAG|DONE|TASK|PLAN|STEP|CHECK)\s*[:|\s=](?:\\]|[^\]])*\]/gi;
+// A known tag name then any separator ('[POINT 1,2:x]', '[CLICK=...]'): fails to parse -> dropped, not spoken.
+const KNOWN_TAG = /^\[\s*(POINT|CIRCLE|ARROW|BOX|HIGHLIGHT|UNDERLINE|SPOTLIGHT|SKETCH|CLICK|DOUBLECLICK|RIGHTCLICK|TYPE|KEY|SCROLL|DRAG|DONE|TASK|PLAN|STEP|CHECK)\s*[:|\s=]/i;
 // Things Buddy does (only after approval) rather than draws. 'done' ends an act loop; 'task' starts a Codex agent.
 const ACTIONS = new Set(['click', 'doubleclick', 'rightclick', 'type', 'key', 'scroll', 'drag', 'done', 'task']);
 // Lesson bookkeeping from the teach modes: ride on their segment as `teach` and are collected in parser.teach.
@@ -75,11 +76,12 @@ const TEACH = new Set(['plan', 'step', 'check']);
 
 // Returns { kind, ... } for a recognised tag, or null.
 function parseTag(tag) {
-  const m = /^\[\s*([A-Za-z]+)\s*:([\s\S]*)\]$/.exec(tag);
+  const m = /^\[\s*([A-Za-z]+)\s*([:|])([\s\S]*)\]$/.exec(tag);
   if (!m) return null;
-  const kind = m[1].toUpperCase(), body = m[2];
-  if (kind === 'SKETCH') return parseSketch(body);
-  if (kind === 'TYPE') { const text = body.replace(/\\]/g, ']'); return text && text.length <= 500 ? { kind: 'type', text } : null; }
+  const kind = m[1].toUpperCase(), body = m[3];
+  if (kind === 'SKETCH') return parseSketch(body); // '[SKETCH|A->B]' too: its items are '|'-separated anyway
+  if (m[2] !== ':') return null;
+  if (kind === 'TYPE') { const text = body.replace(/\\]/g, ']'); return text && text.length <= 500 && !/[\r\n\t]/.test(text) ? { kind: 'type', text } : null; } // Enter/Tab: their own [KEY] step
   if (kind === 'KEY') { const keys = body.trim(), vks = parseKeys(keys); return vks ? { kind: 'key', keys, vks } : null; }
   if (kind === 'DONE') return { kind: 'done', summary: body.trim() };
   if (kind === 'TASK') return parseTask(body);

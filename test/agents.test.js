@@ -176,3 +176,47 @@ test('AgentManager times out and reports a missing codex as failed', async () =>
   assert.strictEqual(m2.list()[0].status, 'failed');
   assert.match(m2.list()[0].last, /not found/);
 });
+
+test('buildExecArgs keeps %TEMP% and /tmp out of the writable roots and skips the login shell', () => {
+  const args = buildExecArgs({ folder: 'D:\\x' });
+  for (const want of ['sandbox_workspace_write.exclude_tmpdir_env_var=true', 'sandbox_workspace_write.exclude_slash_tmp=true', 'allow_login_shell=false'])
+    assert.strictEqual(args[args.indexOf(want) - 1], '-c', want);
+  assert.strictEqual(args.at(-1), '-');
+});
+
+test('AgentManager passes only an allowlisted environment: no keys, tokens or secrets', () => {
+  const children = [];
+  const extra = { ANTHROPIC_API_KEY: 'a', OPEN_API_KEY: 'b', AURAFRIDAY_MCP_TOKEN: 'c', CLAUDE_CODE_MESSAGING_TOKEN: 'd', BUDDY_PROBE_PLAIN: 'e', MY_PASSWORD: 'f', OPENAI_BASE_URL: 'g', CODEX_HOME: 'C:\\ch' };
+  Object.assign(process.env, extra);
+  try {
+    const m = new AgentManager({ exe: () => 'codex.exe', spawnFn: fakeSpawn(children), kill: () => {} });
+    m.start({ title: 't', instructions: 'x', folder: 'D:\\w' });
+    m.cancelAll(); // clears its 15-minute timer
+  } finally { for (const k of Object.keys(extra)) delete process.env[k]; }
+  const env = children[0].opts.env;
+  for (const k of Object.keys(env)) assert.ok(!/KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|BASE_URL/i.test(k), k);
+  assert.ok(!('BUDDY_PROBE_PLAIN' in env));
+  assert.strictEqual(env.CODEX_HOME, 'C:\\ch');
+  assert.ok(Object.keys(env).some(k => /^path$/i.test(k)) && Object.keys(env).some(k => /^systemroot$/i.test(k)));
+});
+
+test('AgentManager.cancelAll never starts a queued task while quitting', () => {
+  const children = [], kills = [];
+  const m = new AgentManager({ exe: () => 'codex.exe', spawnFn: fakeSpawn(children), kill: pid => kills.push(pid) });
+  for (const i of [1, 2, 3]) m.start({ title: `t${i}`, instructions: 'x', folder: 'D:\\w' });
+  assert.strictEqual(children.length, 2);
+  m.cancelAll();
+  assert.strictEqual(children.length, 2);
+  assert.deepStrictEqual(m.list().map(t => t.status), ['cancelled', 'cancelled', 'cancelled']);
+  assert.deepStrictEqual(kills, children.map(c => c.pid));
+});
+
+test('validateAgentFolder checks where a junction or symlink really points', () => {
+  const opts = { home: 'C:\\Users\\Ann', env: { WINDIR: 'C:\\Windows', ProgramFiles: 'C:\\Program Files' }, isDir: () => true };
+  const via = target => ({ ...opts, realpath: () => target });
+  assert.match(validateAgentFolder('C:\\Documents and Settings', via('C:\\Users')), /links to C:\\Users: that folder contains your whole user folder/);
+  assert.match(validateAgentFolder('D:\\link', via('C:\\Windows\\System32')), /Windows/);
+  assert.match(validateAgentFolder('D:\\link', via('\\\\?\\C:\\')), /drive/);
+  assert.strictEqual(validateAgentFolder('D:\\link', via('E:\\real\\proj')), null);
+  assert.strictEqual(validateAgentFolder('D:\\proj', via('D:\\proj')), null);
+});

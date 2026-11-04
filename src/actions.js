@@ -56,15 +56,21 @@ function actionLabel(a) {
   }
 }
 
-// A spoken answer to "shall I?": the earliest yes- or no-word decides; long utterances are new requests.
-const APPROVE = /\b(yes|yeah|yep|yup|do it|go ahead|go for it|ok|okay|sure|confirm|approve|please do)\b/;
-const REJECT = /\b(no|nope|stop|cancel|don'?t|wait|abort|never mind)\b/;
+// A spoken answer to "shall I?". Approve only on a clear yes with no no-word or question anywhere; bare
+// "ok/okay" counts only on its own or with a yes-word ("okay do it"). Mixed or long utterances are new requests.
+const APPROVE = /\b(yes|yeah|yep|yup|do it|go ahead|go for it|sure|confirm|approve|please do)\b/;
+const REJECT = /\b(no|nope|not|stop|cancel|don'?t|wait|hold on|abort|never mind)\b/;
+const QUESTION = /\b(what|which|why|how|where|who|when)\b/;
 function classifyReply(text) {
-  const t = String(text || '').toLowerCase().replace(/[’]/g, "'").replace(/[^a-z' ]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const raw = String(text || '').toLowerCase().replace(/[’]/g, "'");
+  const t = raw.replace(/[^a-z' ]+/g, ' ').replace(/\s+/g, ' ').trim();
   if (!t || t.split(' ').length > 6) return 'other';
-  const a = APPROVE.exec(t), r = REJECT.exec(t);
-  if (a && (!r || a.index < r.index)) return 'approve';
-  return r ? 'reject' : 'other';
+  if (/\?\s*$/.test(raw) || QUESTION.test(t)) return 'other';
+  const rest = t.replace(/\b(ok|okay)\b/g, ' ').replace(/\b(don'?t|do not) do it\b/g, "don't").replace(/\s+/g, ' ').trim();
+  const yes = APPROVE.test(rest) || (!rest && rest !== t), no = REJECT.test(t);
+  if (yes && !no) return 'approve';
+  if (no && !APPROVE.test(rest)) return 'reject';
+  return 'other';
 }
 
 // The multi-step act loop. idle -> proposed -> awaiting -> executing -> settling -> observing ->
