@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { findCodex, backoffMs } = require('../src/codex');
+const { findCodex, backoffMs, userMcpOff } = require('../src/codex');
 
 test('backoffMs: 1, 2, 4, 8, 16 s then capped at 30 s', () => {
   assert.deepStrictEqual([0, 1, 2, 3, 4, 5, 6, 20].map(backoffMs), [1000, 2000, 4000, 8000, 16000, 30000, 30000, 30000]);
@@ -57,4 +57,10 @@ test('setMemory: a rejected developerInstructions falls back to baseInstructions
   await b.standby;
   assert.strictEqual(starts.length, 3);
   assert.strictEqual(starts[2].baseInstructions, 'SYS\n\nMORE');
+});
+
+test('userMcpOff: every MCP server table in the user config is switched off, sub-tables ignored', () => {
+  const cfg = '[features]\nhooks = true\n[mcp_servers.node_repl]\ncommand = "x"\n[mcp_servers.node_repl.env]\nA = "1"\n[mcp_servers."my server"]\n  [mcp_servers.kali]\n[plugins."a@b"]\n';
+  assert.deepStrictEqual(userMcpOff(cfg), { node_repl: { enabled: false }, 'my server': { enabled: false }, kali: { enabled: false } });
+  assert.deepStrictEqual(userMcpOff(''), {});
 });

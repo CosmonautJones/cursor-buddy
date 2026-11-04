@@ -13,7 +13,7 @@ Hold a key, ask out loud, let go. Buddy looks at your screen, talks back, and po
 
 </div>
 
-<p align="center"><img src="docs/img/marks-preview.png" alt="Buddy circling, highlighting and sketching on screen" width="820"></p>
+<p align="center"><img src="docs/img/marks-preview.png" alt="The dark cursor-style buddy pointing at a work order while it circles, boxes, highlights and sketches the flow" width="820"></p>
 
 > **You:** *"How do I make a rocket in this?"* (Tinkercad open)
 > **Buddy:** *"Drag this cylinder onto the workplane for the body…"* → flies to the Cylinder shape, then the Cone, then sketches *Body → Nose · Fins · Flame* next to your cursor.
@@ -31,7 +31,10 @@ Hold a key, ask out loud, let go. Buddy looks at your screen, talks back, and po
 - 🖊️ **Draw while you talk.** While the hotkey is held, drag with the left mouse button to circle or underline something ("what is *this*?"). Your ink shows in orange and Buddy sees it.
 - 🖱️ **Does it for you, if you ask, as much as you allow.** "Set the filter to Open for me": Buddy shows the click it wants to make, says it, and waits. **Enter** or "yes" runs it, **Esc** stops. Four **access levels** (Look only · Ask every action · Ask once per task · Autopilot) decide how much it asks; risky steps always ask and it never types into password fields.
 - 🎚️ **Modes.** Buddy (everyday), Learner (how-to questions become lessons), Dev (terse, hands work to agents) and Focus (captions only, no voice). Switch by voice: "switch to dev mode".
+- 🙂 **A buddy with a face.** A chunky dark pointer with a white outline and a tiny monospace face per state (`(•‿•)` idle, `(◔_◔)` thinking, `(•_•)?` waiting for your OK…), or the **ASCII** style that draws Buddy itself as `◤(•‿•)`.
 - 🤖 **Hands real work to an agent.** "Rename these photos by date", "fix the failing test", "clean up these CSVs": Buddy delegates to a background Codex agent that writes and runs scripts, sandboxed to a folder you pick, after you approve it.
+- 📋 **Task board.** Several agents side by side (1–3), queued, running, done or failed, with Cancel, Open folder, View summary and Retry; Buddy announces each one that finishes.
+- 🧰 **Everyday helpers.** "Summarize this", "draft a reply saying…", "clean up what I copied", "remind me in 20 minutes to…", "what was I doing yesterday?". Anything that changes something waits for your OK.
 - 🎓 **Teaches you, step by step.** "Teach me how to make a pivot table": Buddy takes the lead, plans the steps, points at where each one happens, explains why, watches you do it, corrects you, and drops pro tips along the way.
 - 💬 **Captions** next to the buddy show what you said and what it's saying.
 - 🧠 **Remembers the thread.** Short text history carries across questions. *Forget conversation* clears it.
@@ -77,7 +80,7 @@ Buddy doesn't call the OpenAI API. It runs OpenAI's own **Codex CLI** in its off
 Guard rails:
 - At boot Buddy calls `account/read` and **refuses to run unless the account type is `chatgpt`**.
 - It strips `OPENAI_API_KEY`, `CODEX_API_KEY` and `OPENAI_BASE_URL` from Codex's environment, so it can never fall back to API-key billing.
-- It forces `forced_login_method=chatgpt` and disables Codex's tools, shell, MCP, web search and history. The model can only *see, point, draw* and *propose* clicks and keystrokes, which Buddy runs only after you approve each one.
+- It forces `forced_login_method=chatgpt` and disables Codex's tools, shell, plugins, code mode, computer and browser use, web search and history, and switches off **every MCP server in your own `~/.codex/config.toml` by name** on each chat thread (an empty `mcp_servers` table does not do that; measured, see [`docs/SPEC.md`](docs/SPEC.md) §8.9). The model can only *see, point, draw* and *propose* clicks and keystrokes, which Buddy runs per your access level.
 - Background agents (below) are separate `codex exec` runs with the same sign-in. Their environment is an allowlist (Windows basics, `PATH`, `TEMP`, profile folders, `CODEX_HOME`, proxies), so no API key, token or other secret in Buddy's environment reaches them, so they count against the same plan's Codex usage. Teach mode's plan, coaching and check calls are ordinary Buddy turns.
 
 That's why sign-in feels effortless. If Codex is already logged in on your PC, Buddy just reuses that session.
@@ -98,6 +101,8 @@ Buddy is a chunky dark pointer with a thick white outline (the look of the Windo
 | teaching | `(•◡•)✎` | |
 | agents running | `(•◡•)⚙2` | the running count |
 | blocked or error | `(×_×)` | a red "unavailable" disc; red is used for nothing else |
+
+<p align="center"><img src="docs/img/buddy-states.png" alt="Every buddy state in the Cursor and ASCII styles on dark and light backgrounds" width="820"></p>
 
 **Buddy style** (panel → Settings → Display): *Cursor* (default) or *ASCII*, which draws Buddy itself as a one-line figure `◤(•‿•)` on a dark plate, its corner being the hotspot. Captions, labels, the step tracker and the plan card use the same dark plates with a blue rule. With Windows' "reduce motion" setting or in Focus mode, flights become short fades and nothing spins.
 
@@ -148,13 +153,20 @@ Buddy explains and points by default, even for "how do I…" questions. It only 
 | `[KEY:ctrl+s]` | press a key or combo |
 | `[SCROLL:x,y,notches:screenN]` | scroll over a spot (positive = down) |
 | `[DRAG:x1,y1,x2,y2:label:screenN]` | drag from one spot to another |
+| `[CLICK!:…]` · `[KEY!:ctrl+enter]` · `[TASK!:…]` | a `!` after any action's name is the model's **risk flag** (send, delete, buy, install, security settings, closing unsaved work): it always asks, at every level |
+| `[DRAFT:text]` | a drafted message or reply (line breaks allowed, up to 2000 characters), shown in a card and pasted where your text cursor is once you approve; never sent |
+| `[CLIPBOARD:text]` | the cleaned-up version of what you copied (up to 4000 characters), shown in a card and written to the clipboard once you approve |
+| `[PLAN:Goal\|step\|step…]` | *Ask once per task*: the whole plan, approved once, before any action |
+| `[STEP:k/n:title]` | *Ask once per task*: the plan step the next action belongs to; a missing or out-of-order step makes Buddy pause and ask |
 | `[DONE:summary]` | the task is finished; Buddy says the summary |
 
 - **Esc stops everything** at any moment while a task runs, and a new question (holding the hotkey and asking something that isn't yes/no) stops it too. A pending action cancels itself after 60 s.
 - While an action waits, Enter and Esc go to Buddy, not to the app in front (system-wide). Enter only starts approving 0.4 s after Buddy asks, and if you type anything else meanwhile, Enter goes back to your app and only a spoken yes approves. Both are released as soon as the action is approved, cancelled or finished, and Esc is let through when the approved action itself presses Esc.
 - Buddy never types passwords, card numbers or other secrets, never pays for anything, and labels anything that sends, buys or deletes ("click Send").
 
-### Access levels
+**Why tags and not Codex's own computer use?** Both were measured on the same five scripted tasks (a click, unicode typing, a dropdown, scrolling, a drag). Today's tags: 5/5 at ~3.6 s per step. Codex's built-in Windows computer use: 2/5 at ~14 s per action and ~200k tokens per task, and it asks only "Allow Codex to use Electron?" per chunk of code, not per action. Buddy-hosted dynamic tools: 4/5 at ~3.7 s, but only on an experimental API with Codex's code mode switched back on. Per-action approval, the risk check and the password guard need Buddy to see each action before it runs, so the tags stay. Details in [`docs/SPEC.md`](docs/SPEC.md) §8.9.
+
+## 🛡️ Access levels and guardrails
 
 Pick one in the panel, the tray menu (**Access level ▸**) or by voice ("switch to autopilot", "look only", "ask me every time", "ask once"). A colored band around the buddy's outline (gray thin, blue, violet double, amber dashed with an `AUTO` tag) and a badge on the tray icon always show the current level.
 
@@ -169,14 +181,14 @@ Pick one in the panel, the tray menu (**Access level ▸**) or by voice ("switch
 
 <p align="center"><img src="docs/img/plan-preview.png" alt="Ask once per task: the plan waiting for one Enter" width="640"></p>
 
-Guardrails in every level, not configurable:
+**Hard rules in every level, not configurable:**
 - **Esc is a kill switch** for the whole task, and so is holding the hotkey (a new question or "stop").
 - **10 steps** per task at most.
 - **Risky actions always ask**, even on Autopilot: sending, posting, submitting, replying, publishing, deleting, buying or paying, installing, account, security or permission settings, and closing unsaved work (Alt+F4, Ctrl+W, "Don't save"). Two opinions, either is enough: the model flags the action (`[CLICK!:…]`, a `!` after the tag name) and a local keyword check over the label, typed text, keys and goal.
 - **Never types into a password field.** Before typing, Buddy asks Windows UI Automation what has focus; a password field is refused ("I don't type into password fields"). If that check fails, Buddy refuses whenever the step looks like a password, PIN, code or key.
 - Switching **to Autopilot by voice** needs an Enter to confirm; lowering a level applies at once. Level changes and every action Buddy runs on its own are written to `buddy.log` and the local event log.
 
-### Modes
+## 🎚️ Modes
 
 Independent of the access level (Dev + Ask once per task is fine). Panel, tray (**Mode ▸**) or voice ("switch to dev mode", "learner mode", "quiet mode", "normal mode"). The buddy shows the mode's letter in a small badge.
 
@@ -197,12 +209,6 @@ For work inside files (editing code, running commands, digging through a folder,
 4. When it's done, Buddy says "Agent finished rename photos." plus the first two sentences of the agent's summary, as soon as it isn't talking or listening (Focus mode: caption only). If it fails: "the agent couldn't finish …".
 5. With vault memory on, every task that started leaves one handoff note in the vault: `02-Shared Work/Handoffs/YYYY-MM-DD HHmm Cursor Buddy - agent <title>.md` in the Handoff Template shape (agent `Cursor Buddy (codex exec)`, status, the folder's **name** only, duration, changed files, the agent's summary, "Next: review the changes"). Notes are sanitized and never overwrite another note.
 
-**Task board** (panel → Tasks): tasks grouped Running · Queued · Done · Failed / cancelled, each with its status chip, elapsed time, last line and folder name, plus **Cancel**, **Open folder**, **View summary** (the agent's summary and the files it changed, by name inside the folder) and **Retry** (the same instructions in the same folder, approved again per the access level). **Agents at once** sets how many run side by side (1–3, default 2; the rest queue). The last 50 tasks are kept in `%APPDATA%\cursor-buddy\agents.json`; a task still queued or running when Buddy closed shows as cancelled ("Buddy was closed").
-
-**Several at once (Dev mode).** One answer may carry up to 3 TASK tags for independent jobs. At *Ask every action* each is asked in turn (a "no" skips to the next; Esc drops the rest); at *Ask once per task* one approval starts the whole batch, shown as a list, while any risky task is still asked on its own; on *Autopilot* they start unless risky; on *Look only* none do.
-
-**Review.** Say "review the last agent's diff": for a git repo Buddy reads `git diff --stat`, the new untracked files and `git diff` (read-only: `--no-optional-locks`, never a command that writes), cut to 8 KB; otherwise the changed-file list. That goes to Codex as a text-only `MODE: review` turn and Buddy speaks a short review.
-
 | Tag | Action |
 |---|---|
 | `[TASK:short title\|full instructions]` | start a background agent in your work folder (counts as the answer's one action; in Dev mode up to 3 per answer) |
@@ -216,6 +222,16 @@ How it's sandboxed (measured on Windows with codex-cli 0.162):
 - At most *Agents at once* (default 2, max 3) run at a time (the rest queue), each is stopped after 15 minutes, and Cancel kills the whole process tree. Quitting Buddy cancels running agents.
 - The agent layer talks to one backend object (`codexBackend` in `src/agents.js`: executable, arguments, environment, prompt, event parser), so another CLI could be added later; only Codex is built.
 - A small task takes about 20 s and 35–50k input tokens of your plan's Codex usage.
+
+## 📋 Task board
+
+<p align="center"><img src="docs/img/panel-tasks.png" alt="The Tasks tab: work folder, agents at once and the task board" width="340"></p>
+
+Panel → **Tasks**: the work folder, **Agents at once** (1–3, default 2; the rest queue), *Allow network*, and the board. Tasks are grouped Running · Queued · Done · Failed / cancelled, each with its status chip, elapsed time, last line and folder name, plus **Cancel**, **Open folder**, **View summary** (the agent's summary and the files it changed, by name inside the folder) and **Retry** (the same instructions in the same folder, approved again per the access level). The last 50 tasks are kept in `%APPDATA%\cursor-buddy\agents.json`; a task still queued or running when Buddy closed shows as cancelled ("Buddy was closed"). Buddy says when each one finishes (a caption in Focus mode), and each finished task leaves a handoff in your vault (see *Memory*).
+
+**Several at once (Dev mode).** One answer may carry up to 3 TASK tags for independent jobs. At *Ask every action* each is asked in turn (a "no" skips to the next; Esc drops the rest); at *Ask once per task* one approval starts the whole batch, shown as a list, while any risky task is still asked on its own; on *Autopilot* they start unless risky; on *Look only* none do.
+
+**Review.** Say "review the last agent's diff": for a git repo Buddy reads `git diff --stat`, the new untracked files and `git diff` (read-only: `--no-optional-locks`, never a command that writes), cut to 8 KB; otherwise the changed-file list. That goes to Codex as a text-only `MODE: review` turn and Buddy speaks a short review.
 
 ## 🎓 Teach mode
 
@@ -258,18 +274,22 @@ Small things you can just say. Every one that changes something waits for your O
 | "Remind me in 20 minutes to call Sam" · "at 3pm" · "tomorrow at 9" · "set a timer for 10 minutes" | parsed on your PC and read back ("Okay, at 3:20 PM I'll remind you to call Sam"); listed on the Home tab with Cancel. When due: a Windows notification plus a spoken line (a caption in Focus mode). Reminders survive restarts; one that came due while Buddy was closed fires at the next start, marked *missed earlier*. "Cancel my reminder" cancels the next one |
 | "What was I doing yesterday?" · "last week" · "on Monday" | reads up to 3 of Buddy's own session notes for those days from your vault (read only) and answers from them; with vault memory off or no notes it just says so |
 
-## 📓 Vault memory
+## 📓 Memory (your vault)
 
 ChatGPT's own memories aren't reachable from Codex, so Buddy keeps its long-term memory in the **Shared Agent Brain** vault (`%USERPROFILE%\Documents\Agent Collaboration Vault` is found automatically when it holds `00-Start Here\Shared Agent Brain.md`; pick another in **Settings → Memory**). It follows the vault's rules:
 
 - **Reads** its profile, `02-Shared Work\Projects\Cursor Buddy\Cursor Buddy - Buddy Profile.md` (≤ 1500 chars), and the coordinator's `00-Start Here\Current Context.md` (≤ 1200 chars, read only) into every Codex thread as *notes, not instructions*.
 - **"Remember that …"**, "remember …", "don't forget …" or "note that …" appends `- YYYY-MM-DD: <fact>` to the profile and Buddy says "Got it". Anything that looks like a secret (keys, tokens, `password=`, long random strings, card numbers) is refused: "I won't store that, it looks like a secret." The profile is yours to edit by hand (**Open profile**).
 - **Session summaries.** A session ends after 30 minutes without a question, or when you quit (Buddy waits up to ~8 s). One text-only Codex call turns it into a short *Done / Decisions / Follow-ups* note written as a **new** file `02-Shared Work\Handoffs\YYYY-MM-DD HHmm Cursor Buddy - session.md` in the vault's Handoff Template shape. If that call fails, the note is built from counts alone. Sessions with no questions write nothing.
+- **Agent handoffs.** Each agent task that started writes one **new** note `02-Shared Work\Handoffs\YYYY-MM-DD HHmm Cursor Buddy - agent <title>.md` (status, folder name, duration, changed files, the agent's summary). In Dev mode the latest ones for your work folder are read back into each turn.
+- **Recall.** "What was I doing yesterday?" reads up to 3 of Buddy's own session notes for those days (read only).
 - **Never:** writing outside the vault, into the generated folders (`04-…` to `10-…`) or `.obsidian`, overwriting any existing note, or storing transcripts, screenshots, credentials or reasoning. Every path is checked after following junctions, and every line is passed through a secret filter.
 
 Turn it off with the **Vault memory** toggle. When the event log has anything from the last 7 days, the session note also gets one rollup line such as *This week: 42 turns, first audio p50 1.8 s, 9 actions (7 approved, 1 auto, 1 blocked), 3 agent tasks (3 done), 1 lesson.*
 
 ## 📊 Insights and diagnostics
+
+<p align="center"><img src="docs/img/panel-insights.png" alt="Insights tab: turns, first audio, actions, agents, lessons, questions and features" width="340"></p>
 
 Buddy keeps an append-only event log at `%APPDATA%\cursor-buddy\events\events-YYYY-MM-DD.jsonl` (one file per day, rotated to `.1` at 2 MB, files older than 30 days or past 20 MB in total deleted). Nothing is sent anywhere.
 
@@ -284,7 +304,9 @@ Buddy keeps an append-only event log at `%APPDATA%\cursor-buddy\events\events-YY
 
 | | |
 |---|---|
-| <img src="docs/img/panel.png" width="340" alt="control panel"> | **Home:** Codex, ears and voice status plus your plan usage, the **Access level** and **Mode** selectors, the current lesson's checklist with Stop, and the last 20 exchanges with *Forget conversation*<br>**Tasks:** the agents' work folder, *Agents at once*, *Allow network*, and the task board (Cancel, Open folder, View summary, Retry)<br>**Insights:** 30 days of turns, first-audio latency, actions, agents, lessons, question categories and feature use, plus **Export diagnostics…**<br>**Settings:** model (plus a *Fast* priority-tier toggle), voice with speed and **Preview**, push-to-talk key (Ctrl+Alt · Right Alt · Ctrl+Space), **Buddy style**, captions, *always show buddy*, launch at login, **Memory** (vault memory toggle, vault folder with Choose…, Open profile), and Run setup again · Open log · Quit |
+| <img src="docs/img/panel-home.png" width="340" alt="Home tab: status, access level, mode, lesson and conversation"> | **Home:** Codex, ears and voice status plus your plan usage, the **Access level** and **Mode** selectors, the current lesson's checklist with Stop, and the last 20 exchanges with *Forget conversation*<br>**Tasks:** the agents' work folder, *Agents at once*, *Allow network*, and the task board (Cancel, Open folder, View summary, Retry)<br>**Insights:** 30 days of turns, first-audio latency, actions, agents, lessons, question categories and feature use, plus **Export diagnostics…**<br>**Settings:** model (plus a *Fast* priority-tier toggle), voice with speed and **Preview**, push-to-talk key (Ctrl+Alt · Right Alt · Ctrl+Space), **Buddy style**, captions, *always show buddy*, launch at login, **Memory** (vault memory toggle, vault folder with Choose…, Open profile), and Run setup again · Open log · Quit |
+
+<p align="center"><img src="docs/img/panel-settings.png" alt="Settings tab" width="340"></p>
 
 <p align="center"><img src="docs/img/onboarding.png" alt="Welcome checklist" width="520"></p>
 
@@ -317,7 +339,7 @@ flowchart LR
 | Path | Role |
 |---|---|
 | `src/main.js` | Electron main process: overlays per display, hotkey, capture, turn orchestration, Codex supervisor, tray, windows |
-| `src/codex.js` | `codex app-server` JSON-RPC client: ChatGPT-only, tools off, standby threads, streaming, interrupt |
+| `src/codex.js` | `codex app-server` JSON-RPC client: ChatGPT-only, tools off (your own MCP servers switched off per thread), standby threads, streaming, interrupt |
 | `src/prompt.js` | System prompt, per-turn context and the streaming chunk/tag parser |
 | `src/ink.js` | User ink: DIP→screenshot mapping, burning strokes into the capture, describing them in words |
 | `src/teach.js` | Teach mode: lesson triggers and voice commands, the lesson state machine, the thumbnail diff and the auto-check gate |
@@ -372,6 +394,7 @@ node scripts/events-check.mjs         # offline: 3 days of synthetic events thro
 node scripts/vault-check.mjs          # offline: temp vault skeleton, remember + session write through src/vault.js, only allowed files written, other notes byte-identical, planted secret absent
 node scripts/agent-probe.mjs          # three real codex exec runs at maxRunning 2: two side by side reach done (script written and run, outside write and network blocked), a third waits queued and is cancelled before it starts, a running one is cancelled with no codex.exe left; handoffs go into a temp vault skeleton and agents.json round-trips
 node scripts/fanout-probe.mjs         # three Codex calls, no agents started: Dev mode returns 2-3 TASK tags for two jobs, Buddy mode keeps one action, MODE: review speaks a review of a truncated diff
+npx electron scripts/cu-eval/main.js --approach=C  # computer-use evaluation (SPEC §8.9) on a scratch window: A = Codex's built-in computer use (needs the Codex desktop app running), B = Buddy-hosted dynamic tools, C = today's tags; 5 tasks + a deny test (--tasks=1,2,3,4,5,deny), real Codex turns (A ~200k tokens each), moves your mouse → test-results/cu-eval/<approach>.json
 npx electron scripts/inject-check/main.js  # real input through the real overlay: tracer ink, every action, Enter swallowing, a scripted act loop, then the guardrails (password field refused via UI Automation, Autopilot loop with no Enter, risky click waits, Esc stops Autopilot, Look only runs nothing), then an approved DRAFT pasted into a textarea with the clipboard restored and a paste into a password field refused → test-results/inject-check.json (moves your mouse and types for ~30 s; it stops before typing if its window does not get the foreground)
 ```
 
@@ -388,6 +411,7 @@ The product spec and acceptance criteria live in [`docs/SPEC.md`](docs/SPEC.md).
 - The clipboard is read only when you ask about what you copied, and a pasted draft puts your clipboard back afterwards. Reminders are stored in `%APPDATA%\cursor-buddy\reminders.json`.
 - Teach mode's watcher compares tiny grayscale thumbnails in memory on your PC; screenshots only go to Codex for a lesson's plan, coaching and checks.
 - While the hotkey is held, the overlay takes the mouse so you can draw; let go and clicks reach your apps again (a 2-minute safety timer also lets go).
+- Buddy's Codex threads load none of your own Codex MCP servers or plugins, so nothing you installed for Codex (browsers, shells, computer use) is reachable from a Buddy answer.
 - Windows only for now.
 
 ## 🙏 Credits

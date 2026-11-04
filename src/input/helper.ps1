@@ -82,7 +82,9 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       'scroll' {
         [void][BuddyInput]::MoveTo([int]$c.x, [int]$c.y)
         Start-Sleep -Milliseconds 30
-        [void][BuddyInput]::Wheel([int]$c.delta)
+        # One wheel event per notch: Chromium scrolls at most ~300 px for a single event, whatever its delta.
+        $d = [int]$c.delta; $n = [Math]::Max(1, [int][Math]::Floor([Math]::Abs($d) / 120))
+        for ($k = 0; $k -lt $n; $k++) { [void][BuddyInput]::Wheel([int]($d / $n)); if ($k -lt $n - 1) { Start-Sleep -Milliseconds 15 } }
         Reply @{ ok = $true }
       }
       'drag' {

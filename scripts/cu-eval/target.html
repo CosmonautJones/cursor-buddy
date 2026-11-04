@@ -1,0 +1,33 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>CU eval target</title>
+<style>body{margin:0;padding:20px 24px;font:17px "Segoe UI",sans-serif;background:#f8fafc;color:#0f172a}
+h2{margin:0 0 14px}.row{display:flex;gap:28px;align-items:flex-start;margin-top:18px}label{display:block;font-weight:600;margin-bottom:6px}
+#save{width:120px;height:46px;font:inherit}#notes{width:300px;height:70px;font:16px Consolas,monospace}
+#status{font:inherit;width:170px;height:36px}
+#list{width:180px;height:150px;overflow:auto;background:#fff;border:1px solid #94a3b8}#list div{padding:4px 8px;border-bottom:1px solid #e2e8f0}
+#track{position:relative;width:520px;height:56px;background:#e2e8f0;border-radius:8px}
+#handle{position:absolute;left:8px;top:8px;width:60px;height:40px;background:#2563eb;border-radius:6px;touch-action:none;user-select:none}</style></head>
+<body><h2>CU eval target</h2>
+<div class="row">
+  <div><label>Save button</label><button id="save">Save</button><div id="saved">Saved 0 times</div></div>
+  <div><label for="notes">Notes</label><textarea id="notes"></textarea></div>
+  <div><label for="status">Status</label><select id="status"><option value="open">Open</option><option value="progress">In progress</option><option value="closed">Closed</option></select></div>
+</div>
+<div class="row">
+  <div><label>List</label><div id="list"></div></div>
+  <div><label>Track (drag the blue handle to the right end)</label><div id="track"><div id="handle"></div></div></div>
+</div>
+<script>
+for (let i = 1; i <= 40; i++) { const d = document.createElement('div'); d.id = `item${i}`; d.textContent = `Item ${i}`; list.appendChild(d); }
+let saves = 0;
+save.onclick = () => { saves++; saved.textContent = `Saved ${saves} time${saves === 1 ? '' : 's'}`; };
+let grab = null;
+handle.onpointerdown = e => { grab = { x: e.clientX, left: handle.offsetLeft }; handle.setPointerCapture(e.pointerId); };
+handle.onpointermove = e => { if (grab) handle.style.left = `${Math.max(0, Math.min(track.clientWidth - 60, grab.left + e.clientX - grab.x))}px`; };
+handle.onpointerup = () => { grab = null; };
+window.reset = () => { saves = 0; saved.textContent = 'Saved 0 times'; notes.value = ''; document.getElementById("status").value = "open"; list.scrollTop = 0; handle.style.left = '8px'; document.activeElement?.blur(); };
+window.state = () => {
+  const l = list.getBoundingClientRect(), r = item30.getBoundingClientRect();
+  return { saves, notes: notes.value, status: document.getElementById("status").value, item30Visible: r.top >= l.top && r.bottom <= l.bottom, scrollTop: list.scrollTop, handleLeft: handle.offsetLeft, trackWidth: track.clientWidth };
+};
+</script></body></html>

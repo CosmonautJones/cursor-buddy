@@ -2,9 +2,9 @@
 // never an API key. Keeps one warm process and one pre-created "standby" thread so
 // a question only pays for generation, not startup.
 const { spawn } = require('node:child_process');
-const { existsSync, mkdirSync, readdirSync, rmSync } = require('node:fs');
+const { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } = require('node:fs');
 const { join } = require('node:path');
-const { tmpdir } = require('node:os');
+const { tmpdir, homedir } = require('node:os');
 const { createInterface } = require('node:readline');
 const { EventEmitter } = require('node:events');
 
@@ -39,11 +39,27 @@ const CODEX_CONFIG = {
   'features.multi_agent': false, 'features.multi_agent_v2': false,
   'features.apps': false, 'features.hooks': false, 'features.memory_tool': false,
   'features.skip_host_skill_discovery': true,
+  // Measured 2026-11-04 (SPEC §8.9): without these the thread still had code mode's exec and the computer-use REPL.
+  'features.plugins': false, 'features.code_mode_host': false, 'features.computer_use': false,
+  'features.browser_use': false, 'features.image_generation': false,
   'agents.enabled': false, 'apps._default.enabled': false,
   'plugins._default.enabled': false, mcp_servers: {},
   'skills.include_instructions': false, project_doc_max_bytes: 0,
   'history.persistence': 'none', 'analytics.enabled': false,
 };
+
+// app-server has no --ignore-user-config, and `mcp_servers={}` merges into the user's table instead of replacing
+// it: every MCP server in ~/.codex/config.toml started on each thread. Switch each one off by name, in the
+// thread/start config (measured: a process-level -c, table or dotted, does not stop them).
+function userMcpOff(configText) {
+  const off = {};
+  for (const m of String(configText || '').matchAll(/^\s*\[mcp_servers\.(?:"([^"]+)"|([A-Za-z0-9_-]+))\]/gm)) off[m[1] || m[2]] = { enabled: false };
+  return off;
+}
+
+function readUserConfig(env = process.env) {
+  try { return readFileSync(join(env.CODEX_HOME || join(homedir(), '.codex'), 'config.toml'), 'utf8'); } catch { return ''; }
+}
 
 class CodexBrain extends EventEmitter {
   // stateDir: Codex's sqlite_home and cwd. It must persist: a fresh one makes `initialize` take ~17 s.
@@ -68,6 +84,7 @@ class CodexBrain extends EventEmitter {
     sweepOldTempDirs();
     const args = ['app-server', '--stdio'];
     for (const [k, v] of Object.entries(CODEX_CONFIG)) args.push('-c', `${k}=${JSON.stringify(v)}`);
+    this.threadConfig = { ...CODEX_CONFIG, mcp_servers: userMcpOff(readUserConfig()) };
     args.push('-c', `sqlite_home=${JSON.stringify(this.workDir)}`);
     const env = { ...process.env };
     for (const k of Object.keys(env)) if (/^(OPENAI_API_KEY|CODEX_API_KEY|OPENAI_BASE_URL)$/i.test(k)) delete env[k];
@@ -151,7 +168,7 @@ class CodexBrain extends EventEmitter {
 
 ${memory}` : this.systemPrompt,
       ...(memory && via === 'developer' ? { developerInstructions: memory } : {}),
-      config: CODEX_CONFIG, selectedCapabilityRoots: [], environments: [],
+      config: this.threadConfig, selectedCapabilityRoots: [], environments: [],
     });
     const accepted = via => r => {
       if (memory && this.memoryLogged !== memory) { this.memoryLogged = memory; this.log(`memory: ${via}Instructions accepted (${memory.length} chars)`); }
@@ -250,4 +267,4 @@ function sweepOldTempDirs() {
   } catch {}
 }
 
-module.exports = { CodexBrain, findCodex, backoffMs };
+module.exports = { CodexBrain, findCodex, backoffMs, CODEX_CONFIG, userMcpOff, readUserConfig };
