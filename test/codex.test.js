@@ -17,3 +17,44 @@ test('findCodex: nothing on PATH is NOT_INSTALLED', () => {
 test('findCodex: an existing BUDDY_CODEX_EXE wins', () => {
   assert.strictEqual(findCodex({ PATH: '', BUDDY_CODEX_EXE: process.execPath }), process.execPath);
 });
+
+// A brain with a fake app-server: records thread/start params; reject(params) decides which fail.
+function fakeBrain(reject = () => false) {
+  const { CodexBrain } = require('../src/codex');
+  const logs = [], starts = [];
+  const b = new CodexBrain({ systemPrompt: 'SYS', log: m => logs.push(m) });
+  b.child = {}; b.workDir = 'W';
+  b.request = (method, params) => {
+    if (method === 'thread/unsubscribe') return Promise.resolve({});
+    starts.push(params);
+    return reject(params) ? Promise.reject(new Error('unknown field')) : Promise.resolve({ thread: { id: `t${starts.length}` } });
+  };
+  return { b, logs, starts };
+}
+
+test('setMemory: the next thread gets developerInstructions, base instructions unchanged', async () => {
+  const { b, logs, starts } = fakeBrain();
+  b._prepareStandby();
+  assert.strictEqual(await b.standby, 't1');
+  assert.ok(!('developerInstructions' in starts[0]));
+  b.setMemory('NOTES');
+  assert.strictEqual(await b.standby, 't2');
+  assert.strictEqual(starts[1].developerInstructions, 'NOTES');
+  assert.strictEqual(starts[1].baseInstructions, 'SYS');
+  assert.ok(logs.includes('memory: developerInstructions accepted (5 chars)'));
+  b.setMemory('NOTES'); // unchanged: no new thread
+  assert.strictEqual(starts.length, 2);
+});
+
+test('setMemory: a rejected developerInstructions falls back to baseInstructions', async () => {
+  const { b, logs, starts } = fakeBrain(p => 'developerInstructions' in p);
+  b.setMemory('NOTES');
+  assert.strictEqual(await b.standby, 't2');
+  assert.strictEqual(starts[1].baseInstructions, 'SYS\n\nNOTES');
+  assert.ok(logs.some(l => l.startsWith('memory: developerInstructions rejected')));
+  assert.ok(logs.includes('memory: baseInstructions accepted (5 chars)'));
+  b.setMemory('MORE'); // remembered: straight to baseInstructions
+  await b.standby;
+  assert.strictEqual(starts.length, 3);
+  assert.strictEqual(starts[2].baseInstructions, 'SYS\n\nMORE');
+});

@@ -52,6 +52,7 @@ class CodexBrain extends EventEmitter {
     Object.assign(this, { systemPrompt, model, effort, serviceTier, stateDir, turnTimeoutMs, log });
     this.child = null; this.pending = new Map(); this.nextId = 1;
     this.ready = null; this.standby = null; this.active = null; this.models = [];
+    this.memory = '';
   }
 
   start() {
@@ -139,13 +140,30 @@ class CodexBrain extends EventEmitter {
     }
   }
 
+  // Vault memory goes into developerInstructions; if the server ever rejects that, into baseInstructions.
   _prepareStandby() {
     if (this.standby || !this.child) return;
-    const p = this.request('thread/start', {
+    const memory = this.memory || '';
+    const params = via => ({
       cwd: this.workDir, model: this.model, modelProvider: 'openai', ephemeral: true,
-      approvalPolicy: 'never', sandbox: 'read-only', baseInstructions: this.systemPrompt,
+      approvalPolicy: 'never', sandbox: 'read-only',
+      baseInstructions: memory && via === 'base' ? `${this.systemPrompt}
+
+${memory}` : this.systemPrompt,
+      ...(memory && via === 'developer' ? { developerInstructions: memory } : {}),
       config: CODEX_CONFIG, selectedCapabilityRoots: [], environments: [],
-    }).then(r => r.thread.id);
+    });
+    const accepted = via => r => {
+      if (memory && this.memoryLogged !== memory) { this.memoryLogged = memory; this.log(`memory: ${via}Instructions accepted (${memory.length} chars)`); }
+      return r.thread.id;
+    };
+    const via = this.memoryVia || 'developer';
+    const p = this.request('thread/start', params(via)).then(accepted(via), err => {
+      if (!memory || via !== 'developer') throw err;
+      this.log(`memory: developerInstructions rejected (${err.message}), using baseInstructions`);
+      this.memoryVia = 'base';
+      return this.request('thread/start', params('base')).then(accepted('base'));
+    });
     p.catch(err => { if (this.standby === p) this.standby = null; this.log(`standby failed: ${err.message}`); });
     this.standby = p;
   }
@@ -199,8 +217,20 @@ class CodexBrain extends EventEmitter {
   rateLimits() { return this.request('account/rateLimits/read', { excludeResetCreditDetails: true }).catch(() => null); }
 
   setModel(model) {
+    this.model = model;
+    this._replaceStandby();
+  }
+
+  // text: the vault memory block ('' for none). The next question gets a thread that has it.
+  setMemory(text) {
+    if ((text || '') === (this.memory || '')) return;
+    this.memory = text || '';
+    this._replaceStandby();
+  }
+
+  _replaceStandby() {
     const old = this.standby;
-    this.model = model; this.standby = null;
+    this.standby = null;
     old?.then(id => this._release(id), () => {});
     if (this.child) this._prepareStandby();
   }

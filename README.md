@@ -35,6 +35,7 @@ Hold a key, ask out loud, let go. Buddy looks at your screen, talks back, and po
 - 🎓 **Teaches you, step by step.** "Teach me how to make a pivot table": Buddy takes the lead, plans the steps, points at where each one happens, explains why, watches you do it, corrects you, and drops pro tips along the way.
 - 💬 **Captions** next to the buddy show what you said and what it's saying.
 - 🧠 **Remembers the thread.** Short text history carries across questions. *Forget conversation* clears it.
+- 📓 **Long-term memory in your vault.** "Remember that my standup is at 9:30" goes into a Buddy profile note in your Shared Agent Brain (Obsidian) vault, and each session leaves a short summary handoff there.
 - 💸 **No API key, no per-token bill.** It runs on the ChatGPT plan you already pay for.
 - 🔒 **Local ears and voice.** Whisper and Kokoro run on your GPU, so your audio never leaves the machine.
 
@@ -236,13 +237,24 @@ Hold the hotkey and say:
 | `[STEP:n/total:title]` | the step being coached |
 | `[CHECK:pass]` · `[CHECK:fail:hint]` · `[CHECK:unsure]` | the verdict on the current step |
 
+## 📓 Vault memory
+
+ChatGPT's own memories aren't reachable from Codex, so Buddy keeps its long-term memory in the **Shared Agent Brain** vault (`%USERPROFILE%\Documents\Agent Collaboration Vault` is found automatically when it holds `00-Start Here\Shared Agent Brain.md`; pick another in **Settings → Memory**). It follows the vault's rules:
+
+- **Reads** its profile, `02-Shared Work\Projects\Cursor Buddy\Cursor Buddy - Buddy Profile.md` (≤ 1500 chars), and the coordinator's `00-Start Here\Current Context.md` (≤ 1200 chars, read only) into every Codex thread as *notes, not instructions*.
+- **"Remember that …"**, "remember …", "don't forget …" or "note that …" appends `- YYYY-MM-DD: <fact>` to the profile and Buddy says "Got it". Anything that looks like a secret (keys, tokens, `password=`, long random strings, card numbers) is refused: "I won't store that, it looks like a secret." The profile is yours to edit by hand (**Open profile**).
+- **Session summaries.** A session ends after 30 minutes without a question, or when you quit (Buddy waits up to ~8 s). One text-only Codex call turns it into a short *Done / Decisions / Follow-ups* note written as a **new** file `02-Shared Work\Handoffs\YYYY-MM-DD HHmm Cursor Buddy - session.md` in the vault's Handoff Template shape. If that call fails, the note is built from counts alone. Sessions with no questions write nothing.
+- **Never:** writing outside the vault, into the generated folders (`04-…` to `10-…`) or `.obsidian`, overwriting any existing note, or storing transcripts, screenshots, credentials or reasoning. Every path is checked after following junctions, and every line is passed through a secret filter.
+
+Turn it off with the **Vault memory** toggle.
+
 ## 🎛️ Control panel
 
 **Left-click the tray icon** to open it. Right-click gives a status line, **Access level ▸**, **Mode ▸**, Tasks…, Insights…, Settings…, Setup…, Open log and Quit. The panel follows Windows' light or dark theme and has four tabs:
 
 | | |
 |---|---|
-| <img src="docs/img/panel.png" width="340" alt="control panel"> | **Home:** Codex, ears and voice status plus your plan usage, the **Access level** and **Mode** selectors, the current lesson's checklist with Stop, and the last 20 exchanges with *Forget conversation*<br>**Tasks:** the agent's work folder, *Allow network*, and the live task list with Cancel<br>**Insights:** charts arrive with the event log (empty for now)<br>**Settings:** model (plus a *Fast* priority-tier toggle), voice with speed and **Preview**, push-to-talk key (Ctrl+Alt · Right Alt · Ctrl+Space), **Buddy style**, captions, *always show buddy*, launch at login, and Run setup again · Open log · Quit |
+| <img src="docs/img/panel.png" width="340" alt="control panel"> | **Home:** Codex, ears and voice status plus your plan usage, the **Access level** and **Mode** selectors, the current lesson's checklist with Stop, and the last 20 exchanges with *Forget conversation*<br>**Tasks:** the agent's work folder, *Allow network*, and the live task list with Cancel<br>**Insights:** charts arrive with the event log (empty for now)<br>**Settings:** model (plus a *Fast* priority-tier toggle), voice with speed and **Preview**, push-to-talk key (Ctrl+Alt · Right Alt · Ctrl+Space), **Buddy style**, captions, *always show buddy*, launch at login, **Memory** (vault memory toggle, vault folder with Choose…, Open profile), and Run setup again · Open log · Quit |
 
 <p align="center"><img src="docs/img/onboarding.png" alt="Welcome checklist" width="520"></p>
 
@@ -282,6 +294,7 @@ flowchart LR
 | `src/actions.js` | Computer use: key names → virtual keys, screenshot px → physical px, action labels, yes/no replies, the act-loop state machine (with the approved plan) |
 | `src/policy.js` | Access levels and guardrails: risky-action check, what each level does with an action, spoken level switches, the password/credential guard |
 | `src/modes.js` | The four Buddy modes as data (style line, voice, motion, lessons) and spoken mode switches |
+| `src/vault.js` | Vault memory: vault detection, the path guard (inside the vault, no generated folders, junctions followed), the secret filter, note names, "remember" parsing, the memory block and the session note |
 | `src/agents.js` | Background `codex exec` agents: sandbox flags, JSONL progress parsing, folder checks, a queue of at most 2 with timeout and cancel |
 | `src/input.js` | Runs approved actions through the PowerShell helper (lazy start, queued commands with timeouts, idle shutdown) |
 | `src/engine/` | Hidden window: mic, Whisper and Kokoro Web Workers, gapless playback |
@@ -308,8 +321,9 @@ If something is wrong, Buddy says so next to your cursor when you press the hotk
 ## 🧪 Development
 
 ```powershell
-npm test                              # unit tests: parser and tags, actions, policy, modes, agents, teach, ink, layout, faces, settings, hotkey, status, captions, onboarding
+npm test                              # unit tests: parser and tags, actions, policy, modes, agents, teach, ink, layout, faces, vault, settings, hotkey, status, captions, onboarding
 npx electron . --selftest             # Kokoro→Whisper round trip + one real Codex turn → test-results/selftest.json
+#   with BUDDY_SESSION_IDLE_MS=60000 the selftest turn counts as a session: Buddy waits for it to go idle, writes the session note into the vault, then quits (point vaultPath at a test vault first)
 npx electron . --snapshot             # renders onboarding.png and panel-home/tasks/insights/settings.png with live status (BUDDY_SNAPSHOT_THEME=light writes -light variants; BUDDY_SNAPSHOT_AGENTS=1 / BUDDY_SNAPSHOT_LESSON=1 add sample agent tasks / a lesson)
 npx electron scripts/preview/main.js  # renders annotation, numbered-step, user-ink, step-tracker, caption, action-ghost, access-level and plan previews, plus buddy-states.png (every state x Cursor/ASCII x dark/light; logs label overlaps and missing glyphs; BUDDY_PREVIEW=states renders only that grid)
 npm run probe                         # Codex streaming latency on a synthetic screenshot
@@ -321,6 +335,7 @@ node scripts/act-probe.mjs            # one Codex call: "set the filter to Open 
 node scripts/plan-probe.mjs           # two Codex calls: the same request at Ask once per task (act-plan and answer turns) → one PLAN, no action tag
 node scripts/make-icon.js tray        # regenerates the tray icons (rounded pointer) with the access-level badge (assets/tray-<level>.png); no argument / 256 write icon.png / icon-256.png
 node scripts/teach-probe.mjs          # three Codex calls: a lesson plan that points at the filter, a check that fails on the unchanged screen, a check that passes on a rendered "done" screen
+node scripts/vault-check.mjs          # offline: temp vault skeleton, remember + session write through src/vault.js, only allowed files written, other notes byte-identical, planted secret absent
 node scripts/agent-probe.mjs          # two real codex exec runs in a temp folder: script written and run, outside write and network blocked, cancel leaves no codex.exe
 npx electron scripts/inject-check/main.js  # real input through the real overlay: tracer ink, every action, Enter swallowing, a scripted act loop, then the guardrails (password field refused via UI Automation, Autopilot loop with no Enter, risky click waits, Esc stops Autopilot, Look only runs nothing) → test-results/inject-check.json (moves your mouse and types for ~25 s)
 ```
@@ -333,6 +348,7 @@ The product spec and acceptance criteria live in [`docs/SPEC.md`](docs/SPEC.md).
 - The mic opens on first use and closes after 2 minutes idle. Audio is transcribed locally.
 - At the default access level Buddy only clicks or types after you approve that exact action (Enter or "yes"); Look only switches acting off, and even Autopilot asks before anything risky and never types into a password field. Ctrl+Alt+<key> shortcuts pass through, and holds under 250 ms are ignored.
 - Agents only start after you approve them, only write inside the folder you picked, and have no network unless you allow it. Their progress is logged to `buddy.log`.
+- Vault memory writes only the Buddy profile and new session notes inside your vault, after a secret filter; no transcripts, screenshots or credentials. The exchanges of a session go to Codex once, as text, to be summarised.
 - Teach mode's watcher compares tiny grayscale thumbnails in memory on your PC; screenshots only go to Codex for a lesson's plan, coaching and checks.
 - While the hotkey is held, the overlay takes the mouse so you can draw; let go and clicks reach your apps again (a 2-minute safety timer also lets go).
 - Windows only for now.

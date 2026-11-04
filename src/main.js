@@ -18,6 +18,7 @@ const { MODES, MODE_IDS, modeFor, modeCommand } = require('./modes');
 const { createInput } = require('./input');
 const { AgentManager, validateAgentFolder, firstSentences } = require('./agents');
 const { teachIntent, isHowTo, teachCommand, createLesson, frameDiff, grayscale, shouldAutoCheck } = require('./teach');
+const vault = require('./vault');
 
 const ROOT = path.join(__dirname, '..');
 const SELFTEST = process.argv.includes('--selftest');
@@ -44,7 +45,7 @@ else {
 
 let engine, tray, brain, store, history, ptt, panel, panelLoaded, input, agents, quitting = false;
 const overlays = new Map(); // displayId -> { win, display }
-const status = { codex: 'starting', codexDetail: '', stt: 'loading', tts: 'loading', sttPct: 0, ttsPct: 0, device: '', models: [], voices: [], usage: '' };
+const status = { codex: 'starting', codexDetail: '', stt: 'loading', tts: 'loading', sttPct: 0, ttsPct: 0, device: '', models: [], voices: [], usage: '', vault: '' };
 
 // ---------- windows ----------
 function logConsole(win, name) {
@@ -366,11 +367,13 @@ ipcMain.on('transcript', async (_e, { text, ms, error, micError, turn }) => {
   const level = levelCommand(text), newMode = level ? null : modeCommand(text);
   if (level) { toOverlays('ink-clear'); return voiceLevel(level); }
   if (newMode) { toOverlays('ink-clear'); setBuddyMode(newMode, 'voice'); return say(`${MODES[newMode].name} mode.`); }
+  const fact = vault.rememberIntent(text);
+  if (fact) { toOverlays('ink-clear'); return rememberFact(fact); }
   const screens = capture?.turn === turn ? await capture.promise : [];
   if (turn !== turnSeq) return;
   if (lesson.active()) return teachTurn(text, screens, turn);
   const goal = teachIntent(text) || (modeFor(store.get().mode).lessonOnHowTo && isHowTo(text) ? text : null);
-  if (goal) { log(`lesson start: ${goal}`); return lessonEvent('start', { goal }, { said: text, screens, turn }); }
+  if (goal) { log(`lesson start: ${goal}`); sessionCount('lessons'); return lessonEvent('start', { goal }, { said: text, screens, turn }); }
   await runTurn(text, screens, turn);
 });
 
@@ -438,6 +441,7 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
     toEngine('speak-end', { turn });
     log(`answer (${r.status}, first token ${r.firstDeltaMs}ms, total ${r.totalMs}ms): ${r.text}`);
     history.add({ user: mode === 'act' || mode === 'act-plan' ? `(continuing) ${opts.goal ?? act.goal}` : text || `(${mode})`, assistant: cleanSpeech(r.text || ''), at: new Date().toISOString() });
+    sessionTurn(history.recent(1)[0]);
     broadcast('history', history.list());
   } catch (err) {
     log(`turn failed: ${err.message}`);
@@ -639,6 +643,7 @@ async function approveAction(by) {
   } finally {
     if (escKey && act.active()) shortcut('Escape', true, () => abortAct('esc', 'stopped'));
   }
+  if (!META_KINDS.has(a.kind)) sessionCount(a.kind === 'task' ? 'agents' : 'actions');
   if (!act.dispatch('executed', { result: a.kind === 'task' ? 'agent started' : 'done' })) return; // stopped while it ran
   if (a.kind === 'task') { act.dispatch('settled'); act.dispatch('finish'); endAct(); setMode('idle'); return caption('buddy', `agent: started ${a.title}`); } // it runs in the background
   if (a.kind === 'level') { act.dispatch('settled'); act.dispatch('finish'); endAct(); setMode('idle'); return say(`${LEVEL_NAMES[a.to]} on. Esc stops me any time.`); }
@@ -881,6 +886,91 @@ ipcMain.handle('agents:pick-folder', async () => {
   return { folder };
 });
 
+// ---------- vault memory ----------
+// The Shared Agent Brain vault is Buddy's long-term memory (src/vault.js holds the rules). Buddy reads its
+// profile and the shared Current Context into the Codex thread, "remember that ..." appends to the profile,
+// and a session (turns less than SESSION_IDLE_MS apart) ends with one new handoff note.
+const SESSION_IDLE_MS = Number(process.env.BUDDY_SESSION_IDLE_MS) || 30 * 60_000, QUIT_SUMMARY_MS = 7000, SUMMARY_MS = 60_000;
+let vaultRoot = null, buddySession = null, sessionTimer = null;
+
+function loadVault() {
+  const s = store.get();
+  vaultRoot = s.vaultMemory ? vault.resolveVault(s.vaultPath, { home: app.getPath('home') }) : null;
+  const { profile, context } = vaultRoot ? vault.readMemory(vaultRoot) : {};
+  const block = vaultRoot ? vault.memoryBlock(profile, context) : '';
+  brain.setMemory(block);
+  log(`vault: ${!s.vaultMemory ? 'off' : vaultRoot ? `${vaultRoot}, memory block ${block.length} chars` : `not found (${s.vaultPath || 'auto'})`}`);
+  status.vault = vaultRoot || '';
+  statusChanged();
+}
+
+function sessionStart() {
+  if (!buddySession) buddySession = { start: new Date(), turns: 0, actions: 0, agents: 0, lessons: 0, exchanges: [] };
+  clearTimeout(sessionTimer);
+  sessionTimer = setTimeout(() => endSession('idle'), SESSION_IDLE_MS);
+  return buddySession;
+}
+function sessionTurn(h) {
+  const s = sessionStart();
+  s.turns++;
+  if (h) s.exchanges = [...s.exchanges, { user: h.user, assistant: h.assistant }].slice(-30);
+}
+function sessionCount(key) { sessionStart()[key]++; }
+// Task 4 adds the weekly rollup line here.
+function sessionExtraLines() { return []; }
+
+// One text-only Codex call summarises the session; a deterministic summary from counts if it fails.
+async function endSession(why, budgetMs = SUMMARY_MS) {
+  clearTimeout(sessionTimer);
+  if (why === 'idle' && buddySession && (mode !== 'idle' || listening || act.active())) { sessionTimer = setTimeout(() => endSession('idle'), 60_000); return; }
+  const s = buddySession; buddySession = null;
+  try {
+    if (!s?.turns) return;
+    if (!vaultRoot) return log(`vault: session (${why}) not written, vault memory is off or missing`);
+    const counts = { turns: s.turns, actions: s.actions, agents: s.agents, lessons: s.lessons };
+    let summary = null;
+    try {
+      const ask = brain.ask({ text: vault.summaryPrompt(s.exchanges, counts), images: [], onDelta: () => {} });
+      ask.catch(() => {}); // a late failure after the budget ran out
+      const r = await Promise.race([ask, sleep(budgetMs).then(() => { throw new Error(`no summary in ${budgetMs}ms`); })]);
+      summary = vault.parseSummary(r.text);
+      if (!summary) log('vault: summary reply was not usable JSON');
+    } catch (err) { log(`vault: summary failed: ${err.message}`); brain.interrupt().catch(() => {}); }
+    const end = new Date();
+    const note = vault.sessionNote({ start: s.start, end, model: brain.model, ...(summary || vault.fallbackSummary(counts)), extraLines: [vault.countsLine(counts), ...sessionExtraLines()] });
+    try { log(`vault write ${vault.writeSession(vaultRoot, note, s.start)} ok (${why}${summary ? '' : ', fallback summary'})`); }
+    catch (err) { log(`vault write ${vault.noteName(s.start, 'session')} failed: ${err.message}`); }
+  } finally { if (SELFTEST && why === 'idle') app.quit(); }
+}
+
+function rememberFact(fact) {
+  if (!vaultRoot) return say(store.get().vaultMemory ? "I can't find your vault. Pick it in Settings." : 'Vault memory is off.');
+  let r;
+  try { r = vault.remember(vaultRoot, fact); } catch (err) { log(`vault remember failed: ${err.message}`); return say("I couldn't write that down."); }
+  if (!r.ok) { log(`vault remember refused (${r.why})`); return say(r.why === 'secret' ? "I won't store that, it looks like a secret." : "I didn't catch what to remember."); }
+  log(`vault remember ok (${r.fact.length} chars)`);
+  sessionStart();
+  loadVault();
+  say("Got it, I'll remember that.");
+}
+
+ipcMain.handle('vault:pick', async () => {
+  pickingFolder = true;
+  let r;
+  try { r = await dialog.showOpenDialog(panel, { title: 'Choose your Shared Agent Brain vault', defaultPath: vaultRoot || app.getPath('documents'), properties: ['openDirectory'] }); }
+  finally { pickingFolder = false; }
+  if (r.canceled || !r.filePaths[0]) return {};
+  const folder = r.filePaths[0];
+  if (!fs.existsSync(path.join(folder, '00-Start Here'))) { log(`vault folder refused: ${folder}`); return { error: "it has no '00-Start Here' folder" }; }
+  store.set({ vaultPath: folder });
+  return {};
+});
+ipcMain.handle('vault:open-profile', async () => {
+  if (!vaultRoot) return { error: 'no vault found' };
+  try { const error = await shell.openPath(vault.ensureProfile(vaultRoot)); return error ? { error } : {}; }
+  catch (err) { log(`vault profile failed: ${err.message}`); return { error: err.message }; }
+});
+
 // ---------- codex supervisor ----------
 // Restarts with backoff on crashes; waits for a recheck when Codex is missing or signed out.
 let codexAttempt = 0, codexReadyAt = 0, codexRetryTimer = null;
@@ -953,6 +1043,7 @@ function onSettingsChange(keys, s) {
   }
   changeBy = null;
   if (has('captions') || has('alwaysShow') || has('access') || has('mode')) toOverlays('settings', overlaySettings(s));
+  if (has('vaultMemory') || has('vaultPath')) loadVault();
   if (has('launchAtLogin')) {
     const login = { path: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath, args: app.isPackaged ? [] : [ROOT] }; // portable exe runs from a temp copy
     app.setLoginItemSettings({ ...login, openAtLogin: s.launchAtLogin });
@@ -1048,10 +1139,13 @@ async function runSelftest() {
   Object.assign(result, { model: brain.model, serviceTier: brain.serviceTier, firstTokenMs: r.firstDeltaMs, firstSpeakableMs: firstChunkMs, totalMs: r.totalMs, segments: segs.map(s => ({ ...s, mapped: s.point ? mapPoint(s.point, screens) : null, mappedMarks: s.marks.map(m => mapMark(m, screens)) })) });
   if (selftestDone) return;
   selftestDone = true;
+  // Only with BUDDY_SESSION_IDLE_MS (the vault check) does a selftest count as a session that writes a note.
+  if (process.env.BUDDY_SESSION_IDLE_MS) sessionTurn({ user: process.env.BUDDY_SELFTEST_Q || 'what app is in front of me', assistant: cleanSpeech(r.text || '') });
   const out = path.join(OUT, 'selftest.json');
   fs.mkdirSync(path.dirname(out), { recursive: true });
   fs.writeFileSync(out, JSON.stringify(result, null, 2));
   log(`selftest written to ${out}`);
+  if (process.env.BUDDY_SESSION_IDLE_MS) return log('selftest: waiting for the session to end'); // endSession quits
   app.quit();
 }
 
@@ -1133,6 +1227,7 @@ if (primary) app.whenReady().then(async () => {
 
   brain = new CodexBrain({ systemPrompt: SYSTEM_PROMPT, model: settings.model, serviceTier: settings.fast ? 'priority' : null, stateDir: path.join(app.getPath('userData'), 'codex-state'), log });
   brain.on('exit', codexFailed);
+  loadVault();
   startCodex();
   ptt = createHotkey(settings.hotkey, { onBegin: beginListening, onEnd: endListening, onCancel: () => { cancelled = true; endListening(); } });
   store.on('change', onSettingsChange);
@@ -1170,4 +1265,13 @@ if (primary) app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', e => e.preventDefault());
-app.on('before-quit', () => { quitting = true; stopWatch(); try { uIOhook.stop(); } catch {} brain?.stop(); endAct(); input?.stop(); agents?.cancelAll(); });
+// A session with turns leaves its summary in the vault first (at most QUIT_SUMMARY_MS, then the fallback).
+let sessionFlushed = false;
+app.on('before-quit', e => {
+  if (!sessionFlushed && buddySession?.turns && vaultRoot) {
+    e.preventDefault(); sessionFlushed = true;
+    log('vault: writing the session summary before quitting');
+    endSession('quit', QUIT_SUMMARY_MS).finally(() => app.quit());
+    return;
+  }
+  quitting = true; stopWatch(); try { uIOhook.stop(); } catch {} brain?.stop(); endAct(); input?.stop(); agents?.cancelAll(); });

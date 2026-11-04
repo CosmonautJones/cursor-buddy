@@ -120,3 +120,12 @@ test('corrupt history file starts empty', () => {
   fs.writeFileSync(path.join(dir, 'history.json'), '{"a":1}');
   assert.deepStrictEqual(createHistory(dir).list(), []);
 });
+
+test('vault memory: on by default with an auto-detected path; vaultPath must be a string', () => {
+  const { normalize } = createStore(tmp());
+  assert.strictEqual(DEFAULTS.vaultMemory, true);
+  assert.strictEqual(DEFAULTS.vaultPath, '');
+  assert.strictEqual(normalize({ vaultMemory: 0 }).vaultMemory, false);
+  assert.strictEqual(normalize({ vaultPath: 'D:\Vault' }).vaultPath, 'D:\Vault');
+  assert.strictEqual(normalize({ vaultPath: 42 }).vaultPath, '');
+});

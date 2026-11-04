@@ -38,11 +38,16 @@ function renderStatus() {
   $('mascot').textContent = problem ? '◤(×_×)' : waiting.length ? '◤(◔_◔)' : '◤(•‿•)';
   $('mascot').classList.toggle('bad', problem);
   fillSelect($('model'), status.models || [], settings.model);
+  // The vault in use (the setting, or the auto-detected default), or why there is none.
+  const vaultText = !settings.vaultMemory ? 'off' : status.vault || (settings.vaultPath ? `not found: ${settings.vaultPath}` : 'not found');
+  $('vault-path').textContent = vaultText; $('vault-path').title = status.vault || settings.vaultPath || '';
+  $('vault-path').classList.toggle('unset', !status.vault);
+  $('vault-profile').disabled = !status.vault;
   fillSelect($('voice'), status.voices || [], settings.voice, v => VOICE_NAMES[v] ? `${VOICE_NAMES[v]} (${v})` : v);
 }
 
 function renderSettings() {
-  for (const k of ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'agentNetwork']) $(k).checked = !!settings[k];
+  for (const k of ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'agentNetwork', 'vaultMemory']) $(k).checked = !!settings[k];
   $('access').value = settings.access; $('access').dataset.level = settings.access;
   $('access-note').textContent = ACCESS_NOTES[settings.access] || '';
   $('mode').value = settings.mode;
@@ -121,7 +126,7 @@ $('model').onchange = e => save({ model: e.target.value });
 $('voice').onchange = e => save({ voice: e.target.value });
 $('speed').oninput = e => { $('speed-val').textContent = `${Number(e.target.value).toFixed(2)}x`; };
 $('speed').onchange = e => save({ speed: Number(e.target.value) });
-for (const k of ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'agentNetwork']) $(k).onchange = e => save({ [k]: e.target.checked });
+for (const k of ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'agentNetwork', 'vaultMemory']) $(k).onchange = e => save({ [k]: e.target.checked });
 $('access').onchange = e => save({ access: e.target.value });
 $('mode').onchange = e => save({ mode: e.target.value });
 $('buddyStyle').onchange = e => save({ buddyStyle: e.target.value });
@@ -137,6 +142,9 @@ $('agent-pick').onclick = async () => {
   $('agent-error').hidden = !r?.error;
   $('agent-error').textContent = r?.error ? `Can't use that folder: ${r.error}.` : '';
 };
+const vaultResult = r => { $('vault-error').hidden = !r?.error; $('vault-error').textContent = r?.error ? `Can't use that: ${r.error}.` : ''; };
+$('vault-pick').onclick = () => buddy.invoke('vault:pick').catch(err => ({ error: err.message })).then(vaultResult);
+$('vault-profile').onclick = () => buddy.invoke('vault:open-profile').catch(err => ({ error: err.message })).then(vaultResult);
 $('lesson-stop').onclick = () => buddy.invoke('lesson:stop');
 $('forget').onclick = () => buddy.invoke('history:clear').then(renderHistory);
 $('open-log').onclick = () => buddy.invoke('open-log');

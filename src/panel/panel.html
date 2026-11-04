@@ -101,6 +101,14 @@
     <div class="row"><label for="launchAtLogin">Launch at login</label><input type="checkbox" id="launchAtLogin"></div>
   </section>
 
+  <section class="card" id="vault">
+    <h2>Memory</h2>
+    <div class="row"><label for="vaultMemory">Vault memory</label><input type="checkbox" id="vaultMemory"></div>
+    <div class="row"><span id="vault-path" class="path"></span><span class="pair"><button id="vault-pick">Choose…</button><button id="vault-profile">Open profile</button></span></div>
+    <div id="vault-error" class="note bad" hidden></div>
+    <div class="muted note">Shared Agent Brain vault. Say "remember that …" to add a fact; each session leaves a short summary note.</div>
+  </section>
+
   <footer>
     <button id="setup">Run setup again</button>
     <button id="open-log">Open log</button>

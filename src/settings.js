@@ -7,10 +7,11 @@ const DEFAULTS = {
   model: 'gpt-6-luna', fast: true, voice: 'af_heart', speed: 1.05, sttModel: 'onnx-community/whisper-small.en',
   hotkey: 'ctrl-alt', captions: true, alwaysShow: true, launchAtLogin: false, onboardingDone: false,
   agentFolder: '', agentNetwork: false, access: 'ask', mode: 'buddy', buddyStyle: 'cursor',
+  vaultMemory: true, vaultPath: '',
 };
 const HOTKEYS = ['ctrl-alt', 'right-alt', 'ctrl-space'];
 const ACCESS = ['look', 'ask', 'plan', 'auto'], MODES = ['buddy', 'learner', 'dev', 'focus'], STYLES = ['cursor', 'ascii'];
-const BOOLS = ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'onboardingDone', 'agentNetwork'];
+const BOOLS = ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'onboardingDone', 'agentNetwork', 'vaultMemory'];
 
 function normalize(obj) {
   let src = obj && typeof obj === 'object' ? obj : {};
@@ -25,6 +26,7 @@ function normalize(obj) {
   out.speed = Number.isFinite(speed) ? Math.max(0.8, Math.min(1.4, speed)) : DEFAULTS.speed;
   if (!HOTKEYS.includes(out.hotkey)) out.hotkey = DEFAULTS.hotkey;
   if (typeof out.agentFolder !== 'string') out.agentFolder = '';
+  if (typeof out.vaultPath !== 'string') out.vaultPath = '';
   if (!ACCESS.includes(out.access)) out.access = DEFAULTS.access;
   if (!MODES.includes(out.mode)) out.mode = DEFAULTS.mode;
   if (!STYLES.includes(out.buddyStyle)) out.buddyStyle = DEFAULTS.buddyStyle;
