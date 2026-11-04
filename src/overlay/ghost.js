@@ -13,7 +13,7 @@
   buddy.on('action-pending', a => {
     clear(true); leaving = null;
     ghost = { ...a, t0: performance.now() };
-    if (targeted(ghost)) fly({ x: a.x, y: a.y });
+    if (targeted(ghost)) fly({ x: a.x, y: a.y, arriveId: a.id });
   });
   buddy.on('action-clear', () => {
     if (!ghost) return;

@@ -9,12 +9,12 @@ const { spawn, execFile } = require('node:child_process');
 const { uIOhook, UiohookKey } = require('uiohook-napi');
 const { CodexBrain, backoffMs } = require('./codex');
 const { pick, routeTurn } = require('./brains');
-const { hintFor, micHint, turnFailureHint, usageLine, panelBounds, trayStatus, windowMaterial } = require('./status');
+const { HINTS, waitingHint, hintFor, micHint, turnFailureHint, usageLine, panelBounds, trayStatus, windowMaterial } = require('./status');
 const { SYSTEM_PROMPT, buildUserText, StreamParser, cleanSpeech, TARGETS, recallText, SUMMARIZE_HINT, REPLY_HINT } = require('./prompt');
 const { createStore, createHistory, snapshotHistory } = require('./settings');
 const { createHotkey } = require('./hotkey');
 const { pathLength, inkThumbnail } = require('./ink');
-const { actionPoint, actionLabel, pillText, classifyReply, createActLoop, actGoalText, planGoalText, lineCount } = require('./actions');
+const { actionPoint, actionLabel, pillText, fireAt, classifyReply, createActLoop, actGoalText, planGoalText, lineCount } = require('./actions');
 const { LEVELS, LEVEL_NAMES, riskOf, decide, stepMatches, levelCommand, typeRefusal, splitTasks } = require('./policy');
 const { MODES, MODE_IDS, modeFor, modeCommand } = require('./modes');
 const { createInput, pasteText, winText } = require('./input');
@@ -192,6 +192,8 @@ function refreshUsage() {
 
 const toOverlays = (channel, data) => { for (const { win } of overlays.values()) if (!win.isDestroyed()) win.webContents.send(channel, data); };
 const toEngine = (channel, data) => engine && !engine.isDestroyed() && engine.webContents.send(channel, data);
+// Soft sound cues (SPEC §9.6): never with Sounds off or in a mode without voice (Focus).
+function earcon(name) { const s = store.get(); if (s.sounds && modeFor(s.mode).voice) toEngine('earcon', name); }
 const broadcast = (channel, data) => { for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send(channel, data); };
 function statusChanged() { refreshTray(); broadcast('status', { ...status }); maybeSnapshot(); maybeSelftest(); }
 
@@ -263,6 +265,7 @@ function flushTurnStat() {
 
 // blocked: an error or a refusal; the buddy shows its red 'unavailable' disc and the hint a red rule.
 function showHint(text, ms = 2500, blocked = false) {
+  if (blocked) earcon('error');
   setMode('idle', text, blocked);
   setTimeout(() => { if (mode === 'idle') setMode('idle'); }, ms);
 }
@@ -336,15 +339,17 @@ const HOTKEY_LABELS = { 'ctrl-alt': 'Ctrl+Alt', 'right-alt': 'Right Alt', 'ctrl-
 // push-to-talk (held 250 ms with no other key), so Ctrl+Alt+<key> shortcuts and AltGr leave it alone.
 const CONFIRM_MS = 250, THINKING_LIMIT_MS = 90_000;
 let listening = false, listenStartedAt = 0, capture = null, cancelled = false, tookOver = false, resumeMode = 'idle';
-let takeOverTimer = null, thinkingTimer = null;
+let takeOverTimer = null, thinkingTimer = null, ducked = false;
 
 async function beginListening() {
   const hint = hintFor(status, store.get());
-  if (hint) { log(`not ready: ${hint}`); setInk(false); showHint(hint, 2500, !/warming|starting|reconnecting/.test(hint)); return; }
+  if (hint) { log(`not ready: ${hint}`); setInk(false); showHint(hint, 2500, !waitingHint(hint)); return; }
   setInk(act.state !== 'executing'); // never ink while Buddy drives the mouse
   currentInk = []; // from the press itself, so a quick stroke before takeOver still counts
   listening = true; cancelled = false; tookOver = false; listenStartedAt = Date.now();
   resumeMode = mode;
+  ducked = mode === 'speaking'; // barge-in: Buddy gets quieter at once, and stops if the press is confirmed
+  if (ducked) toEngine('duck');
   brain.start().catch(() => {});
   setMode('listening');
   toEngine('rec-start');
@@ -360,7 +365,8 @@ function takeOver() {
   const unasked = act.action && act.action.decision !== 'ask';
   if (act.state === 'proposed' && !unasked) awaitApproval(); // its speech was just cut off; the reply is judged on its transcript
   else if (act.active() && (act.state !== 'awaiting' || unasked)) abortAct('hotkey press');
-  toEngine('stop-speech'); clearPoint(); clearMarks(); toOverlays('caption-clear');
+  toEngine('stop-speech'); ducked = false; clearPoint(); clearMarks(); toOverlays('caption-clear');
+  earcon('listen-start');
   endDeep();
   brain.interrupt().catch(() => {});
 }
@@ -371,8 +377,9 @@ function endListening() {
   listening = false;
   clearTimeout(takeOverTimer);
   const tooShort = Date.now() - listenStartedAt < CONFIRM_MS;
-  if (cancelled || tooShort) { toEngine('rec-stop', { cancel: true }); if (tookOver) toOverlays('ink-clear'); setMode(tookOver ? 'idle' : resumeMode); return; }
+  if (cancelled || tooShort) { if (ducked) { ducked = false; toEngine('unduck'); } toEngine('rec-stop', { cancel: true }); if (tookOver) toOverlays('ink-clear'); setMode(tookOver ? 'idle' : resumeMode); return; }
   takeOver();
+  earcon('listen-end');
   const turn = turnSeq;
   releasedAt = Date.now();
   toEngine('rec-stop', { cancel: false, turn });
@@ -385,15 +392,15 @@ function endListening() {
     toOverlays('ink-clear');
     turnSeq++; // drop whatever this turn produces later
     brain.interrupt().catch(() => {});
-    showHint('that took too long, try again');
+    showHint(HINTS.tooLong);
   }, THINKING_LIMIT_MS);
 }
 
 ipcMain.on('transcript', async (_e, { text, ms, error, micError, turn }) => {
   if (error) log(`stt: ${error}`);
-  if (micError) { listening = false; clearTimeout(takeOverTimer); setInk(false); toOverlays('ink-clear'); return showHint(micHint(micError) || 'mic unavailable: tray > Open log', 2500, true); }
+  if (micError) { listening = false; clearTimeout(takeOverTimer); setInk(false); toOverlays('ink-clear'); return showHint(micHint(micError) || HINTS.noMic, 2500, true); }
   if (turn !== turnSeq) return; // a recording from before the latest press
-  if (!text) { toOverlays('ink-clear'); return mode === 'thinking' ? showHint(error ? 'mic or speech model not ready' : "didn't catch that", 2500, !!error) : null; }
+  if (!text) { toOverlays('ink-clear'); return mode === 'thinking' ? showHint(error ? HINTS.waking : HINTS.missed, 2500, !!error) : null; }
   log(`heard (${ms}ms): ${text}`);
   voiceStat = { turn, transcriptMs: ms, start: releasedAt || Date.now() - (ms || 0), category: categorize(text) };
   caption('user', text);
@@ -407,7 +414,7 @@ ipcMain.on('transcript', async (_e, { text, ms, error, micError, turn }) => {
     act.dispatch('reject'); endAct();
     if (skip) return offerNextTask('Okay, skipped.');
     taskQueue = [];
-    if (reply === 'reject') return say('okay, cancelled');
+    if (reply === 'reject') return say(HINTS.cancelled);
   }
   const level = levelCommand(text), newMode = level ? null : modeCommand(text);
   if (level) { toOverlays('ink-clear'); return voiceLevel(level); }
@@ -496,7 +503,7 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
       if (action?.kind === 'task' && agentFolderProblem()) { // kept, and offered again once a folder is chosen
         pendingTasks = [...(action.batch || [action]), ...taskQueue]; taskQueue = []; action = null;
         log(`agent task${pendingTasks.length > 1 ? 's' : ''} wait${pendingTasks.length > 1 ? '' : 's'} for a folder (${agentFolderProblem()}): ${pendingTasks.map(t => t.title).join(', ')}`);
-        speech = `${speech} Pick a folder for me to work in first.`.trim();
+        speech = `${speech} ${HINTS.folder}`.trim();
         openAgentCard();
       }
       if (action) offered = true;
@@ -530,7 +537,7 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
       const teaching = lesson.state === 'doing';
       if (teaching) lessonEvent('actionDone'); // Buddy did the lesson step: check it next
       endAct();
-      if (parser.done && !teaching) toEngine('speak', { text: parser.done, point: null, marks: [], turn });
+      if (parser.done && !teaching) { toEngine('speak', { text: parser.done, point: null, marks: [], turn }); chimeTurn = turn; } // the wrap-up, then the done earcon
     }
     if (mode.startsWith('teach-')) for (const t of lessonAnswer(mode, parser, !!cleanSpeech(r.text || parser.full || ''))) toEngine('speak', { text: t, point: null, marks: [], turn });
     if (!firstTurnDone && r.text?.trim()) { firstTurnDone = true; broadcast('first-turn', { text }); }
@@ -558,7 +565,7 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
 // with the same screenshots on the same turn. Agent tiers pick the model codex exec runs. Every pick is checked
 // against the plan's model list (brain.catalog), so fewer models just means a fallback.
 const TIER_SETTING = { quick: 'agentQuickModel', standard: 'agentStandardModel', deep: 'agentDeepModel' };
-const DEEP_TIMEOUT_MS = 120_000, DEEP_LIMIT_MS = 180_000, DEEP_FAIL = "I couldn't finish thinking that through.";
+const DEEP_TIMEOUT_MS = 120_000, DEEP_LIMIT_MS = 180_000, DEEP_FAIL = HINTS.deepFail;
 function brainFor(role, s = store.get()) {
   const chosen = role === 'talk' ? s.model : role === 'think' ? s.thinkModel : s[TIER_SETTING[role]];
   return pick(role, brain?.catalog, { chosen, fast: s.fast });
@@ -579,7 +586,7 @@ function refreshBrains() {
 }
 
 // deepWait: {turn, esc}: a deep answer is coming for this turn (esc: Escape is ours until it starts streaming).
-let deepWait = null;
+let deepWait = null, chimeTurn = null; // chimeTurn: the done earcon follows this turn's last phrase
 function escalate(text, screens, turn, turnMode, opts, deep, r) {
   log(`deep: ${r.model || brain.model} handed off after ${r.firstDeltaMs ?? '-'}ms, asking ${brainFor('think')?.model}`);
   log(`answer (handed off${deep.why ? `, why: ${deep.why}` : ''}): ${r.text}`); // the why stays in buddy.log (redacted on export), never in events
@@ -589,7 +596,7 @@ function escalate(text, screens, turn, turnMode, opts, deep, r) {
     if (deepWait?.turn !== turn) return;
     log('deep: cancelled by Esc');
     turnSeq++; endDeep(); brain.interrupt().catch(() => {});
-    toEngine('stop-speech'); toOverlays('ink-clear'); showHint('okay, stopped');
+    toEngine('stop-speech'); toOverlays('ink-clear'); showHint(HINTS.stopped);
   });
   toEngine('speak-end', { turn }); // the bridge plays out; its speech-done shows the 'deep' state
   if (mode !== 'speaking') setMode('deep');
@@ -634,8 +641,10 @@ ipcMain.on('seg-start', (_e, seg) => {
 ipcMain.on('speech-done', (_e, { turn } = {}) => {
   if (deepWait?.turn === turn && turn === turnSeq) { if (mode === 'speaking' || mode === 'thinking') setMode('deep'); return; } // the bridge is done; the deep answer is still coming
   if (turnStat?.turn === turn && turnStat.ended) flushTurnStat();
+  if (chimeTurn === turn) { chimeTurn = null; if (turn === turnSeq && !listening) earcon('done'); }
   if (turn !== turnSeq) return;
   if (act.state === 'proposed') awaitApproval();
+  if (['executing', 'settling', 'observing'].includes(act.state)) return; // Focus: the step already fired before its silent phrase ended
   if (listening) resumeMode = 'idle'; // finished while a new press is still unconfirmed
   else if (mode === 'speaking' || mode === 'thinking' || mode === 'deep') setMode('idle'); // 'thinking'/'deep': an answer with nothing to say
   else return;
@@ -666,15 +675,17 @@ ipcMain.on('engine-voices', (_e, voices) => { status.voices = voices; statusChan
 ipcMain.on('engine-error', (_e, { name, message }) => { status[name] = 'error'; log(`${name} failed: ${message}`); statusChanged(); });
 
 // ---------- computer use ----------
-// One action per answer, shown as a ghost and spoken. What happens next is the access level's call (policy.decide):
-// ask -> Enter or a spoken yes runs it; run-shown -> it runs SHOWN_MS after its sentence; block -> never.
+// One action per answer, said and done as one gesture (SPEC §9.6): as its phrase starts the buddy glides to the
+// target and it lights up. What happens next is the access level's call (policy.decide): ask -> the pill waits for
+// Enter or a spoken yes; run/run-shown -> it fires as the phrase lands, once the buddy has arrived (fireAt);
+// block -> never.
 // Then fresh screenshots and a MODE: act turn for the next step, up to ACT_MAX steps. Esc stops it all, in
 // every level. Ask once per task: a 'plan' action is approved once, then plan steps run shown.
-const ACT_MAX = 20, ACT_WAIT_MS = 60_000, SETTLE_MS = 700, SHOWN_MS = 600, FOCUS_MS = 1000;
+const ACT_MAX = 20, ACT_WAIT_MS = 60_000, SETTLE_MS = 700, FOCUS_MS = 1000, ARRIVE_LIMIT_MS = 1500;
 const META_KINDS = new Set(['plan', 'level']); // approvals of something else (a plan, a switch to Autopilot): always asked
 const RETRY_KINDS = new Set(['click', 'doubleclick', 'rightclick', 'type', 'key', 'scroll', 'drag']); // a failed one gets one more step
 const act = createActLoop({ maxSteps: ACT_MAX });
-let actTimer = null, enterArmTimer = null, actProposedAt = 0;
+let actTimer = null, enterArmTimer = null, arriveTimer = null, actProposedAt = 0, gestureSeq = 0, escHintShown = false;
 const ENTER_ARM_MS = 400;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -710,16 +721,24 @@ function proposeAction(a) {
   if (a.kind !== 'level') track('action', { outcome: 'proposed', kind: a.kind, decision: a.decision, risky: risk.risky, access: level });
   const { kind, label, x, y, x2, y2, notches, displayId } = a;
   const unasked = a.decision !== 'ask';
+  // The buddy flies to a pointed target and says when it has landed (flight-arrived); anything else is there already.
+  const flies = x != null && !['type', 'key', 'task', 'paste', 'copy', 'plan', 'level'].includes(kind) && !a.batch;
+  a.gid = ++gestureSeq; a.arrivedAt = flies ? null : Date.now(); a.spokenAt = null;
+  clearTimeout(arriveTimer);
+  if (flies) arriveTimer = setTimeout(() => arrived(a.gid, 'timeout'), ARRIVE_LIMIT_MS); // an overlay that never answers
   toOverlays('action-clear');
   if (kind === 'plan') overlays.get(displayId)?.win.webContents.send('plan-pending', { title: a.title, steps: a.steps });
   else if (a.batch) overlays.get(displayId)?.win.webContents.send('plan-pending', { title: label.replace(/:.*?(?= · in |$)/, ''), steps: a.batch.map(t => t.title) });
   else if (kind === 'paste' || kind === 'copy') showTextCard(a, unasked ? 'auto' : 'ask');
-  else overlays.get(displayId)?.win.webContents.send('action-pending', { kind, label: unasked ? `doing: ${label}` : label, text: pillText(a), auto: unasked, waits: a.decision === 'ask', risky: risk.risky, x, y, x2, y2, notches, displayId });
+  else overlays.get(displayId)?.win.webContents.send('action-pending', { id: a.gid, kind, label, text: pillText(a), auto: unasked, waits: a.decision === 'ask', risky: risk.risky, x, y, x2, y2, notches, displayId });
   // step dots under the face during an Autopilot or approved-plan loop
   if (!META_KINDS.has(kind) && (level === 'auto' || act.plan)) toOverlays('steps', { done: act.steps.length, total: act.plan ? Math.max(act.plan.steps.length, act.steps.length + 1) : act.steps.length + 1 });
-  shortcut('Escape', true, () => abortAct('esc', 'stopped'));
+  shortcut('Escape', true, () => abortAct('esc', HINTS.stopped));
   actProposedAt = Date.now();
+  if (unasked && level === 'auto' && kind !== 'task' && !a.batch && !escHintShown) { escHintShown = true; caption('buddy', HINTS.escStops, true); } // once per session
+  if (!unasked && !flies) earcon('approval'); // a card or a pill by the buddy: it is asking now
   pushState();
+  if (!flies) maybeFire();
   log(`action proposed: ${label} (step ${act.steps.length + 1}/${ACT_MAX}, ${level}: ${a.decision}${risk.risky ? `, risky: ${risk.why}` : ''}${a.step ? `, plan step ${a.step.n}/${a.step.total}` : ''})`);
 }
 
@@ -746,29 +765,41 @@ function showTextCard(a, state) {
 
 function awaitApproval() {
   if (!act.dispatch('spoken')) return;
-  shortcut('Escape', true, () => abortAct('esc', 'stopped'));
+  shortcut('Escape', true, () => abortAct('esc', HINTS.stopped));
   const a = act.action;
-  const typed = a.kind === 'type' ? ` · will type: "${a.text}"` : ''; // the whole text, not the ghost's 40 chars
-  if (a.decision !== 'ask') { // shown briefly, then it runs; Esc (or the hotkey) still stops it
-    caption('buddy', `doing: ${a.label} · Esc stops${typed}`);
-    clearTimeout(actTimer);
-    actTimer = setTimeout(() => { if (act.state === 'awaiting') approveAction('auto'); }, SHOWN_MS);
-    pushState();
-    return;
-  }
+  if (a.decision !== 'ask') { a.spokenAt = Date.now(); maybeFire(); pushState(); return; } // Esc (or the hotkey) still stops it
   // Enter is a system-wide hotkey while armed: armed after a beat, and disarmed by any other typing
   // (the user went back to work), after which only a spoken yes approves.
   clearTimeout(enterArmTimer);
   enterArmTimer = setTimeout(() => { if (act.state === 'awaiting') shortcut('Enter', true, () => approveAction('enter')); }, ENTER_ARM_MS);
-  const level = store.get().access;
-  const why = a.risk?.risky && (level === 'plan' || level === 'auto') ? `needs your OK (${a.risk.why}) · ` : '';
-  if (a.kind === 'plan') caption('buddy', `Enter to run this plan (${a.steps.length} step${a.steps.length === 1 ? '' : 's'}) · Esc to cancel`);
-  else if (a.batch) caption('buddy', `Enter to start these ${a.batch.length} agents · Esc to cancel`);
-  else if (a.kind === 'level') caption('buddy', `Enter to switch to ${a.name} · Esc to cancel`);
-  else caption('buddy', `${why}Enter to do it (Buddy holds Enter and Esc until you answer) · Esc to cancel${typed}`);
+  // The caption is the spoken question; the pill or card carries Enter/Esc. Long typing shows in full here only.
+  if (a.kind === 'type' && a.text.length > 40) caption('buddy', `Will type: "${a.text}"`, true);
   clearTimeout(actTimer);
-  actTimer = setTimeout(() => { if (act.state === 'awaiting') abortAct('no answer in 60 s', 'action cancelled'); }, ACT_WAIT_MS);
+  actTimer = setTimeout(() => { if (act.state === 'awaiting') abortAct('no answer in 60 s', HINTS.cancelled); }, ACT_WAIT_MS);
   pushState();
+}
+
+// The overlay's buddy landed on the action's target (or never said so in time): an asked pill appears with its
+// earcon; an unasked action may now fire.
+function arrived(id, how) {
+  const a = act.action;
+  if (!a || a.gid !== id || a.arrivedAt != null || !['proposed', 'awaiting'].includes(act.state)) return;
+  clearTimeout(arriveTimer);
+  a.arrivedAt = Date.now();
+  if (how === 'timeout') log('act: no flight-arrived from the overlay, going on');
+  if (a.decision === 'ask') earcon('approval');
+  maybeFire();
+}
+ipcMain.on('flight-arrived', (_e, { id } = {}) => arrived(id, 'overlay'));
+
+// An unasked action fires at fireAt(): as its phrase lands and a beat after the buddy has arrived.
+function maybeFire() {
+  const a = act.action;
+  if (!a || a.decision === 'ask' || !['proposed', 'awaiting'].includes(act.state)) return;
+  const at = fireAt({ speechDoneAt: a.spokenAt, arrivedAt: a.arrivedAt, voice: modeFor(store.get().mode).voice });
+  if (at == null) return;
+  clearTimeout(actTimer);
+  actTimer = setTimeout(() => { if (act.action === a && ['proposed', 'awaiting'].includes(act.state)) approveAction('auto'); }, Math.max(0, at - Date.now()));
 }
 
 // Any other key while awaiting (not Enter, Esc, a modifier or the push-to-talk hotkey) means the user is
@@ -782,7 +813,7 @@ function disarmEnterOnTyping(code) {
   enterArmTimer = null;
   shortcut('Enter', false);
   log('typing while awaiting: Enter no longer approves');
-  caption('buddy', 'Hold the hotkey and say yes to do it · Esc to cancel');
+  caption('buddy', HINTS.sayYes);
 }
 
 function runAction(a) {
@@ -810,7 +841,7 @@ async function guardedType(a) {
   const why = typeRefusal(focus, { label: a.label, goal: act.goal, text: a.text });
   if (!why) return a.kind === 'paste' ? pasteText({ clipboard, ClipboardItem, keys: input.keys, text: a.text }) : input.type(a.text);
   audit('action', { outcome: 'blocked', label: a.label, why, kind: a.kind, reason: focus?.isPassword ? 'password' : 'credential', access: store.get().access, risky: !!a.risk?.risky });
-  throw Object.assign(new Error(`refused to type: ${why}`), { hint: focus?.isPassword ? "I don't type into password fields" : "I don't type passwords or codes" });
+  throw Object.assign(new Error(`refused to type: ${why}`), { hint: focus?.isPassword ? HINTS.password : HINTS.secret });
 }
 
 async function approveAction(by) {
@@ -836,24 +867,24 @@ async function approveAction(by) {
     if (!refused) track('action', { outcome: 'failed', kind: a.kind, risky: !!a.risk?.risky, access: store.get().access });
     const again = /^failed/.test(act.steps.at(-1)?.result || ''); // a second failure in a row ends the loop
     if (refused || again || !RETRY_KINDS.has(a.kind)) {
-      if (act.state === 'executing') { taskQueue = []; act.dispatch('abort'); endAct(); showHint(err.hint || "couldn't do that", 2500, true); }
+      if (act.state === 'executing') { taskQueue = []; act.dispatch('abort'); endAct(); showHint(err.hint || HINTS.failed, 2500, true); }
       return;
     }
     failed = String(err.message || 'error').replace(/\s+/g, ' ').slice(0, 60);
   } finally {
-    if (escKey && act.active()) shortcut('Escape', true, () => abortAct('esc', 'stopped'));
+    if (escKey && act.active()) shortcut('Escape', true, () => abortAct('esc', HINTS.stopped));
   }
   if (!META_KINDS.has(a.kind)) sessionCount(a.kind === 'task' ? 'agents' : 'actions');
   if (!act.dispatch('executed', { result: failed ? `failed: ${failed}` : a.kind === 'task' ? 'agent started' : 'done' })) return; // stopped while it ran
   if (failed) { act.escalateNext = true; log('act: step failed, one more try on the thinker'); }
   if (a.kind === 'task') { // it runs in the background; a Dev mode batch offers its next task
     act.dispatch('settled'); act.dispatch('finish'); endAct(); setMode('idle');
-    caption('buddy', a.batch ? `agents: started ${a.batch.map(t => t.title).join(', ')}` : `agent: started ${a.title}`);
+    caption('buddy', a.batch ? `Started ${a.batch.length} agents.` : `Started the agent on ${a.title}.`);
     return offerNextTask();
   }
   if (a.kind === 'paste' || a.kind === 'copy') { // one-shot: nothing to look at afterwards (sending is the user's next ask)
     act.dispatch('settled'); act.dispatch('finish'); endAct(); setMode('idle');
-    return caption('buddy', a.kind === 'paste' ? 'pasted the draft · nothing was sent' : 'copied to the clipboard');
+    return caption('buddy', a.kind === 'paste' ? HINTS.pasted : HINTS.copied);
   }
   if (a.kind === 'level') { act.dispatch('settled'); act.dispatch('finish'); endAct(); setMode('idle'); return say(`${LEVEL_NAMES[a.to]} on. Esc stops me any time.`); }
   if (a.kind === 'plan') log(`plan approved: ${a.title} (${a.steps.length} steps)`);
@@ -871,7 +902,7 @@ async function approveAction(by) {
 
 // Shortcuts off and the ghost gone: on every way out of the loop.
 function endAct() {
-  clearTimeout(actTimer); clearTimeout(enterArmTimer); enterArmTimer = null;
+  clearTimeout(actTimer); clearTimeout(enterArmTimer); clearTimeout(arriveTimer); enterArmTimer = null;
   shortcut('Enter', false); shortcut('Escape', false);
   toOverlays('action-clear'); toOverlays('steps', null);
   if (lesson.state === 'doing') lessonEvent('actionCancelled'); // stopped before it finished the step
@@ -1147,7 +1178,7 @@ function onAgentUpdate(u) {
     caption('buddy', `agent: ${u.last}`);
   }
   if (u.status === 'done') agentNews.push(`Agent finished ${u.title}. ${firstSentences(u.summary)}`.trim());
-  if (u.status === 'failed') agentNews.push(`the agent couldn't finish ${u.title}`);
+  if (u.status === 'failed') agentNews.push(`The agent couldn't finish ${u.title}.`);
   flushAgentNews();
 }
 
@@ -1162,7 +1193,9 @@ function agentHandoff(u) {
 // Speaks the next finished-agent line once Buddy is free (not listening, thinking, speaking or acting).
 function flushAgentNews() {
   if (!agentNews.length || !engineHello || mode !== 'idle' || listening || act.active()) return;
-  say(agentNews.shift());
+  const line = agentNews.shift();
+  say(line);
+  if (line.startsWith('Agent finished')) chimeTurn = turnSeq; // after the announcement, the done earcon
 }
 
 ipcMain.handle('agents:list', () => agents.list());
@@ -1447,7 +1480,7 @@ function onSettingsChange(keys, s) {
     lastAccess = s.access;
     if (s.access === 'look') {
       const busy = act.active();
-      abortAct('look only', busy ? 'stopped: look only' : '');
+      abortAct('look only', busy ? 'Okay, I stopped. Look only is on.' : '');
       pendingTasks = null; // Look only never starts agents: not the ones waiting for a folder, not the queued ones
       const cancelled = agents.cancelQueued(), running = agents.list().filter(t => t.status === 'running').length;
       if (cancelled.length || running) {
@@ -1559,6 +1592,19 @@ async function runSelftest() {
   const turn = ++turnSeq, sttMs = result.voiceLoop?.sttMs || 0;
   beginTurnStat(turn, 'selftest', { start: t1 - sttMs, transcriptMs: sttMs, category: categorize(question) });
   const spoken = new Promise(res => { const done = (_e, d) => { if (d?.turn === turn) { ipcMain.removeListener('speech-done', done); res(); } }; ipcMain.on('speech-done', done); setTimeout(res, 30_000); });
+  // Barge-in (SPEC §9.6): 300 ms into the answer's first audio, duck it the way a raw press does, then stop it the
+  // way a confirmed press does; the engine logs how long the fade took.
+  const barge = new Promise(res => {
+    const onSeg = (_e, seg) => {
+      if (seg?.turn !== turn || !seg.audio) return;
+      ipcMain.removeListener('seg-start', onSeg);
+      setTimeout(() => toEngine('duck'), 300);
+      setTimeout(() => toEngine('stop-speech'), 360);
+    };
+    const onLog = (_e, m) => { const f = /speech faded out in (\d+)ms/.exec(m); if (f) { ipcMain.removeListener('log', onLog); res({ fadeMs: +f[1] }); } };
+    ipcMain.on('seg-start', onSeg); ipcMain.on('log', onLog);
+    setTimeout(() => { ipcMain.removeListener('seg-start', onSeg); ipcMain.removeListener('log', onLog); res({ fadeMs: null }); }, 40_000);
+  });
   const speak = s => toEngine('speak', { text: s.text, point: null, marks: [], turn });
   const r = await brain.ask({
     text: buildUserText(question, [], screens),
@@ -1573,7 +1619,9 @@ async function runSelftest() {
     points: segs.filter(s => s.point).length, marks: segs.reduce((n, s) => n + (s.marks?.length || 0), 0) });
   const turnStatRef = turnStat;
   toEngine('speak-end', { turn });
-  await spoken;
+  result.bargeIn = await Promise.race([barge, spoken.then(() => ({ fadeMs: null, why: 'speech ended before the stop' }))]);
+  if (!(result.bargeIn.fadeMs <= 120)) { result.ok = false; result.reason = `barge-in fade ${result.bargeIn.fadeMs ?? 'missing'} (want <= 120 ms)`; }
+  log(`selftest barge-in: ${result.bargeIn.fadeMs ?? '-'}ms fade`);
   if (turnStat === turnStatRef) flushTurnStat(); // speech-done normally did; either way read it back from disk
   result.turnEvent = eventLog.readRange(t1 - 1000, Date.now()).filter(e => e.type === 'turn').pop() || null;
   Object.assign(result, { model: brain.model, serviceTier: brain.serviceTier, firstTokenMs: r.firstDeltaMs, firstSpeakableMs: firstChunkMs, totalMs: r.totalMs, segments: segs.map(s => ({ ...s, mapped: s.point ? mapPoint(s.point, screens) : null, mappedMarks: s.marks.map(m => mapMark(m, screens)) })) });
@@ -1584,7 +1632,8 @@ async function runSelftest() {
   const out = path.join(OUT, 'selftest.json');
   fs.mkdirSync(path.dirname(out), { recursive: true });
   fs.writeFileSync(out, JSON.stringify(result, null, 2));
-  log(`selftest written to ${out}`);
+  log(`selftest written to ${out}${result.ok ? '' : ` (FAILED: ${result.reason})`}`);
+  if (!result.ok) return app.exit(1);
   if (process.env.BUDDY_SESSION_IDLE_MS) return log('selftest: waiting for the session to end'); // endSession quits
   app.quit();
 }

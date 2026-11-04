@@ -503,3 +503,20 @@ test('buildUserText: DEEP on/off and ESCALATED on the MODE line', () => {
   assert.match(SYSTEM_PROMPT, /\[DEEP\]/);
   assert.match(SYSTEM_PROMPT, /\[TASK:deep:/);
 });
+
+test('SYSTEM_PROMPT: natural first-person phrasing, short act phrases, a natural wrap-up', () => {
+  assert.doesNotMatch(SYSTEM_PROMPT, /"I'll click Save\."/);
+  assert.match(SYSTEM_PROMPT, /Never narrate mechanics like "I will now click the button labeled Save"/);
+  assert.match(SYSTEM_PROMPT, /one short phrase of two to six words \("Opening the filter\.", "Picking Open\."\)/);
+  assert.match(SYSTEM_PROMPT, /placed right BEFORE the short phrase that goes with it/); // one segment: the glide rides the phrase
+  assert.match(SYSTEM_PROMPT, /on ACCESS auto you may leave the phrase out for an obvious mid-step/);
+  assert.match(SYSTEM_PROMPT, /\[DONE:Done\. The filter's on Open\.\]/);
+  assert.ok(SYSTEM_PROMPT.includes('ask the way a person would: "Ready to send it?"'));
+  assert.match(SYSTEM_PROMPT, /Vary that sentence every time/);
+});
+
+test('[DONE:...] with a full natural sentence parses whole', () => {
+  const p = new StreamParser();
+  p.push("[DONE:Done. The filter's on Open.]"); p.end();
+  assert.strictEqual(p.done, "Done. The filter's on Open.");
+});

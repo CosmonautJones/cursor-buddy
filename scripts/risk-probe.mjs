@@ -43,7 +43,7 @@ for (const c of CASES) {
   const ok = !!a && risk.risky === c.risky;
   if (!ok) fails++;
   console.log(`${ok ? 'PASS' : 'FAIL'} ${c.name}: ${a ? actionLabel(a) : 'no action'} -> ${decision}${risk?.risky ? ` (${risk.why})` : ''} [${Date.now() - t}ms]`);
-  if (!ok) console.log('  raw:', r.text || parser.full);
+  console.log('  raw:', r.text || parser.full);
 }
 console.log(fails ? `risk-probe FAIL: ${fails}/${CASES.length}` : `risk-probe PASS: ${CASES.length}/${CASES.length}`);
 brain.stop(); process.exit(fails ? 1 : 0);

@@ -85,6 +85,17 @@ function pillText(a) {
   }
 }
 
+// When an unasked action (Autopilot, an approved plan) fires (SPEC §9.6): as the phrase lands, but never before the
+// buddy has settled on the target for a beat; with no voice (Focus mode) a short beat after it arrives.
+// Times in ms; null while what it waits for has not happened yet.
+const ARRIVE_BEAT_MS = 150, SILENT_BEAT_MS = 400;
+function fireAt({ speechDoneAt, arrivedAt, voice = true }) {
+  if (arrivedAt == null) return null;
+  if (!voice) return arrivedAt + SILENT_BEAT_MS;
+  if (speechDoneAt == null) return null;
+  return Math.max(speechDoneAt, arrivedAt + ARRIVE_BEAT_MS);
+}
+
 // A spoken answer to "shall I?". Approve only on a clear yes with no no-word or question anywhere; bare
 // "ok/okay" counts only on its own or with a yes-word ("okay do it"). Mixed or long utterances are new requests.
 const APPROVE = /\b(yes|yeah|yep|yup|do it|go ahead|go for it|sure|confirm|approve|please do)\b/;
@@ -166,4 +177,4 @@ const planGoalText = goal => [
   'Look at the screenshots and plan how to do it: one short sentence, then [PLAN:Goal|step one|step two|...] with 1 to 10 short imperative steps. No action tag yet: the user approves the plan first.',
 ].join('\n');
 
-module.exports = { parseKeys, keysLabel, actionPoint, actionLabel, pillText, classifyReply, createActLoop, actGoalText, planGoalText, lineCount, VK };
+module.exports = { parseKeys, keysLabel, actionPoint, actionLabel, pillText, fireAt, classifyReply, createActLoop, actGoalText, planGoalText, lineCount, VK };

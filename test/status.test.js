@@ -8,27 +8,27 @@ const hint = patch => hintFor({ ...ready, ...patch }, {});
 test('hintFor: empty when everything is ready', () => assert.strictEqual(hint({}), ''));
 
 test('hintFor: codex states', () => {
-  assert.strictEqual(hint({ codex: 'not-installed' }), "Codex isn't installed: tray > Setup");
-  assert.strictEqual(hint({ codex: 'signed-out' }), 'sign in to Codex: tray > Setup');
-  assert.strictEqual(hint({ codex: 'restarting' }), 'reconnecting to Codex…');
-  assert.strictEqual(hint({ codex: 'starting' }), 'starting Codex…');
+  assert.strictEqual(hint({ codex: 'not-installed' }), "Codex isn't installed. Open Setup in the tray.");
+  assert.strictEqual(hint({ codex: 'signed-out' }), 'Sign in to Codex from Setup in the tray.');
+  assert.strictEqual(hint({ codex: 'restarting' }), 'Reconnecting to Codex…');
+  assert.strictEqual(hint({ codex: 'starting' }), 'Starting Codex…');
 });
 
 test('hintFor: codex problems win over speech warm-up', () => {
-  assert.strictEqual(hint({ codex: 'signed-out', stt: 'downloading', sttPct: 10 }), 'sign in to Codex: tray > Setup');
+  assert.strictEqual(hint({ codex: 'signed-out', stt: 'downloading', sttPct: 10 }), 'Sign in to Codex from Setup in the tray.');
 });
 
 test('hintFor: speech models', () => {
-  assert.strictEqual(hint({ stt: 'downloading', sttPct: 42 }), 'warming up ears 42%');
-  assert.strictEqual(hint({ tts: 'downloading', ttsPct: 42 }), 'warming up voice 42%');
-  assert.strictEqual(hint({ stt: 'loading', sttPct: 0 }), 'warming up ears 0%');
-  assert.strictEqual(hint({ tts: 'error' }), 'speech model failed: tray > Open log');
-  assert.strictEqual(hint({ stt: 'error', tts: 'downloading' }), 'speech model failed: tray > Open log');
+  assert.strictEqual(hint({ stt: 'downloading', sttPct: 42 }), 'Still waking up… 42%');
+  assert.strictEqual(hint({ tts: 'downloading', ttsPct: 42 }), 'Still waking up… 42%');
+  assert.strictEqual(hint({ stt: 'loading', sttPct: 0 }), 'Still waking up… 0%');
+  assert.strictEqual(hint({ tts: 'error' }), 'My speech model failed. See the log.');
+  assert.strictEqual(hint({ stt: 'error', tts: 'downloading' }), 'My speech model failed. See the log.');
 });
 
 test('micHint tells blocked and missing mics apart', () => {
-  assert.strictEqual(micHint('NotAllowedError'), 'mic blocked: Windows Settings > Privacy > Microphone');
-  assert.strictEqual(micHint('NotFoundError'), 'no microphone found');
+  assert.strictEqual(micHint('NotAllowedError'), 'Windows is blocking the mic (Privacy settings).');
+  assert.strictEqual(micHint('NotFoundError'), "I can't find a microphone.");
   assert.strictEqual(micHint('NotReadableError'), '');
 });
 
@@ -37,8 +37,8 @@ test('turnFailureHint gives a short reason', () => {
   assert.match(turnFailureHint({ info: 'unauthorized', message: 'x' }), /signed out/);
   assert.match(turnFailureHint({ info: 'usageLimitExceeded', message: 'x' }), /rate limited/);
   assert.match(turnFailureHint({ message: "You've hit your usage limit" }), /rate limited/);
-  assert.match(turnFailureHint({ code: 'TIMEOUT', message: 'turn/start timed out' }), /timed out/);
-  assert.strictEqual(turnFailureHint(new Error('boom')), 'Codex error, see tray > Open log');
+  assert.match(turnFailureHint({ code: 'TIMEOUT', message: 'turn/start timed out' }), /took too long/);
+  assert.strictEqual(turnFailureHint(new Error('boom')), 'Something went wrong. The log has details.');
 });
 
 const { usageLine, panelBounds } = require('../src/status');
@@ -80,4 +80,28 @@ test('windowMaterial: mica on Windows 11 22H2+ outside snapshots, else none', ()
   assert.strictEqual(windowMaterial('win32', '10.0.26300', true), 'none'); // --snapshot shows the solid fallback
   assert.strictEqual(windowMaterial('linux', '6.8.0', false), 'none');
   assert.strictEqual(windowMaterial('win32', '', false), 'none');
+});
+
+const { HINTS, waitingHint } = require('../src/status');
+test('HINTS: short, human, no key soup', () => {
+  const ready = { codex: 'ready', stt: 'ready', tts: 'ready' };
+  const all = [...Object.values(HINTS),
+    ...['not-installed', 'signed-out', 'starting', 'restarting', 'error'].map(codex => hintFor({ ...ready, codex })),
+    hintFor({ ...ready, stt: 'downloading', sttPct: 100 }), hintFor({ ...ready, tts: 'error' }),
+    micHint('NotAllowedError'), micHint('NotFoundError'),
+    ...[{ code: 'NOT_SIGNED_IN' }, { info: 'usageLimitExceeded' }, { code: 'TIMEOUT' }, {}].map(turnFailureHint)];
+  for (const h of all) {
+    assert.ok(h.length <= 48, `${h} (${h.length})`);
+    assert.ok(!h.includes('·'), h);
+    assert.match(h, /^[A-Z]/, h);
+  }
+  for (const k of ['missed', 'tooLong', 'stopped', 'cancelled', 'noMic', 'waking', 'password', 'secret', 'deepFail', 'folder']) assert.ok(HINTS[k], k);
+});
+
+test('waitingHint: warm-up and connecting clear on their own, problems do not', () => {
+  assert.ok(waitingHint(hintFor({ codex: 'ready', stt: 'loading', tts: 'ready' })));
+  assert.ok(waitingHint(hintFor({ codex: 'starting', stt: 'ready', tts: 'ready' })));
+  assert.ok(waitingHint(hintFor({ codex: 'restarting', stt: 'ready', tts: 'ready' })));
+  assert.ok(!waitingHint(hintFor({ codex: 'signed-out', stt: 'ready', tts: 'ready' })));
+  assert.ok(!waitingHint(HINTS.missed));
 });

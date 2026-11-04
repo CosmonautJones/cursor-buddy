@@ -2,23 +2,44 @@
 // codex: starting | ready | restarting | signed-out | not-installed | error
 // stt/tts: loading | downloading | ready | error
 
+// Every short line the overlay shows or says outside a model turn (SPEC §9.6): human, one sentence, no key soup.
+const HINTS = {
+  missed: 'Sorry, I missed that.',
+  tooLong: 'That took too long. Try again?',
+  stopped: 'Okay, I stopped.',
+  cancelled: 'Okay, cancelled.',
+  noMic: "I can't hear your mic.",
+  waking: 'Still waking up…',
+  password: "I don't type into password fields.",
+  secret: "I don't type passwords or codes.",
+  deepFail: "I couldn't finish thinking that through.",
+  folder: 'Pick a folder for me to work in first.',
+  escStops: 'Esc stops me any time.',
+  failed: "I couldn't do that one.",
+  sayYes: 'Say yes to do it, or Esc to cancel.',
+  pasted: "Pasted the draft. Nothing's sent.",
+  copied: 'Copied to the clipboard.',
+};
+
 // What the overlay says when the hotkey is pressed but a turn can't run; '' when ready.
 function hintFor(status, _settings) {
   const c = status.codex;
-  if (c === 'not-installed') return "Codex isn't installed: tray > Setup";
-  if (c === 'signed-out') return 'sign in to Codex: tray > Setup';
-  if (c === 'starting') return 'starting Codex…';
-  if (c === 'restarting') return 'reconnecting to Codex…';
-  if (c === 'error') return 'Codex error: tray > Open log';
-  if (status.stt === 'error' || status.tts === 'error') return 'speech model failed: tray > Open log';
-  if (status.stt !== 'ready') return `warming up ears ${status.sttPct || 0}%`;
-  if (status.tts !== 'ready') return `warming up voice ${status.ttsPct || 0}%`;
+  if (c === 'not-installed') return "Codex isn't installed. Open Setup in the tray.";
+  if (c === 'signed-out') return 'Sign in to Codex from Setup in the tray.';
+  if (c === 'starting') return 'Starting Codex…';
+  if (c === 'restarting') return 'Reconnecting to Codex…';
+  if (c === 'error') return 'Codex hit a problem. The log has details.';
+  if (status.stt === 'error' || status.tts === 'error') return 'My speech model failed. See the log.';
+  if (status.stt !== 'ready') return `${HINTS.waking} ${status.sttPct || 0}%`;
+  if (status.tts !== 'ready') return `${HINTS.waking} ${status.ttsPct || 0}%`;
   return '';
 }
+// A hint that clears on its own (warming up, connecting), shown without the red 'blocked' disc.
+const waitingHint = h => h.startsWith(HINTS.waking) || /^(Starting|Reconnecting)\b/.test(h);
 
 function micHint(errorName) {
-  if (errorName === 'NotAllowedError') return 'mic blocked: Windows Settings > Privacy > Microphone';
-  if (errorName === 'NotFoundError') return 'no microphone found';
+  if (errorName === 'NotAllowedError') return 'Windows is blocking the mic (Privacy settings).';
+  if (errorName === 'NotFoundError') return "I can't find a microphone.";
   return '';
 }
 
@@ -26,10 +47,10 @@ function micHint(errorName) {
 function turnFailureHint(err) {
   const info = typeof err?.info === 'string' ? err.info : '';
   const msg = err?.message || '';
-  if (err?.code === 'NOT_SIGNED_IN' || info === 'unauthorized') return 'signed out of Codex: tray > Setup';
-  if (info === 'usageLimitExceeded' || info === 'rateLimitExceeded' || /rate.?limit|usage limit/i.test(msg)) return 'Codex is rate limited, try again later';
-  if (err?.code === 'TIMEOUT' || /timed out/i.test(msg)) return 'Codex timed out, try again';
-  return 'Codex error, see tray > Open log';
+  if (err?.code === 'NOT_SIGNED_IN' || info === 'unauthorized') return "You're signed out of Codex. Open Setup.";
+  if (info === 'usageLimitExceeded' || info === 'rateLimitExceeded' || /rate.?limit|usage limit/i.test(msg)) return 'Codex is rate limited. Try again later.';
+  if (err?.code === 'TIMEOUT' || /timed out/i.test(msg)) return HINTS.tooLong;
+  return 'Something went wrong. The log has details.';
 }
 
 // Plan usage from account/rateLimits/read, e.g. 'Plus plan: 12% of 5h, 40% of week'; '' when unknown.
@@ -81,4 +102,4 @@ function windowMaterial(platform, release, snapshot) {
   return platform === 'win32' && build >= 22621 && !snapshot ? 'mica' : 'none';
 }
 
-module.exports = { hintFor, micHint, turnFailureHint, usageLine, panelBounds, trayStatus, windowMaterial };
+module.exports = { HINTS, waitingHint, hintFor, micHint, turnFailureHint, usageLine, panelBounds, trayStatus, windowMaterial };

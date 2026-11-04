@@ -260,3 +260,17 @@ test('actionLabel: the deep tier shows on an agent approval, other tiers do not'
   assert.strictEqual(actionLabel({ kind: 'task', title: 'Refactor parser', tier: 'deep', folder: 'D:/w/proj' }), 'start agent: Refactor parser · deep · in proj');
   assert.strictEqual(actionLabel({ kind: 'task', title: 'Rename files', tier: 'quick' }), 'start agent: Rename files');
 });
+
+const { fireAt } = require('../src/actions');
+test('fireAt: an unasked action fires as its phrase lands, after the buddy settles', () => {
+  assert.strictEqual(fireAt({ speechDoneAt: 2000, arrivedAt: 1000 }), 2000); // speech is the later one
+  assert.strictEqual(fireAt({ speechDoneAt: 1000, arrivedAt: 950 }), 1100); // a beat after arrival
+  assert.strictEqual(fireAt({ speechDoneAt: null, arrivedAt: 1000 }), null); // still talking
+  assert.strictEqual(fireAt({ speechDoneAt: 1000, arrivedAt: null }), null); // still flying
+  assert.strictEqual(fireAt({ speechDoneAt: 1000, arrivedAt: 1000, voice: true }), 1150);
+});
+test('fireAt: with no voice (Focus) it waits only for the flight', () => {
+  assert.strictEqual(fireAt({ speechDoneAt: null, arrivedAt: 1000, voice: false }), 1400);
+  assert.strictEqual(fireAt({ speechDoneAt: 5000, arrivedAt: 1000, voice: false }), 1400);
+  assert.strictEqual(fireAt({ speechDoneAt: 5000, arrivedAt: null, voice: false }), null);
+});

@@ -1,4 +1,5 @@
 // Hidden engine window: microphone, local STT/TTS workers and gapless audio playback.
+import './earcons.js';
 const buddy = window.buddy;
 const log = (...a) => buddy.send('log', a.join(' '));
 
@@ -108,18 +109,48 @@ function cleanTranscript(t) {
 }
 
 // ---------- speech output ----------
+// Speech goes through one master gain, so barge-in is a fade, not a cut (SPEC §9.6): a raw press ducks it to 0.2,
+// a confirmed press fades it out over 80 ms and then stops it, a press too short to count brings it back.
 const out = new AudioContext();
-let gen = 0, queue = [], nextStart = 0, synthBusy = false, sources = new Set(), turnEnded = false, endTurn = 0, segId = 0, playing = 0;
+const master = out.createGain(); master.connect(out.destination);
+const DUCK = 0.2, DUCK_S = 0.06, FADE_S = 0.08, UNDUCK_S = 0.12;
+let gen = 0, queue = [], nextStart = 0, synthBusy = false, sources = new Set(), turnEnded = false, endTurn = 0, segId = 0, playing = 0, fadeUntil = 0;
+
+function rampTo(value, seconds) {
+  const t = out.currentTime, p = master.gain;
+  p.cancelScheduledValues(t); p.setValueAtTime(p.value, t); p.linearRampToValueAtTime(value, t + seconds);
+}
 
 buddy.on('speak', item => {
   queue.push({ ...item, id: ++segId, pcm: null, gen });
   pump();
 });
 buddy.on('speak-end', ({ turn } = {}) => { turnEnded = true; endTurn = turn; maybeDone(); });
+buddy.on('duck', () => { if (sources.size) rampTo(DUCK, DUCK_S); });
+buddy.on('unduck', () => rampTo(1, UNDUCK_S));
 buddy.on('stop-speech', () => {
-  gen++; queue = []; turnEnded = false; playing = 0;
-  for (const s of sources) { try { s.stop(); } catch {} }
-  sources.clear(); nextStart = 0;
+  gen++; queue = []; turnEnded = false; playing = 0; nextStart = 0;
+  const old = [...sources]; sources.clear();
+  if (!old.length) { rampTo(1, 0.005); return; }
+  const t0 = performance.now();
+  rampTo(0, FADE_S); fadeUntil = out.currentTime + FADE_S + 0.01; // new speech waits for the fade
+  setTimeout(() => {
+    for (const s of old) { try { s.stop(); } catch {} }
+    master.gain.cancelScheduledValues(out.currentTime); master.gain.setValueAtTime(1, out.currentTime);
+    log(`speech faded out in ${Math.round(performance.now() - t0)}ms`);
+  }, FADE_S * 1000);
+});
+
+// Earcons: their own quiet gain, never ducked; rendered once per name at the output rate.
+const earconGain = out.createGain(); earconGain.gain.value = 0.08; earconGain.connect(out.destination);
+const earcons = new Map();
+buddy.on('earcon', name => {
+  if (!earcons.has(name)) {
+    const pcm = globalThis.buddyEarcons.renderEarcon(name, out.sampleRate);
+    if (!pcm.length) return;
+    const b = out.createBuffer(1, pcm.length, out.sampleRate); b.copyToChannel(pcm, 0); earcons.set(name, b);
+  }
+  const src = out.createBufferSource(); src.buffer = earcons.get(name); src.connect(earconGain); src.start();
 });
 buddy.on('settings', s => { settings = { ...settings, ...s }; });
 
@@ -151,7 +182,7 @@ function pump() {
 function schedule() {
   while (queue.length && queue[0].pcm) {
     const item = queue.shift();
-    const startAt = Math.max(out.currentTime + 0.02, nextStart);
+    const startAt = Math.max(out.currentTime + 0.02, nextStart, fadeUntil);
     const myGen = gen;
     const fireStart = () => { if (myGen === gen) buddy.send('seg-start', { point: item.point, marks: item.marks, action: item.action, text: item.text, turn: item.turn, brain: item.brain, audio: item.pcm.length > 0 }); };
     if (!item.pcm.length) { // tags only, a failed synth or muted: still counts until its marks fire (and its silence ends)
@@ -165,7 +196,7 @@ function schedule() {
     const buf = out.createBuffer(1, item.pcm.length, item.rate);
     buf.copyToChannel(item.pcm, 0);
     const src = out.createBufferSource();
-    src.buffer = buf; src.connect(out.destination);
+    src.buffer = buf; src.connect(master);
     src.start(startAt);
     nextStart = startAt + buf.duration;
     sources.add(src); playing++;
@@ -200,7 +231,7 @@ buddy.on('preview', async ({ text }) => {
   const buf = out.createBuffer(1, audio.pcm.length, audio.rate);
   buf.copyToChannel(audio.pcm, 0);
   const src = out.createBufferSource();
-  src.buffer = buf; src.connect(out.destination);
+  src.buffer = buf; src.connect(master);
   sources.add(src); src.onended = () => sources.delete(src);
   src.start();
   buddy.send('preview-done', { ms, seconds: +buf.duration.toFixed(2) });

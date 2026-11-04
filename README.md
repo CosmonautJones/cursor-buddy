@@ -133,6 +133,8 @@ Buddy is a chunky dark pointer with a thick white outline (the look of the Windo
 
 **Buddy style** (panel → Settings → Display): *Cursor* (default) or *ASCII*, which draws Buddy itself as a one-line figure on a dark plate: a small paper pointer (the hotspot) and the face. Near the right edge of a display the face pill moves to the other side of the pointer. Buddy glides to what it points at on a spring (about 380 ms, no bounce) and every label, pill, caption, card, tracker and strip is the same translucent dark plate (12 px corners, soft layered shadow, no colored stripes) that scales in gently and fades out. Captions come phrase by phrase: the phrase being spoken in full, the one before it dimmed, at most three lines, placed on the side of Buddy away from what it points at. During an Autopilot or approved-plan task a row of small dots under the face shows the steps (done filled, the current one ringed). With Windows' "reduce motion" setting or in Focus mode, flights become short fades and nothing breathes, shimmers or spins.
 
+**Sounds** (panel → Settings, on by default): tiny synthesized cues, very quiet: a soft rising pair when Buddy starts listening, a falling pair when it goes off to think, a gentle two-tone when it needs your OK, a soft major third when a task or an agent finishes, and a low muted double tick on an error. Never in Focus mode.
+
 ## 🖍️ Drawing on screen
 
 The model embeds visual tags in its answer. Each tag fires the moment Buddy *starts saying* the sentence it belongs to.
@@ -167,10 +169,10 @@ While you hold the hotkey, **left-drag anywhere** to circle, underline or scribb
 
 ## 🖱️ Letting Buddy do it
 
-Buddy explains and points by default, even for "how do I…" questions. It only acts when you ask it to ("do it for me", "click it", "fill this in"), and then **one action at a time**. At the default level, **Autopilot**, it just goes: each action is shown for about half a second, then runs, and only the risky step (see below) waits for you. At **Ask every action** you approve each one:
+Buddy explains and points by default, even for "how do I…" questions. It only acts when you ask it to ("do it for me", "click it", "fill this in"), and then **one action at a time**. Saying and doing are one gesture: as Buddy says a short phrase ("Opening the filter."), it glides to the target and lights it up, and the click lands as the phrase ends (a beat after Buddy arrives; in Focus mode, with no voice, a beat after it arrives). At the default level, **Autopilot**, it just goes, step after step, with small dots under the face for progress and one wrap-up at the end ("Done. The filter's on Open."), and only the risky step (see below) waits for you. The first time it acts on its own in a session the caption adds "Esc stops me any time." At **Ask every action** you approve each one:
 
-1. Buddy says what it's about to do ("Want me to open the status filter?"), **glides to the target** and gives it a soft blue highlight, with a pill in plain words like `Status filter` and the keycaps `Enter ✓` `Esc ✕` (keycaps only on a pill that is actually waiting for you; on Autopilot the pill just says what it's doing). A risky step gets a red ring, a small red dot and *needs your OK*. The pill never covers the target or Buddy, also in a screen corner.
-2. Press **Enter**, or hold the hotkey and say **"yes"** / "do it" / "go ahead" (a bare "okay" counts only on its own). Say "no", "wait" or "stop", or press **Esc**, to cancel. Anything else (a question, "yes but not that one") cancels and asks that instead. For TYPE the caption shows the whole text that will be typed.
+1. Buddy asks the way a person would ("Want me to open the status filter?", "Ready to send it?"), **glides to the target** and gives it a soft blue highlight, with a pill in plain words like `Status filter` and the keycaps `Enter ✓` `Esc ✕` (keycaps only on a pill that is actually waiting for you; on Autopilot the pill just says what it's doing). A risky step gets a red ring, a small red dot and *needs your OK*. The pill never covers the target or Buddy, also in a screen corner.
+2. Press **Enter**, or hold the hotkey and say **"yes"** / "do it" / "go ahead" (a bare "okay" counts only on its own). Say "no", "wait" or "stop", or press **Esc**, to cancel. Anything else (a question, "yes but not that one") cancels and asks that instead. When the text to type is longer than the pill shows, the caption shows all of it.
 3. Buddy clicks or types, waits a moment, takes fresh screenshots and proposes the next step, until it says it's done. It stops after 20 steps and asks before going on.
 
 | Tag | Action |
@@ -202,9 +204,9 @@ Pick one in the panel, the tray menu (**Access level ▸**) or by voice ("switch
 | Level | Screen actions | Agent tasks |
 |---|---|---|
 | **Look only** (gray ring) | never: Buddy explains and points instead | never |
-| **Ask every action** (blue) | ghost + Enter/"yes" for every step | asks before each start |
+| **Ask every action** (blue) | glide + highlight + Enter/"yes" for every step | asks before each start |
 | **Ask once per task** (violet double ring) | Buddy shows its plan as a numbered list; one Enter runs the whole task, each step shown briefly as it happens. If a step doesn't match the plan, or Buddy changes the plan, it pauses and asks again | asks before each start |
-| **Autopilot** (amber dashed ring, `AUTO`, default) | acts without asking, except the risky step; each action is shown for about half a second first | starts without asking, announced |
+| **Autopilot** (amber dashed ring, `AUTO`, default) | acts without asking, except the risky step; each action fires as its phrase lands, once Buddy has glided to it | starts without asking, announced |
 
 <p align="center"><img src="docs/img/plan-preview.png" alt="Ask once per task: the plan waiting for one Enter" width="640"></p>
 
@@ -350,7 +352,7 @@ The Welcome window walks through four steps, each with the same round status gly
 | Models pre-warmed | Whisper small.en and Kokoro-82M load on WebGPU at launch |
 | Parallel capture | Screenshots are taken while Whisper transcribes |
 | Fast defaults | `gpt-6-luna`, low reasoning effort, `priority` service tier; only hard questions go to a slower thinker |
-| Interruptible | Hold the hotkey again to cut off speech and the in-flight turn |
+| Interruptible | Press the hotkey while Buddy talks and its voice dips at once; hold it and the speech fades out in about 80 ms (logged as `speech faded out in Nms`) along with the in-flight turn and captions |
 
 ## 🏗️ Architecture
 

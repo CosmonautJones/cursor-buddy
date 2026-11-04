@@ -652,6 +652,7 @@ function draw(now) {
 function drawScene(now) {
   const dt = Math.min(500, now - (lastNow || now)); lastNow = now;
   update(now, dt);
+  if (target?.arriveId && (arrived() || calm())) { buddy.send('flight-arrived', { id: target.arriveId }); target.arriveId = null; } // main fires the action
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.globalAlpha = 1;
   g.clearRect(0, 0, innerWidth, innerHeight);
