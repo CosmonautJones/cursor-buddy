@@ -61,6 +61,11 @@ input[type=range] { width: 160px; }
 #history .u, #history .b { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 #history .u { color: var(--accent); }
 #history .empty { color: var(--muted); border: none; font-family: var(--font-mono); }
+#reminders { list-style: none; margin: var(--space-1) 0 0; padding: 0; }
+#reminders li { display: flex; align-items: center; gap: var(--space-2); border-top: 1px solid var(--line); padding: 3px 0; min-width: 0; }
+#reminders li:first-child { border-top: none; }
+#reminders .when { font-family: var(--font-mono); color: var(--accent); white-space: nowrap; }
+#reminders .what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #agent-folder, #vault-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #agent-folder.unset, #vault-path.unset { color: var(--muted); }
 .bad { color: var(--danger); }

@@ -40,6 +40,8 @@ function actionPoint(action, screens, dipToScreenPoint) {
   return from && to ? { ...from, to } : null;
 }
 
+const lineCount = text => (String(text || '') ? String(text).replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n').length : 0);
+
 // What the ghost pill and the log say: 'click Save', "type 'hello'", 'press Ctrl+S', 'scroll down 3'.
 function actionLabel(a) {
   const what = a.label || 'here';
@@ -51,6 +53,10 @@ function actionLabel(a) {
     case 'key': return `press ${keysLabel(a.keys)}`;
     case 'scroll': return `scroll ${a.notches < 0 ? 'up' : 'down'} ${Math.abs(a.notches)}`;
     case 'drag': return a.label ? `drag ${a.label}` : 'drag';
+    case 'paste': case 'copy': {
+      const n = lineCount(a.text);
+      return `${a.kind === 'paste' ? 'paste the draft' : 'copy the result'} (${n} line${n === 1 ? '' : 's'})`;
+    }
     case 'task': {
       const where = a.folder ? ` · in ${a.folder.replace(/[\\/]+$/, '').split(/[\\/]/).pop()}` : '';
       return a.batch ? `start ${a.batch.length} agents: ${a.batch.map(t => t.title).join(', ')}${where}` : `start agent: ${a.title}${where}`;
@@ -140,4 +146,4 @@ const planGoalText = goal => [
   'Look at the screenshots and plan how to do it: one short sentence, then [PLAN:Goal|step one|step two|...] with 1 to 10 short imperative steps. No action tag yet: the user approves the plan first.',
 ].join('\n');
 
-module.exports = { parseKeys, keysLabel, actionPoint, actionLabel, classifyReply, createActLoop, actGoalText, planGoalText, VK };
+module.exports = { parseKeys, keysLabel, actionPoint, actionLabel, classifyReply, createActLoop, actGoalText, planGoalText, lineCount, VK };

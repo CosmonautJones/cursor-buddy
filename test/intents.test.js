@@ -1,0 +1,94 @@
+const test = require('node:test');
+const assert = require('node:assert');
+const I = require('../src/intents');
+
+// Wednesday 2026-11-04 14:05:00 local time.
+const NOW = new Date(2026, 10, 4, 14, 5, 0).getTime();
+const local = (d, h, m = 0) => new Date(2026, 10, d, h, m, 0).getTime();
+const r = text => I.reminderIntent(text, NOW);
+
+test('reminderIntent: durations, before or after the text', () => {
+  assert.deepStrictEqual(r('Remind me in 20 minutes to call Sam.'), { at: NOW + 20 * 60_000, text: 'call Sam' });
+  assert.deepStrictEqual(r('remind me to call Sam in 20 minutes'), { at: NOW + 20 * 60_000, text: 'call Sam' });
+  assert.deepStrictEqual(r('remind me in an hour to stretch'), { at: NOW + 3_600_000, text: 'stretch' });
+  assert.deepStrictEqual(r('remind me in 2 hours to check the oven'), { at: NOW + 7_200_000, text: 'check the oven' });
+  assert.deepStrictEqual(r('remind me in half an hour to move the car'), { at: NOW + 1_800_000, text: 'move the car' });
+  assert.deepStrictEqual(r('remind me in five minutes to drink water'), { at: NOW + 300_000, text: 'drink water' });
+  assert.deepStrictEqual(r('remind me in 1 hour and 30 minutes to leave'), { at: NOW + 5_400_000, text: 'leave' });
+  assert.deepStrictEqual(r('remind me in 30 seconds to test this'), { at: NOW + 30_000, text: 'test this' });
+  assert.deepStrictEqual(r('Hey Buddy, can you remind me in 10 minutes to text my mom?'), { at: NOW + 600_000, text: 'text your mom' });
+  assert.deepStrictEqual(r('set a reminder for 15 minutes to check the build'), { at: NOW + 900_000, text: 'check the build' });
+  assert.deepStrictEqual(r('remind me in 20 minutes'), { at: NOW + 1_200_000, text: 'reminder' });
+});
+
+test('reminderIntent: clock times; past ones roll to tomorrow; no am/pm means the next one to come', () => {
+  assert.strictEqual(r('remind me at 3pm to call Sam').at, local(4, 15));
+  assert.strictEqual(r('remind me at 3 p.m. to call Sam').text, 'call Sam');
+  assert.strictEqual(r('remind me at 3:30 to call Sam').at, local(4, 15, 30)); // 3:30 am is past, 15:30 is next
+  assert.strictEqual(r('remind me at 15:30 to call Sam').at, local(4, 15, 30));
+  assert.strictEqual(r('remind me at 9am to call Sam').at, local(5, 9)); // past today -> tomorrow
+  assert.strictEqual(r('remind me at 2:00 to call Sam').at, local(5, 14)); // 2:00 and 14:00 have passed: tomorrow, 1-6 read as pm
+  assert.strictEqual(r('remind me at 13:00 to eat').at, local(5, 13));
+  assert.strictEqual(r('remind me at noon to eat').at, local(5, 12));
+  assert.strictEqual(r('remind me tonight at 8 to call mom').at, local(4, 20));
+  assert.deepStrictEqual(r('remind me tomorrow at 9 to pay rent'), { at: local(5, 9), text: 'pay rent' });
+  assert.strictEqual(r('remind me tomorrow at 5 to pay rent').at, local(5, 17));
+  assert.strictEqual(r('remind me tomorrow at 7:45 am to stretch').at, local(5, 7, 45));
+  assert.deepStrictEqual(r('remind me tomorrow to call the bank'), { at: local(5, 9), text: 'call the bank' });
+  assert.strictEqual(r('remind me to call Sam at 3 o\'clock').at, local(4, 15));
+});
+
+test('reminderIntent: timers', () => {
+  assert.deepStrictEqual(r('set a timer for 10 minutes'), { at: NOW + 600_000, text: 'timer', timer: true });
+  assert.deepStrictEqual(r('Start a 5 minute timer.'), { at: NOW + 300_000, text: 'timer', timer: true });
+  assert.deepStrictEqual(r('timer for 90 seconds'), { at: NOW + 90_000, text: 'timer', timer: true });
+  assert.deepStrictEqual(r('set a 25-minute timer'), { at: NOW + 1_500_000, text: 'timer', timer: true });
+});
+
+test('reminderIntent: not reminders -> null', () => {
+  for (const t of ['remind me how to export this', 'remind me what I did yesterday', 'set a timer', 'what time is it', 'can you remind me', 'click the reminder button', 'remind me at 25:00 to x', 'remind me at 13pm to x', '']) {
+    assert.strictEqual(r(t), null, t);
+  }
+});
+
+test('cancelReminderIntent', () => {
+  for (const t of ['cancel my reminder', 'Cancel the timer.', 'never mind the reminder', 'okay, delete my next reminder', 'stop the timer please']) assert.strictEqual(I.cancelReminderIntent(t), true, t);
+  for (const t of ['cancel', 'cancel the order', 'remind me to cancel my reminder later', 'what reminders do I have']) assert.strictEqual(I.cancelReminderIntent(t), false, t);
+});
+
+test('reminderSpeech and reminderLine', () => {
+  assert.strictEqual(I.reminderSpeech({ at: local(4, 15, 20), text: 'call Sam' }, NOW), "Okay, at 3:20 PM I'll remind you to call Sam.");
+  assert.strictEqual(I.reminderSpeech({ at: local(5, 9), text: 'pay rent' }, NOW), "Okay, tomorrow at 9:00 AM I'll remind you to pay rent.");
+  assert.strictEqual(I.reminderSpeech({ at: NOW + 600_000, text: 'timer', timer: true }, NOW), 'Okay, timer set for 10 minutes.');
+  assert.strictEqual(I.reminderSpeech({ at: NOW + 5_400_000, text: 'timer', timer: true }, NOW), 'Okay, timer set for 1 hour 30 minutes.');
+  assert.strictEqual(I.reminderLine({ text: 'call Sam' }, false), 'Reminder: call Sam.');
+  assert.strictEqual(I.reminderLine({ text: 'call Sam' }, true), 'Reminder, missed earlier: call Sam.');
+  assert.strictEqual(I.reminderLine({ text: 'timer', timer: true }, false), 'Your timer is done.');
+});
+
+test('clipboardIntent, summarizeIntent, replyIntent', () => {
+  for (const t of ['clean up what I copied', 'Clean up what I copied as a markdown table.', "fix the text in my clipboard", "turn what I've copied into bullet points"]) assert.strictEqual(I.clipboardIntent(t), true, t);
+  for (const t of ['copy this for me', 'what is this', 'summarize this page']) assert.strictEqual(I.clipboardIntent(t), false, t);
+  for (const t of ['summarize this', "Summarise what's on screen", 'sum this up', "what's this article about?", 'give me the gist', 'tl;dr']) assert.strictEqual(I.summarizeIntent(t), true, t);
+  for (const t of ['summarize what I copied', 'what is this button']) assert.strictEqual(I.summarizeIntent(t), false, t);
+  for (const t of ["draft a reply saying I'll be there", 'write a response to this email', 'reply to him that the meeting moved', 'Reply saying thanks', 'compose an email to Dana']) assert.strictEqual(I.replyIntent(t), true, t);
+  for (const t of ['what does this email say', 'click reply', 'send it']) assert.strictEqual(I.replyIntent(t), false, t);
+});
+
+test('recallIntent: yesterday, last week, a weekday', () => {
+  const q = t => I.recallIntent(t, NOW);
+  assert.deepStrictEqual(q('What was I doing yesterday?'), { fromDate: '2026-11-03', toDate: '2026-11-03', label: 'yesterday' });
+  assert.deepStrictEqual(q('what did I work on last week'), { fromDate: '2026-10-28', toDate: '2026-11-03', label: 'last week' });
+  assert.deepStrictEqual(q('what was I up to on Monday'), { fromDate: '2026-11-02', toDate: '2026-11-02', label: 'on Monday' });
+  assert.deepStrictEqual(q('what did I do on Wednesday'), { fromDate: '2026-10-28', toDate: '2026-10-28', label: 'on Wednesday' }); // today is Wednesday: last week's
+  assert.deepStrictEqual(q('remind me what I did yesterday'), { fromDate: '2026-11-03', toDate: '2026-11-03', label: 'yesterday' });
+  assert.deepStrictEqual(q('what was I working on this morning'), { fromDate: '2026-11-04', toDate: '2026-11-04', label: 'today' });
+  for (const t of ['what was I doing', 'what is this yesterday thing', 'what happened yesterday in the news', 'I was doing fine yesterday']) assert.strictEqual(q(t), null, t);
+});
+
+test('durationMs', () => {
+  assert.strictEqual(I.durationMs('2 hours and 15 minutes'), 8_100_000);
+  assert.strictEqual(I.durationMs('1.5 hours'), 5_400_000);
+  assert.strictEqual(I.durationMs('an hour and a half'), 5_400_000);
+  assert.strictEqual(I.durationMs('a couple of minutes'), 120_000);
+});

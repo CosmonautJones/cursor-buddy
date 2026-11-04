@@ -124,6 +124,17 @@ window.setTasks = list => { tasks = list; renderTasks(); };
 window.expandTask = id => { expanded.add(id); renderTasks(); };
 setInterval(() => { if (tasks.some(t => t.status === 'running')) renderTasks(); }, 1000);
 
+// Upcoming reminders and timers, soonest first, each with Cancel.
+const whenText = at => { const d = new Date(at), today = new Date().toDateString() === d.toDateString(); return `${today ? '' : `${d.toLocaleDateString(undefined, { weekday: 'short' })} `}${d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`; };
+function renderReminders(list) {
+  $('reminders-card').hidden = !list.length;
+  $('reminders').replaceChildren(...list.map(r => {
+    const li = el('li');
+    li.append(el('span', 'when', whenText(r.at)), Object.assign(el('span', 'what', r.timer ? 'timer' : r.text), { title: r.text }), taskButton('Cancel', () => buddy.invoke('reminders:cancel', r.id).then(renderReminders)));
+    return li;
+  }));
+}
+
 // The current lesson's checklist: done steps ticked, the current one highlighted.
 function renderLesson(l) {
   $('lesson').hidden = !l;
@@ -264,9 +275,10 @@ buddy.on('settings', s => { settings = s; renderSettings(); });
 buddy.on('history', renderHistory);
 buddy.on('agents', list => { tasks = list; renderTasks(); });
 buddy.on('lesson', renderLesson);
+buddy.on('reminders', renderReminders);
 // Buddy needs a folder before it can start an agent: bring the Agent card (Tasks tab) into view.
 buddy.on('panel-tab', showTab);
 buddy.on('panel-focus', id => { const el = $(id); if (!el) return; showTab(el.closest('.tab').id.slice(4)); el.scrollIntoView({ block: 'nearest' }); el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 2500); });
-Promise.all([buddy.invoke('settings:get'), buddy.invoke('status:get'), buddy.invoke('history:get'), buddy.invoke('agents:list'), buddy.invoke('lesson:get')]).then(([s, st, h, a, l]) => {
-  settings = s; status = st; tasks = a; renderSettings(); renderHistory(h); renderTasks(); renderLesson(l);
+Promise.all([buddy.invoke('settings:get'), buddy.invoke('status:get'), buddy.invoke('history:get'), buddy.invoke('agents:list'), buddy.invoke('lesson:get'), buddy.invoke('reminders:list')]).then(([s, st, h, a, l, rem]) => {
+  settings = s; status = st; tasks = a; renderSettings(); renderHistory(h); renderTasks(); renderLesson(l); renderReminders(rem);
 });

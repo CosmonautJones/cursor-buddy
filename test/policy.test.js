@@ -114,3 +114,14 @@ test('splitTasks: Ask once per task batches the safe tasks; risky ones and other
   assert.deepStrictEqual(splitTasks([], 'ask'), { first: null, rest: [] });
   assert.strictEqual(tasks.length, 3); // input untouched
 });
+
+test('riskOf: copy is never risky; paste only when the model flags it; decide keeps copy asking unless auto', () => {
+  assert.deepStrictEqual(riskOf({ kind: 'copy', text: 'delete all; send it', risky: true }, 'send this'), { risky: false, why: '' });
+  assert.deepStrictEqual(riskOf({ kind: 'paste', text: "I'll reply and send the order" }, 'draft a reply'), { risky: false, why: '' });
+  assert.deepStrictEqual(riskOf({ kind: 'paste', text: 'x', risky: true }), { risky: true, why: 'flagged by the model' });
+  assert.strictEqual(riskOf({ kind: 'click', label: 'Send' }, 'draft a reply').risky, true); // sending stays risky
+  assert.strictEqual(decide({ level: 'ask', kind: 'copy' }), 'ask');
+  assert.strictEqual(decide({ level: 'plan', kind: 'copy' }), 'ask');
+  assert.strictEqual(decide({ level: 'auto', kind: 'copy' }), 'run-shown');
+  assert.strictEqual(decide({ level: 'look', kind: 'paste' }), 'block');
+});

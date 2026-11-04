@@ -7,15 +7,17 @@
 // overlay, the Enter shortcut is swallowed only while registered, and a scripted act loop runs only
 // after an injected Enter. Then the access-level guardrails with the same helper: typing into a password
 // field is refused through UI Automation, an Autopilot loop runs with no Enter, a risky [CLICK!] still waits
-// for Enter, Esc during an Autopilot loop stops it before the next step, and Look only runs nothing.
+// for Enter, Esc during an Autopilot loop stops it before the next step, and Look only runs nothing. Then the
+// everyday helpers: an approved [DRAFT] pastes into the textarea and the clipboard comes back; a paste into the
+// password field is refused.
 // MOVES THE REAL MOUSE AND TYPES for about 25 seconds.
 // Run: npx electron scripts/inject-check/main.js  -> test-results/inject-check.json (exit 0 when all true)
-const { app, BrowserWindow, screen, ipcMain, desktopCapturer, nativeImage, globalShortcut } = require('electron');
+const { app, BrowserWindow, screen, ipcMain, desktopCapturer, nativeImage, globalShortcut, clipboard, ClipboardItem } = require('electron');
 const path = require('node:path'), fs = require('node:fs');
 const { uIOhook, UiohookKey } = require('uiohook-napi');
 const { createHotkey } = require('../../src/hotkey');
 const { pathLength, strokeToImage, inkThumbnail } = require('../../src/ink');
-const { createInput } = require('../../src/input');
+const { createInput, pasteText } = require('../../src/input');
 const { actionPoint, actionLabel, createActLoop } = require('../../src/actions');
 const { StreamParser } = require('../../src/prompt');
 const { decide, riskOf, stepMatches, typeRefusal } = require('../../src/policy');
@@ -35,7 +37,15 @@ function finish(code) {
 }
 setTimeout(() => { result.error = 'timed out'; finish(2); }, 120_000);
 
-const input = createInput({ log: m => console.log(`[input] ${m}`) });
+// Keystrokes only ever go to the scratch target: if another window has the foreground (Windows can refuse to
+// hand it over, and then clicks and keys would land in the user's own app), typing throws and the run stops.
+const rawInput = createInput({ log: m => console.log(`[input] ${m}`) });
+let targetHwnd = null;
+async function mustBeTarget() {
+  const fg = await rawInput.fg();
+  if (targetHwnd == null || fg !== targetHwnd) throw new Error(`the scratch target is not the foreground window (${fg}), refusing to send keys`);
+}
+const input = { ...rawInput, type: async t => { await mustBeTarget(); return rawInput.type(t); }, keys: async v => { await mustBeTarget(); return rawInput.keys(v); }, stop: rawInput.stop };
 
 app.whenReady().then(async () => {
   try {
@@ -45,6 +55,7 @@ app.whenReady().then(async () => {
     const target = new BrowserWindow({ x: B.x + 160, y: B.y + 140, width: 960, height: 660, show: false, title: 'inject-check target' });
     target.setMenu(null);
     await target.loadFile(path.join(__dirname, 'target.html'));
+    target.setAlwaysOnTop(true); // above the user's windows, so clicks meant for it can't land in their apps
     target.show(); target.focus();
 
     // The overlay exactly as createOverlays makes it.
@@ -83,8 +94,10 @@ app.whenReady().then(async () => {
     await sleep(300);
     await target.webContents.executeJavaScript('reset()');
     const fgBefore = (await send({ op: 'fg' })).hwnd;
-    const targetHwnd = Number(target.getNativeWindowHandle().readBigUInt64LE());
+    targetHwnd = Number(target.getNativeWindowHandle().readBigUInt64LE());
     result.info.targetIsForeground = fgBefore === targetHwnd;
+    if (!result.info.targetIsForeground) throw new Error('the scratch target did not become the foreground window; stopped before sending any keys');
+    target.setAlwaysOnTop(false); overlay.moveTop(); // foreground now; the overlay must stay above it, as over any app
 
     // Ink on, hold Ctrl+Alt, left-drag a circle over the paragraph text, release.
     setInk(true);
@@ -265,12 +278,12 @@ async function computerUse({ target, overlay, display }) {
   result.checks.shortcutsReleased = !globalShortcut.isRegistered('Enter') && !globalShortcut.isRegistered('Escape');
 
   // ---------- access levels and guardrails (v0.4 Task 1) ----------
-  // TYPE goes through the same guard as main's guardedType: UI Automation first, credential words as the fallback.
+  // TYPE and paste go through the same guard as main's guardedType: UI Automation first, credential words as the fallback.
   const guardedType = async (a, goal) => {
     const focus = await input.focus(1000).catch(() => null);
     const why = typeRefusal(focus, { label: a.label, goal, text: a.text });
     if (why) throw Object.assign(new Error(`refused: ${why}`), { focus });
-    return input.type(a.text);
+    return a.kind === 'paste' ? pasteText({ clipboard, ClipboardItem, keys: input.keys, text: a.text }) : input.type(a.text);
   };
   const pwImg = img(R.pw.x, R.pw.y);
   await run(at('click', R.pw)); await sleep(250);
@@ -313,7 +326,7 @@ async function computerUse({ target, overlay, display }) {
         await approved;
       } else await sleep(600);
       if (!loop.dispatch('approve')) break;
-      if (a.kind === 'type') await guardedType(loop.action, goal); else await run(loop.action);
+      if (a.kind === 'type' || a.kind === 'paste') await guardedType(loop.action, goal); else await run(loop.action);
       executed++;
       loop.dispatch('executed');
       if (escAfter === executed) await input.keys([0x1B]);
@@ -353,4 +366,28 @@ async function computerUse({ target, overlay, display }) {
   result.info.lookOnly = { ...look, before: look0, after: look1 };
   result.checks.lookOnlyExecutesNothing = look.executed === 0 && look.trace.length === 3 && look.trace.every(t => t.endsWith(': block')) && look1.button === look0.button && look1.ta === look0.ta;
   result.checks.guardrailShortcutsReleased = !globalShortcut.isRegistered('Enter') && !globalShortcut.isRegistered('Escape');
+
+  // ---------- everyday helpers (v0.4 Task 6) ----------
+  // Ask every action: a two-line [DRAFT] waits for Enter (nothing pasted yet), then pastes into the focused
+  // textarea through the clipboard, which is restored afterwards.
+  const draft = "Hi Dana,\nI'll be there at 3 [see you\\].";
+  const want = "Hi Dana,\nI'll be there at 3 [see you].";
+  await clipboard.writeText('user clipboard before');
+  await js("ta.value = ''; 0");
+  await run(at('click', R.ta)); await sleep(200);
+  let pasteWait = null;
+  const paste = await levelLoop({ level: 'ask', goal: "draft a reply saying I'll be there", answers: [`Here's a draft. [DRAFT:${draft}]`, '[DONE:Pasted.]'], onAsk: async () => { pasteWait = await js('ta.value'); } });
+  await sleep(200);
+  result.info.paste = { ...paste, duringWait: pasteWait, value: await js('ta.value'), clipboardAfter: await clipboard.readText() };
+  result.checks.draftWaitsForEnter = paste.trace[0] === 'paste the draft (2 lines): ask' && pasteWait === '' && paste.enters === 1;
+  result.checks.draftPastedIntoTextarea = (await js('ta.value')) === want;
+  result.checks.clipboardRestoredAfterPaste = (await clipboard.readText()) === 'user clipboard before';
+
+  // The same paste with the password field focused: refused before anything is written or pasted.
+  await run(at('click', R.pw)); await sleep(250);
+  let pwPaste = null;
+  try { await guardedType({ kind: 'paste', text: 'hunter2', label: 'paste the draft (1 line)' }, 'draft a reply'); } catch (err) { pwPaste = err.message; }
+  await sleep(300);
+  result.info.passwordPaste = { refusal: pwPaste, value: await js('pw.value'), clipboard: await clipboard.readText() };
+  result.checks.passwordPasteRefused = pwPaste === 'refused: password field' && (await js('pw.value')) === '' && (await clipboard.readText()) === 'user clipboard before';
 }

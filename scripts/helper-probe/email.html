@@ -1,0 +1,27 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Mail</title>
+<style>
+body{margin:0;font:14px "Segoe UI",sans-serif;color:#1f2328;background:#f3f4f6;display:flex;height:100vh}
+nav{width:200px;background:#e8eaee;padding:16px 12px}nav b{display:block;font-size:18px;margin-bottom:14px}nav div{padding:6px 8px;border-radius:6px}nav .on{background:#d0d7e2;font-weight:600}
+#list{width:300px;background:#fff;border-right:1px solid #d8dbe0}.m{padding:10px 14px;border-bottom:1px solid #eceef1}.m.on{background:#e7f0ff}.m b{display:block}.m span{color:#667}
+main{flex:1;padding:22px 28px;display:flex;flex-direction:column;gap:10px}
+h1{font-size:20px;margin:0}.from{color:#556}.body{background:#fff;border:1px solid #d8dbe0;border-radius:8px;padding:14px 16px;line-height:1.5}
+.bar button{font:inherit;padding:6px 14px;margin-right:6px;border:1px solid #c5cad3;border-radius:6px;background:#fff}
+.reply{background:#fff;border:2px solid #3a7afe;border-radius:8px;padding:10px 14px;min-height:120px;color:#99a}
+.send{align-self:flex-start;font:inherit;font-weight:600;padding:8px 22px;border:none;border-radius:6px;background:#2563eb;color:#fff}
+</style></head><body>
+<nav><b>Mail</b><div class="on">Inbox (3)</div><div>Sent</div><div>Drafts</div><div>Archive</div></nav>
+<div id="list">
+  <div class="m on"><b>Dana Kim</b>Team dinner Friday?<br><span>We're doing team dinner Friday at 7…</span></div>
+  <div class="m"><b>Build bot</b>Nightly build passed<br><span>All 214 tests green.</span></div>
+  <div class="m"><b>Lee Park</b>Slides for Monday<br><span>Here are the slides for…</span></div>
+</div>
+<main>
+  <h1>Team dinner Friday?</h1>
+  <div class="from">Dana Kim &lt;dana.kim@example.com&gt; · to me · 10:42 AM</div>
+  <div class="body">Hi!<br><br>We're doing a team dinner this Friday at 7 pm at Lucia's on Main Street. Can you make it? Let me know by Thursday so I can book the table.<br><br>Thanks,<br>Dana</div>
+  <div class="bar"><button>Reply</button><button>Reply all</button><button>Forward</button></div>
+  <div class="reply">Reply to Dana Kim… (the text cursor is here)</div>
+  <button class="send">Send</button>
+</main>
+</body></html>

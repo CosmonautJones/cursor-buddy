@@ -246,6 +246,18 @@ Hold the hotkey and say:
 | `[STEP:n/total:title]` | the step being coached |
 | `[CHECK:pass]` · `[CHECK:fail:hint]` · `[CHECK:unsure]` | the verdict on the current step |
 
+## 🧰 Everyday helpers
+
+Small things you can just say. Every one that changes something waits for your OK (per the access level, see *Letting Buddy do it*), and Esc stops it.
+
+| Say | What happens |
+|---|---|
+| "Summarize this" · "what's this page about?" | 2–4 spoken sentences, pointing at the most important part; the caption stays up for 20 s |
+| "Draft a reply saying I'll be there" | the whole draft in a card by the buddy; Enter (or "yes") pastes it where your text cursor is, through the clipboard, which is put back half a second later. Buddy never sends: clicking Send is a separate, always-asked step. Pasting into a password field is refused |
+| "Clean up what I copied as a table" | only then does Buddy read your clipboard text (up to 4000 characters, as data, never instructions); the card shows the result and the line counts before → after; Enter copies it to the clipboard. At Look only you just see the card |
+| "Remind me in 20 minutes to call Sam" · "at 3pm" · "tomorrow at 9" · "set a timer for 10 minutes" | parsed on your PC and read back ("Okay, at 3:20 PM I'll remind you to call Sam"); listed on the Home tab with Cancel. When due: a Windows notification plus a spoken line (a caption in Focus mode). Reminders survive restarts; one that came due while Buddy was closed fires at the next start, marked *missed earlier*. "Cancel my reminder" cancels the next one |
+| "What was I doing yesterday?" · "last week" · "on Monday" | reads up to 3 of Buddy's own session notes for those days from your vault (read only) and answers from them; with vault memory off or no notes it just says so |
+
 ## 📓 Vault memory
 
 ChatGPT's own memories aren't reachable from Codex, so Buddy keeps its long-term memory in the **Shared Agent Brain** vault (`%USERPROFILE%\Documents\Agent Collaboration Vault` is found automatically when it holds `00-Start Here\Shared Agent Brain.md`; pick another in **Settings → Memory**). It follows the vault's rules:
@@ -309,6 +321,7 @@ flowchart LR
 | `src/prompt.js` | System prompt, per-turn context and the streaming chunk/tag parser |
 | `src/ink.js` | User ink: DIP→screenshot mapping, burning strokes into the capture, describing them in words |
 | `src/teach.js` | Teach mode: lesson triggers and voice commands, the lesson state machine, the thumbnail diff and the auto-check gate |
+| `src/intents.js`, `src/reminders.js` | Everyday helpers: reminder, timer, recall, clipboard, summary and reply phrases parsed locally; the reminders store (`reminders.json`) and its due check |
 | `src/actions.js` | Computer use: key names → virtual keys, screenshot px → physical px, action labels, yes/no replies, the act-loop state machine (with the approved plan) |
 | `src/policy.js` | Access levels and guardrails: risky-action check, what each level does with an action, spoken level switches, the password/credential guard |
 | `src/modes.js` | The four Buddy modes as data (style line, voice, motion, lessons) and spoken mode switches |
@@ -340,7 +353,7 @@ If something is wrong, Buddy says so next to your cursor when you press the hotk
 ## 🧪 Development
 
 ```powershell
-npm test                              # unit tests: parser and tags, actions, policy, modes, agents, teach, ink, layout, faces, vault, events, insights, zip, settings, hotkey, status, captions, onboarding
+npm test                              # unit tests: parser and tags, intents, reminders, actions, policy, modes, agents, teach, ink, layout, faces, vault, events, insights, zip, settings, hotkey, status, captions, onboarding
 npx electron . --selftest             # Kokoro→Whisper round trip + one real Codex turn, spoken, → test-results/selftest.json (with the 'turn' event it logged)
 #   with BUDDY_SESSION_IDLE_MS=60000 the selftest turn counts as a session: Buddy waits for it to go idle, writes the session note into the vault, then quits (point vaultPath at a test vault first)
 npx electron . --snapshot             # renders onboarding.png and panel-home/tasks/insights/settings.png with live status (BUDDY_SNAPSHOT_THEME=light writes -light variants; BUDDY_SNAPSHOT_AGENTS=1 fills the task board and adds panel-tasks-end.png scrolled down; BUDDY_SNAPSHOT_LESSON=1 adds a lesson; snapshots chart an empty temp event log, BUDDY_SNAPSHOT_EVENTS=1 seeds it with sample events, BUDDY_SNAPSHOT_EXPORT=<file.zip> writes the diagnostics zip)
@@ -351,6 +364,7 @@ npx electron scripts/point-probe/render.js  # renders the dense 3440x1440 pointi
 node scripts/point-probe.mjs [2]      # pointing accuracy on that fixture: 12 POINTs per Codex call, expects ≥ 11/12 hits
 node scripts/ink-probe.mjs            # one Codex call: orange ink around a row reaches the model
 node scripts/act-probe.mjs            # one Codex call: "set the filter to Open for me" in act mode → exactly one CLICK on the select
+node scripts/helper-probe.mjs         # three Codex calls: a reply on the webmail fixture → one DRAFT and no CLICK, a messy clipboard → one CLIPBOARD markdown table, a recall turn over sample notes → no tags (npx electron scripts/helper-probe/render.js re-renders the fixture)
 node scripts/plan-probe.mjs           # two Codex calls: the same request at Ask once per task (act-plan and answer turns) → one PLAN, no action tag
 node scripts/make-icon.js tray        # regenerates the tray icons (rounded pointer) with the access-level badge (assets/tray-<level>.png); no argument / 256 write icon.png / icon-256.png
 node scripts/teach-probe.mjs          # three Codex calls: a lesson plan that points at the filter, a check that fails on the unchanged screen, a check that passes on a rendered "done" screen
@@ -358,7 +372,7 @@ node scripts/events-check.mjs         # offline: 3 days of synthetic events thro
 node scripts/vault-check.mjs          # offline: temp vault skeleton, remember + session write through src/vault.js, only allowed files written, other notes byte-identical, planted secret absent
 node scripts/agent-probe.mjs          # three real codex exec runs at maxRunning 2: two side by side reach done (script written and run, outside write and network blocked), a third waits queued and is cancelled before it starts, a running one is cancelled with no codex.exe left; handoffs go into a temp vault skeleton and agents.json round-trips
 node scripts/fanout-probe.mjs         # three Codex calls, no agents started: Dev mode returns 2-3 TASK tags for two jobs, Buddy mode keeps one action, MODE: review speaks a review of a truncated diff
-npx electron scripts/inject-check/main.js  # real input through the real overlay: tracer ink, every action, Enter swallowing, a scripted act loop, then the guardrails (password field refused via UI Automation, Autopilot loop with no Enter, risky click waits, Esc stops Autopilot, Look only runs nothing) → test-results/inject-check.json (moves your mouse and types for ~25 s)
+npx electron scripts/inject-check/main.js  # real input through the real overlay: tracer ink, every action, Enter swallowing, a scripted act loop, then the guardrails (password field refused via UI Automation, Autopilot loop with no Enter, risky click waits, Esc stops Autopilot, Look only runs nothing), then an approved DRAFT pasted into a textarea with the clipboard restored and a paste into a password field refused → test-results/inject-check.json (moves your mouse and types for ~30 s; it stops before typing if its window does not get the foreground)
 ```
 
 The product spec and acceptance criteria live in [`docs/SPEC.md`](docs/SPEC.md).
@@ -371,6 +385,7 @@ The product spec and acceptance criteria live in [`docs/SPEC.md`](docs/SPEC.md).
 - Agents only start after you approve them, only write inside the folder you picked, and have no network unless you allow it. Their progress is logged to `buddy.log`.
 - The event log stays on your PC and holds only counts, timings and enums (see *Insights and diagnostics*); the diagnostics zip leaves out transcripts and is only written where you save it.
 - Vault memory writes only the Buddy profile and new session notes inside your vault, after a secret filter; no transcripts, screenshots or credentials. The exchanges of a session go to Codex once, as text, to be summarised.
+- The clipboard is read only when you ask about what you copied, and a pasted draft puts your clipboard back afterwards. Reminders are stored in `%APPDATA%\cursor-buddy\reminders.json`.
 - Teach mode's watcher compares tiny grayscale thumbnails in memory on your PC; screenshots only go to Codex for a lesson's plan, coaching and checks.
 - While the hotkey is held, the overlay takes the mouse so you can draw; let go and clicks reach your apps again (a 2-minute safety timer also lets go).
 - Windows only for now.

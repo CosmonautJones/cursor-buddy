@@ -82,4 +82,25 @@ function createInput({ log = () => {}, timeoutMs = 5000, idleMs = 60_000, helper
   };
 }
 
-module.exports = { createInput, HELPER };
+// Pastes `text` into the focused field: saves the clipboard (every type of every item, read into memory),
+// writes the text, presses Ctrl+V through `keys` (input.keys) and restores the clipboard restoreMs later, unless
+// something else changed it meanwhile. clipboard and ClipboardItem are Electron's (the async, W3C-style API).
+// Resolves after the restore.
+const winText = text => (process.platform === 'win32' ? text.replace(/\r?\n/g, '\r\n') : text);
+async function pasteText({ clipboard, ClipboardItem, keys, text, restoreMs = 500 }) {
+  const saved = [];
+  for (const item of await clipboard.read().catch(() => [])) {
+    const data = {};
+    for (const type of item.types) { try { data[type] = await item.getType(type); } catch {} } // a type that can't be read is left out
+    if (Object.keys(data).length) saved.push(new ClipboardItem(data));
+  }
+  const ours = winText(text);
+  await clipboard.writeText(ours);
+  try { await keys([0x11, 0x56]); } // Ctrl+V
+  finally {
+    await new Promise(r => setTimeout(r, restoreMs));
+    if ((await clipboard.readText().catch(() => '')) === ours) { if (saved.length) await clipboard.write(saved).catch(() => clipboard.clear()); else clipboard.clear(); }
+  }
+}
+
+module.exports = { createInput, pasteText, winText, HELPER };

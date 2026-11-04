@@ -144,6 +144,21 @@ async function scenes(win) {
   const hit = planRect && capRect && planRect.x < capRect.x + capRect.w && capRect.x < planRect.x + planRect.w && planRect.y < capRect.y + capRect.h && capRect.y < planRect.y + planRect.h;
   console.log(`plan-preview plan ${JSON.stringify(planRect)} caption ${JSON.stringify(capRect)} overlap: ${!!hit}`);
 
+  // Everyday helpers: a draft waiting for Enter, then a clipboard result shown in Look only (mono, before -> after).
+  await win.loadFile(path.join(__dirname, 'preview.html'));
+  const draftTag = parseTag("[DRAFT:Hi Dana,\n\nThanks for organizing! I'll be there on Friday at 7 at Lucia's. Looking forward to it.\n\nBest,\nTravis]");
+  await win.webContents.executeJavaScript(`fire('settings',{access:'ask',mode:'buddy',badge:'B'}); fire('cursor',{x:330,y:420}); fire('state',{mode:'speaking'});
+    fire('caption',{role:'buddy',text:"Here's a draft."});
+    fire('plan-pending', ${JSON.stringify({ title: 'Draft · 6 lines', lines: draftTag.text.split('\n'), foot: 'Enter ✓ paste it · Esc ✕', tone: 'ask' })});`);
+  await new Promise(r => setTimeout(r, 1500));
+  await capture(win, 'helper-draft-preview.png');
+  await win.loadFile(path.join(__dirname, 'preview.html'));
+  const clipTag = parseTag('[CLIPBOARD:| Name | Qty |\n|---|---:|\n| foo | 1 |]');
+  await win.webContents.executeJavaScript(`fire('settings',{access:'look',mode:'buddy',badge:'B'}); fire('cursor',{x:330,y:420}); fire('state',{mode:'idle'});
+    fire('plan-pending', ${JSON.stringify({ title: 'Clipboard · 3 → 3 lines', lines: clipTag.text.split('\n'), foot: 'Look only · not copied', tone: 'look', mono: true })});`);
+  await new Promise(r => setTimeout(r, 1500));
+  await capture(win, 'helper-clipboard-preview.png');
+
   // Agent strip by the buddy: two running and one done (any mode), Dev mode with only finished tasks, the
   // ASCII buddy, and a caption under it; cropped side by side over the light fixture and a dark strip.
   const strips = [

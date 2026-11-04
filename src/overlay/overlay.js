@@ -14,8 +14,8 @@ const body = { x: -100, y: -100, angle: REST, scale: 1, visible: false, fade: 1 
 let flight = null;   // {from, to, ctrl, t0, dur, back, fade}
 let target = null;   // {x, y, label}
 let settings = { captions: true, alwaysShow: true, access: 'ask', mode: 'buddy', badge: 'B', motion: 'full', buddyStyle: 'cursor', boardVisible: false };
-let plan = null;     // {title, steps, t0} while a plan waits for its one approval (Ask once per task)
-let caption = null;  // {role, text, updatedAt}
+let plan = null;     // {title, steps, t0} while a plan waits for its one approval (Ask once per task); or a text card {title, lines, foot, tone, t0}
+let caption = null;  // {role, text, updatedAt, hold}: hold (ms) keeps a summary up longer once Buddy is quiet
 let lesson = null;   // {state, goal, step, total, title, done[]} while a lesson runs
 let idleAt = 0, quietSince = -Infinity, bodyAlpha = 1, lastNow = 0;
 const CAPTION_HOLD = 6000, CAPTION_FADE = 400;
@@ -39,7 +39,7 @@ buddy.on('settings', s => { settings = { ...settings, ...s }; if (!settings.alwa
 buddy.on('caption', c => {
   if (!c || !c.text) return;
   const text = c.append && caption?.role === c.role ? `${caption.text} ${c.text}` : c.text;
-  caption = { role: c.role, text, updatedAt: performance.now() };
+  caption = { role: c.role, text, updatedAt: performance.now(), hold: c.hold || (c.append && caption?.role === c.role ? caption.hold : 0) };
 });
 buddy.on('caption-clear', () => { caption = null; });
 buddy.on('lesson', l => { lesson = l; });
@@ -180,7 +180,7 @@ function badge(x, y, n, p = 1) {
 function captionAlpha(now) {
   if (!caption || !settings.captions) return 0;
   if (mode !== 'idle') return 1;
-  const quiet = now - Math.max(idleAt, caption.updatedAt) - CAPTION_HOLD;
+  const quiet = now - Math.max(idleAt, caption.updatedAt) - (caption.hold || CAPTION_HOLD);
   return quiet <= 0 ? 1 : Math.max(0, 1 - quiet / CAPTION_FADE);
 }
 
@@ -188,7 +188,7 @@ function captionAlpha(now) {
 function captionBubble(x, y, alpha, gap = 0) {
   g.save(); g.globalAlpha = alpha;
   g.font = UI(13);
-  const lines = wrapLines(t => g.measureText(t).width, (caption.role === 'user' ? 'you: ' : '') + caption.text, 310, 4);
+  const lines = wrapLines(t => g.measureText(t).width, (caption.role === 'user' ? 'you: ' : '') + caption.text, 310, caption.hold ? 8 : 4);
   if (!lines.length) { g.restore(); return; }
   const lh = 18, w = Math.max(...lines.map(l => g.measureText(l).width)) + 32, h = lines.length * lh + 16;
   let bx = x + 18, by = y + 30 + gap;
@@ -269,27 +269,37 @@ function levelTags(tagAt, badgeAt) {
 }
 
 // The plan waiting for its one approval: title, numbered steps and how to answer, above and right of the buddy.
+// A text card (a draft to paste, a clipboard result) has plan.lines instead: wrapped, at most CARD_ROWS rows;
+// plan.mono (clipboard results, often tables) keeps each line as it is in Cascadia Mono, cut with … when too wide.
+const CARD_ROWS = 14;
 function planCard(x, y, now, alpha) {
   const lh = 18, pad = 10, left = 19, maxW = 320;
   g.save(); g.globalAlpha = alpha * Math.min(1, (now - plan.t0) / T.motion.base);
   const fit = (text, font) => { g.font = font; let t = text; if (g.measureText(t).width <= maxW) return t; while (t.length > 1 && g.measureText(`${t}…`).width > maxW) t = t.slice(0, -1); return `${t.trimEnd()}…`; };
-  const head = fit(`Plan · ${plan.title || 'this task'}`, UI(13, '600'));
-  const rows = plan.steps.map((s, i) => fit(`${i + 1}. ${s}`, UI(13)));
-  const foot = 'Enter ✓ run all · Esc ✕';
+  const head = fit(plan.lines ? plan.title : `Plan · ${plan.title || 'this task'}`, UI(13, '600'));
+  const body = plan.mono ? MONO(12) : UI(13);
+  let rows;
+  if (plan.lines) {
+    g.font = body;
+    rows = plan.mono ? plan.lines.map(l => fit(l, body)) : plan.lines.flatMap(l => (l.trim() ? wrapLines(t => g.measureText(t).width, l, maxW, 99) : ['']));
+    if (rows.length > CARD_ROWS) rows = [...rows.slice(0, CARD_ROWS - 1), `… ${rows.length - CARD_ROWS + 1} more lines`];
+  } else rows = plan.steps.map((s, i) => fit(`${i + 1}. ${s}`, UI(13)));
+  const foot = plan.foot || 'Enter ✓ run all · Esc ✕';
   g.font = UI(13, '600'); let w = g.measureText(head).width;
-  g.font = UI(13); for (const r of [...rows, foot]) w = Math.max(w, g.measureText(r).width);
+  g.font = body; for (const r of rows) w = Math.max(w, g.measureText(r).width);
+  g.font = UI(13); w = Math.max(w, g.measureText(foot).width);
   w += left + pad; const h = pad * 2 + lh * (rows.length + 2) + 4;
   let bx = x + 18, by = y - 18 - h;
   if (by < 8) { by = 8; bx = x - 26 - w; }
   if (bx + w > innerWidth - 8) bx = x - 26 - w;
   bx = Math.max(8, Math.min(bx, innerWidth - 8 - w)); by = Math.max(8, Math.min(by, innerHeight - 8 - h));
   window.buddyPlanRect = { x: bx, y: by, w, h };
-  plate(bx, by, w, h, LEVEL_COLORS.plan);
+  plate(bx, by, w, h, plan.lines ? (plan.tone === 'look' ? T.muted : plan.tone === 'auto' ? LEVEL_COLORS.auto : T.accent) : LEVEL_COLORS.plan);
   g.textBaseline = 'middle'; g.fillStyle = T.paper;
   g.font = UI(13, '600'); g.fillText(head, bx + left, by + pad + lh / 2);
-  g.font = UI(13); g.fillStyle = '#D6D6D6';
+  g.font = body; g.fillStyle = '#D6D6D6';
   rows.forEach((r, i) => g.fillText(r, bx + left, by + pad + lh * (i + 1) + lh / 2));
-  g.fillStyle = T.muted; g.fillText(foot, bx + left, by + pad + lh * (rows.length + 1) + lh / 2 + 4);
+  g.font = UI(13); g.fillStyle = T.muted; g.fillText(foot, bx + left, by + pad + lh * (rows.length + 1) + lh / 2 + 4);
   g.restore();
 }
 

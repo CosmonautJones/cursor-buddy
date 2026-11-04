@@ -289,6 +289,24 @@ function fallbackSummary(counts) {
 const readNote = (root, rel) => { try { return fs.readFileSync(safePath(root, rel), 'utf8'); } catch { return ''; } };
 function readMemory(root) { return { profile: readNote(root, PROFILE_NOTE), context: readNote(root, CONTEXT_NOTE) }; }
 
+// "What was I doing yesterday": Buddy's own session notes dated fromDate..toDate (YYYY-MM-DD, inclusive), read
+// only. The newest `max` of them, oldest first, as [{date, time, text}]: just what was done, decided and left
+// to do (no frontmatter, scope or links), sanitized, all together at most maxChars.
+const SESSION_FILE = /^(\d{4}-\d\d-\d\d) (\d\d)(\d\d) Cursor Buddy - session(?: \(\d+\))?\.md$/;
+const RECALL_SECTIONS = /^(?:Actions and artifacts|Decisions and risks|Next authorized action)$/;
+function sessionNotes(root, fromDate, toDate, { max = 3, maxChars = 4000 } = {}) {
+  let names = [];
+  try { names = fs.readdirSync(safePath(root, HANDOFFS)); } catch { return []; }
+  const picked = names.map(n => [n, SESSION_FILE.exec(n)]).filter(([, m]) => m && m[1] >= fromDate && m[1] <= toDate)
+    .sort(([a], [b]) => (a < b ? 1 : -1)).slice(0, max).reverse();
+  const each = Math.floor(maxChars / Math.max(1, picked.length));
+  return picked.map(([name, m]) => {
+    const sections = stripFrontmatter(readNote(root, `${HANDOFFS}/${name}`)).split(/^## /m).slice(1)
+      .filter(s => RECALL_SECTIONS.test(s.split('\n')[0].trim())).map(s => s.split('\n').slice(1).join('\n').trim());
+    return { date: m[1], time: `${m[2]}:${m[3]}`, text: sanitizeText(sections.filter(Boolean).join('\n'), each) };
+  }).filter(n => n.text);
+}
+
 function profileTemplate(now) {
   return `---
 type: agent-profile
@@ -334,6 +352,6 @@ function writeSession(root, note, now = new Date(), kind = 'session') {
 
 module.exports = {
   resolveVault, safePath, looksSecret, sanitizeText, noteName, uniqueName, rememberIntent, memoryBlock, sessionNote, agentNote, writeAgentNote, parseAgentNote, agentHandoffs,
-  summaryPrompt, parseSummary, fallbackSummary, countsLine, readMemory, ensureProfile, remember, writeSession,
+  summaryPrompt, parseSummary, fallbackSummary, countsLine, readMemory, sessionNotes, ensureProfile, remember, writeSession,
   PROFILE_NOTE, CONTEXT_NOTE, HANDOFFS, MEMORY_HEADER,
 };

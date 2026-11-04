@@ -1,6 +1,6 @@
 // Cursor Buddy main process: overlays, push-to-talk hotkey, screen capture and
 // the voice -> vision model -> voice + pointing loop.
-const { app, BrowserWindow, screen, desktopCapturer, ipcMain, protocol, net, session, Tray, Menu, nativeImage, nativeTheme, shell, powerMonitor, globalShortcut, dialog } = require('electron');
+const { app, BrowserWindow, screen, desktopCapturer, ipcMain, protocol, net, session, Tray, Menu, nativeImage, nativeTheme, shell, powerMonitor, globalShortcut, dialog, clipboard, ClipboardItem, Notification } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -9,20 +9,22 @@ const { spawn, execFile } = require('node:child_process');
 const { uIOhook, UiohookKey } = require('uiohook-napi');
 const { CodexBrain, backoffMs } = require('./codex');
 const { hintFor, micHint, turnFailureHint, usageLine, panelBounds } = require('./status');
-const { SYSTEM_PROMPT, buildUserText, StreamParser, cleanSpeech, TARGETS } = require('./prompt');
+const { SYSTEM_PROMPT, buildUserText, StreamParser, cleanSpeech, TARGETS, recallText, SUMMARIZE_HINT, REPLY_HINT } = require('./prompt');
 const { createStore, createHistory } = require('./settings');
 const { createHotkey } = require('./hotkey');
 const { pathLength, inkThumbnail } = require('./ink');
-const { actionPoint, actionLabel, classifyReply, createActLoop, actGoalText, planGoalText } = require('./actions');
+const { actionPoint, actionLabel, classifyReply, createActLoop, actGoalText, planGoalText, lineCount } = require('./actions');
 const { LEVELS, LEVEL_NAMES, riskOf, decide, stepMatches, levelCommand, typeRefusal, splitTasks } = require('./policy');
 const { MODES, MODE_IDS, modeFor, modeCommand } = require('./modes');
-const { createInput } = require('./input');
+const { createInput, pasteText, winText } = require('./input');
 const { AgentManager, validateAgentFolder, firstSentences, reviewIntent, gitDiff, reviewText } = require('./agents');
 const { teachIntent, isHowTo, teachCommand, createLesson, frameDiff, grayscale, shouldAutoCheck } = require('./teach');
 const vault = require('./vault');
 const { createEventLog, categorize, redactLog, localDate } = require('./events');
 const { aggregate, weeklyRollup, sampleEvents } = require('./insights');
 const { zip } = require('./zip');
+const { reminderIntent, cancelReminderIntent, reminderSpeech, reminderLine, clipboardIntent, summarizeIntent, replyIntent, recallIntent } = require('./intents');
+const { createReminders } = require('./reminders');
 
 const ROOT = path.join(__dirname, '..');
 const SELFTEST = process.argv.includes('--selftest');
@@ -47,7 +49,7 @@ else {
   app.on('second-instance', () => { log('second instance -> panel'); if (panel) showPanel(); });
 }
 
-let engine, tray, brain, store, history, ptt, panel, panelLoaded, input, agents, quitting = false;
+let engine, tray, brain, store, history, ptt, panel, panelLoaded, input, agents, reminders, engineHello = false, quitting = false;
 const overlays = new Map(); // displayId -> { win, display }
 const status = { codex: 'starting', codexDetail: '', stt: 'loading', tts: 'loading', sttPct: 0, ttsPct: 0, device: '', models: [], voices: [], usage: '', vault: '' };
 
@@ -216,7 +218,7 @@ function buddyState() {
   };
 }
 function pushState() { toOverlays('state', buddyState()); }
-function caption(role, text, append = false) { if (text && overlaySettings(store.get()).captions) toOverlays('caption', { role, text, append }); }
+function caption(role, text, append = false, hold = 0) { if (text && overlaySettings(store.get()).captions) toOverlays('caption', { role, text, append, ...(hold && { hold }) }); }
 // What the overlays draw from the settings: Focus mode forces captions on (it has no voice).
 const overlaySettings = s => ({ captions: s.captions || s.mode === 'focus', alwaysShow: s.alwaysShow, access: s.access, mode: s.mode, badge: modeFor(s.mode).badge, motion: modeFor(s.mode).motion, buddyStyle: s.buddyStyle, boardVisible: modeFor(s.mode).boardVisible });
 
@@ -400,17 +402,39 @@ ipcMain.on('transcript', async (_e, { text, ms, error, micError, turn }) => {
   if (newMode) { toOverlays('ink-clear'); setBuddyMode(newMode, 'voice'); return say(`${MODES[newMode].name} mode.`); }
   const fact = vault.rememberIntent(text);
   if (fact) { toOverlays('ink-clear'); return rememberFact(fact); }
+  if (cancelReminderIntent(text)) { toOverlays('ink-clear'); return cancelReminder(null, 'voice'); }
+  const reminder = reminderIntent(text);
+  if (reminder) { toOverlays('ink-clear'); return addReminder(reminder); }
+  const recall = recallIntent(text);
+  if (recall) { toOverlays('ink-clear'); return recallTurn(text, recall, turn); }
   if (reviewIntent(text)) { toOverlays('ink-clear'); return reviewLastAgent(text, turn); }
   const screens = capture?.turn === turn ? await capture.promise : [];
   if (turn !== turnSeq) return;
   if (lesson.active()) return teachTurn(text, screens, turn);
   const goal = teachIntent(text) || (modeFor(store.get().mode).lessonOnHowTo && isHowTo(text) ? text : null);
   if (goal) { log(`lesson start: ${goal}`); sessionCount('lessons'); track('feature', { name: 'lesson' }); return lessonEvent('start', { goal }, { said: text, screens, turn }); }
-  await runTurn(text, screens, turn);
+  await runTurn(text, screens, turn, 'answer', await helperOpts(text));
 });
+
+// Everyday helpers that ride on a normal turn: the clipboard (read only when asked about), a reply draft, a
+// summary of the screen (its caption stays up longer).
+const SUMMARY_HOLD_MS = 20_000;
+async function helperOpts(text) {
+  if (clipboardIntent(text)) {
+    const clip = await clipboard.readText().catch(() => '');
+    log(`clipboard: read ${clip.length} chars for this turn`);
+    track('feature', { name: 'clipboard' });
+    return { clipboard: clip, clipboardLines: lineCount(clip) };
+  }
+  if (replyIntent(text)) { track('feature', { name: 'draft' }); return { hint: REPLY_HINT }; }
+  if (summarizeIntent(text)) { track('feature', { name: 'summarize' }); return { hint: SUMMARIZE_HINT, captionHold: SUMMARY_HOLD_MS }; }
+  return {};
+}
 
 // mode 'act' / 'act-plan': `text` is the act loop's goal text (actGoalText / planGoalText) instead of what the
 // user said; opts.goal is the goal of an act loop this turn starts. Teach modes pass the lesson as opts.lesson.
+// Helpers (helperOpts) pass opts.clipboard / clipboardLines, opts.hint and opts.captionHold.
+let captionHold = null; // {turn, ms}: this turn's captions stay up ms after it goes quiet
 async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
   currentScreens = screens;
   let offered = false; // an action went to the engine, to be proposed when its segment plays
@@ -418,6 +442,7 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
   if (mode === 'answer') taskQueue = []; // a new request: tasks of an earlier batch are no longer offered
   const parser = new StreamParser({ maxTasks: mode === 'answer' ? buddyMode.maxTasks : 1 }); // Dev mode: several TASKs
   const t0 = Date.now();
+  captionHold = opts.captionHold ? { turn, ms: opts.captionHold } : null;
   beginTurnStat(turn, mode, voiceStat?.turn === turn ? { transcriptMs: voiceStat.transcriptMs, start: voiceStat.start, category: voiceStat.category } : {});
   let first = true;
   // Step badges (numberSteps, but incremental): numbering starts once a second targeting visual
@@ -440,10 +465,14 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
       for (const m of marks) if (m.kind === 'spotlight' || m.kind === 'sketch') track('feature', { name: m.kind });
       let action = null, speech = s.text;
       const goal = mode === 'act' || mode === 'act-plan' ? (opts.goal ?? act.goal) : text;
-      if (s.action && mode === 'review') log(`review: action ${s.action.kind} ignored`);
-      else if (s.action && store.get().access === 'look') audit('action', { outcome: 'blocked', kind: s.action.kind, why: 'look only', reason: 'look', access: 'look', risky: !!s.action.risky });
+      if (s.action && (mode === 'review' || mode === 'recall')) log(`${mode}: action ${s.action.kind} ignored`);
+      else if (s.action && store.get().access === 'look') {
+        audit('action', { outcome: 'blocked', kind: s.action.kind, why: 'look only', reason: 'look', access: 'look', risky: !!s.action.risky });
+        if (s.action.kind === 'paste' || s.action.kind === 'copy') showTextCard({ ...s.action, before: opts.clipboardLines }, 'look'); // shown, never written
+      }
       else if (s.action?.kind === 'tasks') action = taskBatch(s.action.tasks.map(t => mapAction(t, screens, goal)), goal);
       else if (s.action) action = mapAction(s.action, screens, goal);
+      if (action?.kind === 'copy') action.before = opts.clipboardLines ?? null;
       if (action) { // under an approved plan: which plan step it says it is, and whether the answer re-planned
         action.step = parser.teach.filter(t => t.kind === 'step').pop() || null;
         action.replanned = parser.teach.some(t => t.kind === 'plan');
@@ -460,7 +489,7 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
   };
   try {
     const handoffs = mode === 'answer' && store.get().mode === 'dev' ? devHandoffs() : [];
-    const prompt = buildUserText(text, history.recent(10), screens, mode, opts.lesson, { access: store.get().access, style: buddyMode.styleLine, handoffs });
+    const prompt = buildUserText(text, history.recent(10), screens, mode, opts.lesson, { access: store.get().access, style: buddyMode.styleLine, handoffs, clipboard: opts.clipboard ?? null, hint: opts.hint || '' });
     const r = await brain.ask({ text: prompt, images: screens.map(s => s.url), onDelta: d => emit(parser.push(d)) });
     if (turn !== turnSeq) return;
     if (turnStat?.turn === turn) Object.assign(turnStat, { firstTokenMs: r.firstDeltaMs, totalMs: r.totalMs, model: brain.model, ended: true });
@@ -482,7 +511,7 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
     if (!firstTurnDone && r.text?.trim()) { firstTurnDone = true; broadcast('first-turn', { text }); }
     toEngine('speak-end', { turn });
     log(`answer (${r.status}, first token ${r.firstDeltaMs}ms, total ${r.totalMs}ms): ${r.text}`);
-    history.add({ user: mode === 'act' || mode === 'act-plan' ? `(continuing) ${opts.goal ?? act.goal}` : mode === 'review' ? opts.said || '(review)' : text || `(${mode})`, assistant: cleanSpeech(r.text || ''), at: new Date().toISOString() });
+    history.add({ user: mode === 'act' || mode === 'act-plan' ? `(continuing) ${opts.goal ?? act.goal}` : mode === 'review' || mode === 'recall' ? opts.said || `(${mode})` : text || `(${mode})`, assistant: cleanSpeech(r.text || ''), at: new Date().toISOString() });
     sessionTurn(history.recent(1)[0]);
     broadcast('history', history.list());
   } catch (err) {
@@ -502,7 +531,7 @@ ipcMain.on('seg-start', (_e, seg) => {
   if (seg.audio && turnStat?.turn === seg.turn && turnStat.firstAudioMs == null) turnStat.firstAudioMs = Date.now() - turnStat.start;
   if (seg.turn !== turnSeq) return;
   if (!listening && mode !== 'speaking') setMode('speaking');
-  caption('buddy', seg.text?.trim(), true);
+  caption('buddy', seg.text?.trim(), true, captionHold?.turn === seg.turn ? captionHold.ms : 0);
   if (seg.action) proposeAction(seg.action);
   if (seg.point) {
     clearTimeout(clearPointTimer);
@@ -530,7 +559,7 @@ ipcMain.on('speech-done', (_e, { turn } = {}) => {
 });
 ipcMain.on('level', (_e, v) => toOverlays('level', v));
 ipcMain.on('log', (_e, m) => log(`[engine] ${m}`));
-ipcMain.on('engine-hello', e => e.sender.send('init', { ...store.get(), mute: !modeFor(store.get().mode).voice }));
+ipcMain.on('engine-hello', e => { e.sender.send('init', { ...store.get(), mute: !modeFor(store.get().mode).voice }); engineHello = true; setTimeout(flushAgentNews, 500); });
 const progress = {};
 ipcMain.on('engine-progress', (_e, { name, file, pct }) => {
   if (status[name] === 'ready') return;
@@ -592,6 +621,7 @@ function proposeAction(a) {
   toOverlays('action-clear');
   if (kind === 'plan') overlays.get(displayId)?.win.webContents.send('plan-pending', { title: a.title, steps: a.steps });
   else if (a.batch) overlays.get(displayId)?.win.webContents.send('plan-pending', { title: label.replace(/:.*?(?= · in |$)/, ''), steps: a.batch.map(t => t.title) });
+  else if (kind === 'paste' || kind === 'copy') showTextCard(a, unasked ? 'auto' : 'ask');
   else overlays.get(displayId)?.win.webContents.send('action-pending', { kind, label: unasked ? `doing: ${label}` : label, auto: unasked, risky: risk.risky, x, y, x2, y2, notches, displayId });
   shortcut('Escape', true, () => abortAct('esc', 'stopped'));
   actProposedAt = Date.now();
@@ -604,6 +634,20 @@ function proposePlan(plan, goal) {
   const a = { kind: 'plan', title: plan.title, steps: plan.steps.slice(0, ACT_MAX), goal, displayId: screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id };
   a.label = actionLabel(a);
   proposeAction(a);
+}
+
+// A draft ([DRAFT]) or clipboard result ([CLIPBOARD]) in a card by the buddy, all of its text (wrapped and capped
+// by the overlay). state: ask (Enter/Esc), auto (runs in a moment) or look (shown only, for LOOK_CARD_MS).
+const LOOK_CARD_MS = 20_000;
+let lookCardTimer = null;
+function showTextCard(a, state) {
+  const n = lineCount(a.text), paste = a.kind === 'paste';
+  const title = paste ? `Draft · ${n} line${n === 1 ? '' : 's'}` : `Clipboard · ${a.before != null ? `${a.before} → ` : ''}${n} line${n === 1 ? '' : 's'}`;
+  const foot = state === 'look' ? `Look only · not ${paste ? 'pasted' : 'copied'}` : state === 'auto' ? `${paste ? 'pasting' : 'copying'} · Esc ✕` : `Enter ✓ ${paste ? 'paste it' : 'copy it'} · Esc ✕`;
+  const displayId = a.displayId ?? screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id;
+  overlays.get(displayId)?.win.webContents.send('plan-pending', { title, lines: a.text.split('\n'), foot, tone: state, mono: !paste });
+  clearTimeout(lookCardTimer);
+  if (state === 'look') lookCardTimer = setTimeout(() => { if (!act.active()) toOverlays('action-clear'); }, LOOK_CARD_MS);
 }
 
 function awaitApproval() {
@@ -653,7 +697,8 @@ function runAction(a) {
     case 'click': return input.click(p);
     case 'doubleclick': return input.click({ ...p, count: 2 });
     case 'rightclick': return input.click({ ...p, button: 'right' });
-    case 'type': return guardedType(a);
+    case 'type': case 'paste': return guardedType(a);
+    case 'copy': return clipboard.writeText(winText(a.text));
     case 'key': return input.keys(a.vks);
     case 'scroll': return input.scroll({ ...p, delta: -a.notches * 120 });
     case 'drag': return input.drag({ x1: p.x, y1: p.y, x2: a.at.to.physical.x, y2: a.at.to.physical.y });
@@ -664,12 +709,12 @@ function runAction(a) {
   }
 }
 
-// Never type into a password field: UI Automation says what has focus. If it can't tell (error or 1 s
-// timeout), refuse when the label, goal or text looks like a credential.
+// Never type (or paste a draft) into a password field: UI Automation says what has focus. If it can't tell
+// (error or 1 s timeout), refuse when the label, goal or text looks like a credential.
 async function guardedType(a) {
   const focus = await input.focus(FOCUS_MS).catch(err => { log(`focus check failed: ${err.message}`); return null; });
   const why = typeRefusal(focus, { label: a.label, goal: act.goal, text: a.text });
-  if (!why) return input.type(a.text);
+  if (!why) return a.kind === 'paste' ? pasteText({ clipboard, ClipboardItem, keys: input.keys, text: a.text }) : input.type(a.text);
   audit('action', { outcome: 'blocked', label: a.label, why, kind: a.kind, reason: focus?.isPassword ? 'password' : 'credential', access: store.get().access, risky: !!a.risk?.risky });
   throw Object.assign(new Error(`refused to type: ${why}`), { hint: focus?.isPassword ? "I don't type into password fields" : "I don't type passwords or codes" });
 }
@@ -704,6 +749,10 @@ async function approveAction(by) {
     act.dispatch('settled'); act.dispatch('finish'); endAct(); setMode('idle');
     caption('buddy', a.batch ? `agents: started ${a.batch.map(t => t.title).join(', ')}` : `agent: started ${a.title}`);
     return offerNextTask();
+  }
+  if (a.kind === 'paste' || a.kind === 'copy') { // one-shot: nothing to look at afterwards (sending is the user's next ask)
+    act.dispatch('settled'); act.dispatch('finish'); endAct(); setMode('idle');
+    return caption('buddy', a.kind === 'paste' ? 'pasted the draft · nothing was sent' : 'copied to the clipboard');
   }
   if (a.kind === 'level') { act.dispatch('settled'); act.dispatch('finish'); endAct(); setMode('idle'); return say(`${LEVEL_NAMES[a.to]} on. Esc stops me any time.`); }
   if (a.kind === 'plan') log(`plan approved: ${a.title} (${a.steps.length} steps)`);
@@ -1003,7 +1052,7 @@ function agentHandoff(u) {
 
 // Speaks the next finished-agent line once Buddy is free (not listening, thinking, speaking or acting).
 function flushAgentNews() {
-  if (!agentNews.length || mode !== 'idle' || listening || act.active()) return;
+  if (!agentNews.length || !engineHello || mode !== 'idle' || listening || act.active()) return;
   say(agentNews.shift());
 }
 
@@ -1130,6 +1179,58 @@ ipcMain.handle('vault:open-profile', async () => {
   try { const error = await shell.openPath(vault.ensureProfile(vaultRoot)); return error ? { error } : {}; }
   catch (err) { log(`vault profile failed: ${err.message}`); return { error: err.message }; }
 });
+
+// "What was I doing yesterday": Buddy's own session notes for those dates (read only) in a text-only turn.
+async function recallTurn(said, q, turn) {
+  track('feature', { name: 'recall' });
+  if (!vaultRoot) return say(store.get().vaultMemory ? "I can't find your vault, so I have no notes to look at. Pick it in Settings." : "Vault memory is off, so I don't keep notes of what you did.");
+  const notes = vault.sessionNotes(vaultRoot, q.fromDate, q.toDate);
+  log(`recall ${q.fromDate}..${q.toDate}: ${notes.length} session note${notes.length === 1 ? '' : 's'}`);
+  if (!notes.length) return say(`I don't have any notes from ${q.label}.`);
+  await runTurn(recallText(said, q.label, notes), [], turn, 'recall', { said });
+}
+
+// ---------- reminders and timers ----------
+// "remind me in 20 minutes to ..." is parsed locally (src/intents.js) and kept in reminders.json. Every
+// REMINDER_TICK_MS due ones fire once: a Windows toast plus a spoken line (a caption in Focus mode), spoken once
+// Buddy is free. Ones that came due while Buddy was closed fire at boot, marked missed.
+const REMINDER_TICK_MS = 15_000;
+const toasts = new Set(); // keeps each Notification alive until it closes
+function remindersChanged() { broadcast('reminders', reminders.list()); }
+function addReminder(r) {
+  const saved = reminders.add(r);
+  log(`reminder set for ${new Date(saved.at).toISOString()} (${saved.timer ? 'timer' : 'reminder'} ${saved.id})`);
+  track('reminder', { phase: 'created' }); track('feature', { name: saved.timer ? 'timer' : 'reminder' });
+  remindersChanged();
+  say(reminderSpeech(saved));
+}
+function cancelReminder(id, by) {
+  const r = id ? reminders.cancel(id) : reminders.cancelNext();
+  if (r) { log(`reminder ${r.id} cancelled (${by})`); track('reminder', { phase: 'cancelled' }); remindersChanged(); }
+  if (by === 'voice') say(r ? `Okay, cancelled ${r.timer ? 'the timer' : `the reminder to ${r.text}`}.` : "You don't have any reminders.");
+  return r;
+}
+function fireReminders() {
+  const due = reminders.take();
+  for (const r of due) {
+    const line = reminderLine(r, r.missed);
+    log(`reminder fired${r.missed ? ' (missed earlier)' : ''}: ${r.id}`);
+    track('reminder', { phase: r.missed ? 'missed' : 'fired' });
+    if (Notification.isSupported()) {
+      const n = new Notification({ title: r.timer ? 'Cursor Buddy · timer' : 'Cursor Buddy · reminder', body: line, icon: path.join(ROOT, 'assets', 'icon.png') });
+      toasts.add(n);
+      n.on('show', () => log(`reminder toast shown: ${r.id}`));
+      n.on('failed', (_e, err) => { log(`reminder toast failed: ${err}`); toasts.delete(n); });
+      n.on('close', () => toasts.delete(n));
+      n.on('click', () => { toasts.delete(n); showPanel('home'); });
+      n.show();
+    }
+    agentNews.push(line);
+  }
+  if (due.length) { remindersChanged(); flushAgentNews(); }
+}
+ipcMain.handle('reminders:list', () => reminders.list());
+ipcMain.handle('reminders:cancel', (_e, id) => { cancelReminder(id, 'panel'); return reminders.list(); });
 
 // ---------- insights and diagnostics ----------
 // The panel's Insights tab charts the last 30 days of events. Export diagnostics zips buddy.log without
@@ -1365,6 +1466,7 @@ async function runSelftest() {
 // BUDDY_SNAPSHOT_THEME=light renders the light theme into <name>-light.png. BUDDY_SNAPSHOT_EVENTS=1 seeds
 // sample events for the Insights tab, BUDDY_SNAPSHOT_EXPORT=<file.zip> writes the diagnostics zip there.
 // BUDDY_SNAPSHOT_AGENTS=1 fills the task board with samples and adds panel-tasks-end.png (scrolled down).
+// BUDDY_SNAPSHOT_REMINDERS=1 lists sample reminders on the Home tab.
 const SNAPSHOT_LIGHT = process.env.BUDDY_SNAPSHOT_THEME === 'light';
 const PANEL_TABS = ['home', 'tasks', 'insights', 'settings'];
 let panelPrepared = null;
@@ -1399,6 +1501,13 @@ async function preparePanelSnapshot() {
       { id: 's6', title: 'tidy the notes folder', folder: 'D:\\notes', status: 'cancelled', startedAt: now - 900_000, endedAt: now - 880_000, last: 'Buddy was closed', summary: '', files: [], filesChanged: 0 },
     ].map(t => ({ backend: 'codex', ...t }));
     await panel.webContents.executeJavaScript(`setTasks(${JSON.stringify(sample)}); expandTask('s1');`);
+  }
+  if (process.env.BUDDY_SNAPSHOT_REMINDERS) { // sample reminders (in memory), to check the Reminders card
+    const now = Date.now();
+    reminders.add({ at: now + 20 * 60_000, text: 'call Sam about the venue' });
+    reminders.add({ at: now + 10 * 60_000, text: 'timer', timer: true });
+    reminders.add({ at: now + 26 * 3_600_000, text: 'pay the electricity bill' });
+    remindersChanged();
   }
   if (process.env.BUDDY_SNAPSHOT_LESSON) { // sample lesson, to check the Lesson card
     const steps = ['Click the status filter', 'Choose Open', 'Check that only open orders show'];
@@ -1467,6 +1576,8 @@ if (primary) app.whenReady().then(async () => {
   agents = new AgentManager({ log, keep: 50, maxRunning: settings.agentMaxRunning, file: SNAPSHOT ? null : path.join(app.getPath('userData'), 'agents.json') });
   agents.on('update', onAgentUpdate);
   agents.on('line', (t, line) => log(`agent ${t.id} | ${line.length > 400 ? `${line.slice(0, 400)}…` : line}`));
+  reminders = createReminders(SNAPSHOT ? null : path.join(app.getPath('userData'), 'reminders.json'));
+  if (!SNAPSHOT && !SELFTEST) { setTimeout(fireReminders, 3000); setInterval(fireReminders, REMINDER_TICK_MS); } // the first tick fires what came due while Buddy was closed
   createEngine();
   if (SELFTEST) setTimeout(() => selftestFailed('timed out waiting for codex, stt and tts'), 180_000);
   if (SNAPSHOT) {

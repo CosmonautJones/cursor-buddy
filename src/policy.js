@@ -19,9 +19,12 @@ const normKeys = keys => String(keys || '').toLowerCase().replace(/\s+/g, '')
   .split('+').map(k => ({ control: 'ctrl', del: 'delete', return: 'enter' }[k] || k)).join('+');
 
 // {risky, why}: the model's own flag ([CLICK!:...]) or a local second opinion. Either one suffices.
+// Writing the clipboard ('copy') is never risky; pasting a draft ('paste') only when the model flags it, since
+// a draft is all reply words ("I'll reply...") and pasting sends nothing (sending is its own risky click).
 function riskOf(action, goal = '') {
-  if (!action) return { risky: false, why: '' };
+  if (!action || action.kind === 'copy') return { risky: false, why: '' };
   if (action.risky) return { risky: true, why: 'flagged by the model' };
+  if (action.kind === 'paste') return { risky: false, why: '' };
   if (action.kind === 'key') {
     const keys = normKeys(action.keys);
     if (RISKY_KEYS.has(keys)) return { risky: true, why: `key ${keys}` };

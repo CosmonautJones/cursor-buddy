@@ -1,0 +1,149 @@
+// Everyday helpers (SPEC §8.8): what a short utterance asks for, parsed locally. Pure, unit tested with a fixed
+// `now`. reminderIntent -> {at, text}; recallIntent -> {fromDate, toDate, label}; clipboardIntent,
+// summarizeIntent, replyIntent -> true/false; cancelReminderIntent -> true/false.
+
+// Whisper writes "Remind me in 20 minutes to call Sam." and "at 3 p.m."; strip what doesn't carry meaning.
+const norm = text => String(text || '').replace(/[’‘]/g, "'").replace(/\b([ap])\.\s?m\b\.?/gi, '$1m').replace(/[.!?]+\s*$/, '').replace(/\s+/g, ' ').trim();
+const POLITE = /^(?:(?:hey|hi|ok|okay|so|um|uh|buddy|please|can you|could you|would you|will you|go ahead and)\b[\s,]*)*/i;
+
+const WORDS = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, fifteen: 15, twenty: 20, 'twenty five': 25, thirty: 30, forty: 40, 'forty five': 45, fifty: 50, sixty: 60, ninety: 90, 'a couple of': 2, 'a couple': 2, 'a few': 3 };
+const NUM = `\\d+(?:\\.\\d+)?|a couple of|a couple|a few|twenty[- ]five|forty[- ]five|${Object.keys(WORDS).filter(w => !/ /.test(w)).sort((a, b) => b.length - a.length).join('|')}`;
+const UNIT = 'seconds?|secs?|minutes?|mins?|hours?|hrs?';
+const PART = `(?:${NUM})\\s*-?\\s*(?:${UNIT})(?:\\s+and\\s+a\\s+half)?`;
+const DURS = `half an hour|an? hour and a half|${PART}(?:\\s*(?:,|and)?\\s*${PART})?`;
+const UNIT_MS = u => (/^s/.test(u) ? 1000 : /^m/.test(u) ? 60_000 : 3_600_000);
+const num = s => { const k = s.toLowerCase().replace('-', ' '); return k in WORDS ? WORDS[k] : Number(k); };
+
+function durationMs(s) {
+  const t = s.toLowerCase();
+  if (t === 'half an hour') return 1_800_000;
+  if (/^an? hour and a half$/.test(t)) return 5_400_000;
+  let ms = 0;
+  for (const m of t.matchAll(new RegExp(`(${NUM})\\s*-?\\s*(${UNIT})(\\s+and\\s+a\\s+half)?`, 'gi'))) {
+    const n = num(m[1]), unit = UNIT_MS(m[2]);
+    ms += (n + (m[3] ? 0.5 : 0)) * unit;
+  }
+  return Math.round(ms);
+}
+
+const pad = n => String(n).padStart(2, '0');
+const localDate = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const at = (base, days, h, m) => { const d = new Date(base); d.setDate(d.getDate() + days); d.setHours(h, m, 0, 0); return d.getTime(); };
+
+// The time of a reminder: a duration ("in 20 minutes"; timers also "for 10 minutes", "a 10 minute timer") or
+// a clock time ("at 3pm", "at 15:30", "tomorrow at 9", "tonight at 8"; plain "tomorrow" is 9:00). Clock times
+// without am/pm mean the next one to come (3:30 -> 3:30 or 15:30); past times roll to tomorrow.
+// -> {at, spans: [[start, end]...]} (what to cut out of the text) or null.
+function findWhen(t, now, timer) {
+  // "in"/"after" first; "for" ("set a timer for 10 minutes", "a reminder for 10 minutes") only when there is neither.
+  const dur = new RegExp(`\\b(?:in|after)\\s+(${DURS})\\b${timer ? `|\\b(${DURS})\\s*-?\\s*timer\\b` : ''}`, 'i').exec(t)
+    || new RegExp(`\\bfor\\s+(${DURS})\\b`, 'i').exec(t);
+  if (dur) { const ms = durationMs(dur[1] || dur[2]); if (ms > 0) return { at: now + ms, spans: [[dur.index, dur.index + dur[0].length]] }; }
+  if (timer) return null;
+  const dayM = /\b(tomorrow|tonight|this (?:morning|afternoon|evening))(?:\s+(morning|afternoon|evening|night))?\b/i.exec(t);
+  const clockM = /\bat\s+(noon|midnight|(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm)?(?:\s*o'?clock)?)(?!\s*(?:%|percent|minutes?|hours?))\b/i.exec(t);
+  if (!dayM && !clockM) return null;
+  const spans = [dayM, clockM].filter(Boolean).map(m => [m.index, m.index + m[0].length]);
+  const day = (dayM?.[1] || '').toLowerCase(), part = `${day} ${(dayM?.[2] || '').toLowerCase()}`;
+  const tomorrow = day === 'tomorrow' ? 1 : 0;
+  if (!clockM) return day === 'tomorrow' && !/afternoon|evening|night/.test(part) ? { at: at(now, 1, 9, 0), spans } : null;
+  const word = clockM[1].toLowerCase();
+  let h, m = 0, ambiguous = false;
+  if (word === 'noon') h = 12;
+  else if (word === 'midnight') h = 0;
+  else {
+    h = Number(clockM[2]); m = Number(clockM[3] || 0);
+    const ampm = (clockM[4] || '').toLowerCase();
+    if (h > 23 || m > 59 || (ampm && (h < 1 || h > 12))) return null;
+    if (ampm) h = (h % 12) + (ampm === 'pm' ? 12 : 0);
+    else if (h >= 1 && h <= 12 && !/^0/.test(clockM[2])) {
+      if (/afternoon|evening|night|tonight/.test(part)) h = (h % 12) + 12;
+      else if (/morning/.test(part)) h %= 12;
+      else ambiguous = true;
+    }
+  }
+  if (ambiguous) {
+    if (tomorrow) return { at: at(now, 1, h <= 6 ? h + 12 : h % 12 === 0 ? 12 : h, m), spans }; // tomorrow at 9 -> 9 am, at 5 -> 5 pm
+    const am = at(now, 0, h % 12, m), pm = at(now, 0, (h % 12) + 12, m);
+    const next = [am, pm].find(x => x > now);
+    return { at: next ?? at(now, 1, h <= 6 ? h + 12 : h % 12 === 0 ? 12 : h, m), spans };
+  }
+  const today = at(now, tomorrow, h, m);
+  return { at: today > now ? today : at(now, tomorrow + 1, h, m), spans };
+}
+
+// The user's words, from Buddy's side: "call my mom" -> "call your mom".
+const SWAP = { my: 'your', me: 'you', mine: 'yours', myself: 'yourself', "i'm": "you're", "i'll": "you'll", "i've": "you've", i: 'you' };
+const swapPronouns = s => s.replace(/\b(my|me|mine|myself|i'm|i'll|i've|i am|i)\b/gi, w => (w.toLowerCase() === 'i am' ? 'you are' : SWAP[w.toLowerCase()]));
+
+const REMIND_LEAD = /^(?:remind me|set (?:a |an |me a )?reminder|add (?:a )?reminder|make (?:a )?reminder)\b/i;
+const TIMER_LEAD = /^(?:(?:set|start|make|put on|give me)\s+(?:a |an |me a )?)?(?:(?:[\w-]+\s*-?\s*){1,3}(?:seconds?|minutes?|mins?|hours?)\s*-?\s*)?timer\b/i;
+
+// "remind me in 20 minutes to call Sam", "remind me to stretch at 3:30", "remind me tomorrow at 9 to pay rent",
+// "set a timer for 10 minutes" (text 'timer') -> {at: epoch ms, text, timer?}. No time, or not a reminder -> null.
+function reminderIntent(text, now = Date.now()) {
+  const t = norm(text).replace(POLITE, '');
+  const timer = TIMER_LEAD.test(t) && !REMIND_LEAD.test(t);
+  if (!timer && !REMIND_LEAD.test(t)) return null;
+  const when = findWhen(t, now, timer);
+  if (!when || !(when.at > now)) return null;
+  if (timer) return { at: when.at, text: 'timer', timer: true };
+  let rest = t;
+  for (const [a, b] of when.spans.sort((x, y) => y[0] - x[0])) rest = `${rest.slice(0, a)} ${rest.slice(b)}`;
+  rest = rest.replace(REMIND_LEAD, '').replace(/\s+/g, ' ').trim()
+    .replace(/^(?:for|of|,)\s*/i, '').replace(/^to\s+/i, '').replace(/\s+(?:to|that|about)$/i, '').replace(/^[,\s]+|[,\s]+$/g, '');
+  return { at: when.at, text: swapPronouns(rest).slice(0, 200) || 'reminder' };
+}
+
+// "cancel my reminder", "cancel the timer", "never mind the reminder", "stop the timer".
+const cancelReminderIntent = text => /^(?:cancel|delete|remove|clear|stop|forget|never mind|nevermind|turn off)\s+(?:my|the|that|this)?\s*(?:next\s+)?(?:reminder|timer|alarm)s?(?:\s+please)?$/i.test(norm(text).replace(POLITE, ''));
+
+const clockText = ms => { const d = new Date(ms), h = d.getHours(); return `${h % 12 || 12}:${pad(d.getMinutes())} ${h < 12 ? 'AM' : 'PM'}`; };
+const durText = ms => { const min = Math.round(ms / 60_000); if (ms < 60_000) return `${Math.round(ms / 1000)} seconds`; if (min < 60) return `${min} minute${min === 1 ? '' : 's'}`; const h = Math.floor(min / 60), m = min % 60; return `${h} hour${h === 1 ? '' : 's'}${m ? ` ${m} minute${m === 1 ? '' : 's'}` : ''}`; };
+const remindWhat = text => (/^(?:that|about)\b/i.test(text) ? text : `to ${text}`);
+
+// What Buddy says back: "Okay, timer set for 10 minutes." / "Okay, at 3:20 PM I'll remind you to call Sam."
+function reminderSpeech(r, now = Date.now()) {
+  if (r.timer) return `Okay, timer set for ${durText(r.at - now)}.`;
+  const days = Math.round((at(r.at, 0, 0, 0) - at(now, 0, 0, 0)) / 86_400_000);
+  const when = `${days === 1 ? 'tomorrow ' : days > 1 ? `on ${localDate(new Date(r.at))} ` : ''}at ${clockText(r.at)}`;
+  return `Okay, ${when} I'll remind you ${remindWhat(r.text)}.`;
+}
+// What fires: the toast's body and the spoken line.
+const reminderLine = (r, missed) => (r.timer ? `Your timer is done${missed ? ' (missed earlier)' : ''}.` : `Reminder${missed ? ', missed earlier' : ''}: ${r.text}.`);
+
+// "clean up what I copied", "fix the text in my clipboard", "turn what I copied into a table".
+const clipboardIntent = text => /\b(clipboard|what i(?:'ve)? (?:just )?copied|what i have copied|the (?:text|stuff|thing) i (?:just )?copied|copied (?:text|stuff))\b/i.test(norm(text));
+
+// "summarize this", "sum up what's on screen", "what's this page about", "give me the gist". Not the clipboard.
+const summarizeIntent = text => {
+  const t = norm(text);
+  return !clipboardIntent(t) && /\b(summari[sz]e|summary|sum (?:this |it |that )?up|tl ?;? ?dr|the gist|rundown|what(?:'s| is) (?:this|the) (?:page|article|email|document|doc|thread|post|screen) about)\b/i.test(t);
+};
+
+// "draft a reply saying I'll be there", "write a response to this email", "reply to him that ...". Not "send".
+const replyIntent = text => {
+  const t = norm(text);
+  return /\b(draft|write|compose|type up|prepare)\b.{0,40}\b(repl(?:y|ies)|response|answer|email|message)\b|\b(reply|respond|write back|answer) to (?:this|that|the|him|her|them|it)\b|^(?:reply|respond)\b/i.test(t);
+};
+
+// "what was I doing yesterday", "what did I work on last week", "what was I up to on Monday"
+// -> {fromDate, toDate, label} as local YYYY-MM-DD dates (inclusive), or null.
+const DAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+function recallIntent(text, now = Date.now()) {
+  const t = norm(text).toLowerCase();
+  if (!/\b(?:what|which)\b.*\b(?:was i|were we|did i|did we|have i been|i was|i did)\b.*\b(?:doing|do|working on|work on|up to|busy with|on about)\b|\bremind me what i (?:did|was doing|worked on)\b/.test(t)) return null;
+  const day = n => localDate(new Date(at(now, n, 12, 0)));
+  if (/\bday before yesterday\b/.test(t)) return { fromDate: day(-2), toDate: day(-2), label: 'the day before yesterday' };
+  if (/\byesterday\b/.test(t)) return { fromDate: day(-1), toDate: day(-1), label: 'yesterday' };
+  if (/\b(?:today|this morning|this afternoon|earlier)\b/.test(t)) return { fromDate: day(0), toDate: day(0), label: 'today' };
+  if (/\blast week\b|\bthis past week\b|\bpast (?:7|seven) days\b/.test(t)) return { fromDate: day(-7), toDate: day(-1), label: 'last week' };
+  const wd = new RegExp(`\\b(?:on |last )?(${DAYS.join('|')})\\b`).exec(t);
+  if (wd) {
+    const back = ((new Date(now).getDay() - DAYS.indexOf(wd[1]) + 7) % 7) || 7; // the most recent one before today
+    return { fromDate: day(-back), toDate: day(-back), label: `on ${wd[1][0].toUpperCase()}${wd[1].slice(1)}` };
+  }
+  return null;
+}
+
+module.exports = { reminderIntent, cancelReminderIntent, reminderSpeech, reminderLine, clipboardIntent, summarizeIntent, replyIntent, recallIntent, durationMs, localDate };

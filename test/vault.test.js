@@ -200,3 +200,26 @@ test('agentNote: Handoff Template shape, folder name only, sanitized, written wi
   assert.strictEqual(V.parseAgentNote('# something else'), null);
   fs.rmSync(root, { recursive: true, force: true });
 });
+
+test('sessionNotes: only Buddy session notes in the date range, newest 3, oldest first, sanitized and capped', () => {
+  const root = skeleton(), dir = path.join(root, '02-Shared Work/Handoffs');
+  const note = (summary, extra = '') => V.sessionNote({ start: new Date(2026, 10, 3, 9, 0), end: new Date(2026, 10, 3, 9, 30), summary, extraLines: [extra], followUps: ['ship the fix'] });
+  fs.writeFileSync(path.join(dir, '2026-11-02 1000 Cursor Buddy - session.md'), note('Monday work'));
+  fs.writeFileSync(path.join(dir, '2026-11-03 0900 Cursor Buddy - session.md'), note('Fixed the export', 'password: hunter2'));
+  fs.writeFileSync(path.join(dir, '2026-11-03 1400 Cursor Buddy - session.md'), note('Wrote the report'));
+  fs.writeFileSync(path.join(dir, '2026-11-03 1400 Cursor Buddy - session (2).md'), note('Second note same minute'));
+  fs.writeFileSync(path.join(dir, '2026-11-03 1500 Cursor Buddy - session.md'), note('Third'));
+  fs.writeFileSync(path.join(dir, '2026-11-03 1500 Cursor Buddy - agent fix tests.md'), note('agent note'));
+  fs.writeFileSync(path.join(dir, '2026-11-03 Claude Code - Cursor Buddy session.md'), note('other agent'));
+  const got = V.sessionNotes(root, '2026-11-03', '2026-11-03');
+  assert.deepStrictEqual(got.map(n => `${n.date} ${n.time}`), ['2026-11-03 14:00', '2026-11-03 14:00', '2026-11-03 15:00']);
+  assert.match(got[0].text, /Done: (Wrote the report|Second note same minute)/);
+  assert.match(got[0].text, /ship the fix/);
+  assert.doesNotMatch(got[0].text, /type: ai-handoff|Objective|Canonical links|\[\[/);
+  const all = V.sessionNotes(root, '2026-11-01', '2026-11-03', { max: 5, maxChars: 900 });
+  assert.strictEqual(all.length, 5);
+  assert.ok(all.reduce((n, x) => n + x.text.length, 0) <= 900);
+  assert.doesNotMatch(all.map(n => n.text).join('\n'), /hunter2/);
+  assert.deepStrictEqual(V.sessionNotes(root, '2026-10-01', '2026-10-31'), []);
+  assert.deepStrictEqual(V.sessionNotes(path.join(root, 'missing'), '2026-11-03', '2026-11-03'), []);
+});

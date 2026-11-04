@@ -220,3 +220,8 @@ test('actGoalText with an approved plan asks for STEP tags; planGoalText asks fo
   assert.match(p, /\[PLAN:Goal\|step one\|step two\|\.\.\.\] with 1 to 10/);
   assert.match(p, /No action tag yet/);
 });
+
+test('actionLabel: paste and copy count lines', () => {
+  assert.strictEqual(actionLabel({ kind: 'paste', text: 'Hi\nthere\n' }), 'paste the draft (2 lines)');
+  assert.strictEqual(actionLabel({ kind: 'copy', text: 'one' }), 'copy the result (1 line)');
+});
