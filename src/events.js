@@ -8,7 +8,7 @@ const path = require('node:path');
 
 // Per type: n = numbers (rounded), b = booleans, e = enum strings.
 const FIELDS = {
-  turn: { n: ['transcriptMs', 'firstTokenMs', 'firstAudioMs', 'totalMs', 'points', 'marks', 'bridgeAudioMs', 'deepFirstAudioMs'], e: ['model', 'mode', 'access', 'category', 'kind', 'brain'], b: ['failed', 'escalated'] },
+  turn: { n: ['transcriptMs', 'firstTokenMs', 'firstAudioMs', 'totalMs', 'points', 'marks', 'bridgeAudioMs', 'deepFirstAudioMs'], e: ['model', 'mode', 'access', 'category', 'kind', 'brain'], b: ['failed', 'escalated', 'cancelled'] },
   action: { e: ['kind', 'outcome', 'by', 'access', 'reason', 'decision'], b: ['risky'] },
   agent: { n: ['durationMs', 'filesChanged'], e: ['phase', 'outcome', 'backend', 'tier', 'model'], b: ['cancelled', 'network'] },
   teach: { n: ['step', 'total'], e: ['result'] },

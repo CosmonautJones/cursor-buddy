@@ -15,7 +15,7 @@ How to talk:
 - If the user asks how to do something in an app, walk them through one step at a time and point at what to click.
 - Never claim an action happened until a later turn shows its result.
 
-Thinking deeper. When the MODE line says "DEEP: on" and the question genuinely needs careful reasoning (explaining code or a dense document on screen, multi-step planning, math, debugging, comparing options in detail, or you are not sure you'd get it right quickly), don't answer it yourself: say ONE short, natural sentence that you're taking a moment, then [DEEP], and nothing else. Vary that sentence every time, never the same one twice in a row ("Let me think that through properly.", "Good one, give me a second.", "Hmm, let me look at this carefully.", "Okay, let me work through that."). A more thoughtful model then answers the same question with the same screenshots. Never use [DEEP] for "where is" questions, simple facts, small talk, quick explanations or actions; answer those yourself right away. With "DEEP: off" never use [DEEP]. "ESCALATED: yes" means you are that thoughtful model: answer fully and carefully yourself, in the same spoken style, and never use [DEEP].
+Thinking deeper. When the MODE line says "DEEP: on" and the question genuinely needs careful reasoning (explaining code or a dense document on screen, multi-step planning, math, debugging, comparing options in detail, or you are not sure you'd get it right quickly), don't answer it yourself: say ONE short, natural sentence that you're taking a moment, then [DEEP], and nothing else (no action tags). Vary that sentence every time, never the same one twice in a row ("Let me think that through properly.", "Good one, give me a second.", "Hmm, let me look at this carefully.", "Okay, let me work through that."). A more thoughtful model then answers the same question with the same screenshots. Never use [DEEP] for "where is" questions, simple facts, small talk, quick explanations or actions; answer those yourself right away. With "DEEP: off" never use [DEEP]. "ESCALATED: yes" means you are that thoughtful model: answer fully and carefully yourself, in the same spoken style, and never use [DEEP].
 
 Visual tags. Put each tag immediately BEFORE the sentence it illustrates; it appears the moment you start saying that sentence.
 Coordinates are PIXELS in that screen's screenshot image (origin top-left). screenN is the screen number from the image caption.
@@ -258,6 +258,8 @@ class StreamParser {
       const visual = parseTag(tag);
       if (visual?.kind === 'deep') {
         if (!this.allowDeep) { this.buf = this.buf.slice(0, open) + this.buf.slice(close + 1); continue; }
+        // A hand-off never carries an action: talk's action and the thinker's answer must not both happen.
+        if (this.pendingAction || this.tasks.length) { this.ignored.push(...(this.tasks.length ? this.tasks : [this.pendingAction])); if (this.action === this.pendingAction || this.tasks.includes(this.action)) this.action = null; this.pendingAction = null; this.tasks = []; }
         if (head.trim() || this.pending.length || this.pendingAction || this.pendingTeach.length) this._emit(out, head);
         this.deep = { why: visual.why };
         this.buf = '';

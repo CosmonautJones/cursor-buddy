@@ -256,7 +256,7 @@ function flushTurnStat() {
   const t = turnStat; turnStat = null;
   if (!t?.ended) return null;
   const ev = { transcriptMs: t.transcriptMs, firstTokenMs: t.firstTokenMs, firstAudioMs: t.firstAudioMs, totalMs: t.totalMs, model: t.model, mode: t.mode, access: t.access, points: t.points, marks: t.marks, category: t.category, kind: t.kind, failed: !!t.failed,
-    brain: t.brain || 'talk', escalated: !!t.escalated, ...(t.escalated && { bridgeAudioMs: t.firstAudioMs, deepFirstAudioMs: t.deepFirstAudioMs }) };
+    brain: t.brain || 'talk', escalated: !!t.escalated, ...(t.cancelled && { cancelled: true }), ...(t.escalated && { bridgeAudioMs: t.firstAudioMs, deepFirstAudioMs: t.deepFirstAudioMs }) };
   const ms = v => (v == null ? '-' : `${v}ms`);
   log(t.escalated ? `turn escalated: bridge ${ms(t.firstAudioMs)}, deep ${t.model} first audio ${ms(t.deepFirstAudioMs)}` : `turn ${ev.brain} ${t.model} first audio ${ms(t.firstAudioMs)}`);
   track('turn', ev);
@@ -398,7 +398,7 @@ function endListening() {
 
 ipcMain.on('transcript', async (_e, { text, ms, error, micError, turn }) => {
   if (error) log(`stt: ${error}`);
-  if (micError) { listening = false; clearTimeout(takeOverTimer); setInk(false); toOverlays('ink-clear'); return showHint(micHint(micError) || HINTS.noMic, 2500, true); }
+  if (micError) { listening = false; clearTimeout(takeOverTimer); if (ducked) { ducked = false; toEngine('unduck'); } setInk(false); toOverlays('ink-clear'); return showHint(micHint(micError) || HINTS.noMic, 2500, true); }
   if (turn !== turnSeq) return; // a recording from before the latest press
   if (!text) { toOverlays('ink-clear'); return mode === 'thinking' ? showHint(error ? HINTS.waking : HINTS.missed, 2500, !!error) : null; }
   log(`heard (${ms}ms): ${text}`);
@@ -515,14 +515,15 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
     const prompt = buildUserText(text, history.recent(10), screens, mode, opts.lesson, { access: store.get().access, style: buddyMode.styleLine, handoffs, clipboard: opts.clipboard ?? null, hint: opts.hint || '', deep: canDeep ? 'on' : 'off', escalated: !!opts.escalated });
     let handedOff = false, streaming = false;
     const onDelta = d => {
-      if (opts.escalated && !streaming) { streaming = true; deepEscOff(); } // the deep answer is here: Esc is the app's again
+      if (opts.escalated && !streaming) { streaming = true; if (deepWait) deepWait.streaming = true; deepEscOff(); } // the deep answer is here: Esc is the app's again
       emit(parser.push(d));
       if (parser.deep && !handedOff) { handedOff = true; brain.interrupt().catch(() => {}); } // no need to hear the rest
     };
     const r = await brain.ask({ text: prompt, images: screens.map(s => s.url), onDelta,
       ...(use && { model: use.model, effort: use.effort, serviceTier: use.serviceTier }), ...(opts.escalated && { timeoutMs: DEEP_TIMEOUT_MS }) });
     if (turn !== turnSeq) return;
-    if (parser.deep) return escalate(text, screens, turn, mode, opts, parser.deep, r);
+    if (parser.deep && offered) log('deep: ignored, an action was already offered this turn'); // it plays out as a normal answer
+    else if (parser.deep) return escalate(text, screens, turn, mode, opts, parser.deep, r);
     if (turnStat?.turn === turn) Object.assign(turnStat, { firstTokenMs: r.firstDeltaMs, totalMs: r.totalMs, model: r.model || brain.model, brain: role, ended: true });
     if (opts.escalated) endDeep();
     emit(parser.end());
@@ -593,6 +594,7 @@ function escalate(text, screens, turn, turnMode, opts, deep, r) {
   if (turnStat?.turn === turn) Object.assign(turnStat, { escalated: true, brain: 'think' });
   deepWait = { turn, esc: !act.active() };
   if (deepWait.esc) shortcut('Escape', true, () => {
+    if (act.active()) return abortAct('esc', HINTS.stopped); // the kill switch always wins
     if (deepWait?.turn !== turn) return;
     log('deep: cancelled by Esc');
     turnSeq++; endDeep(); brain.interrupt().catch(() => {});
@@ -614,7 +616,12 @@ function deepEscOff() {
   deepWait.esc = false;
   if (!act.active()) shortcut('Escape', false);
 }
-function endDeep() { deepEscOff(); deepWait = null; }
+function endDeep() {
+  deepEscOff();
+  // Cancelled before it finished (Esc, a new question, the watchdog): still one turn event, so Insights counts it.
+  if (deepWait && turnStat?.turn === deepWait.turn && !turnStat.ended) { Object.assign(turnStat, { ended: true, cancelled: true, model: brainFor('think')?.model || brain.model }); flushTurnStat(); }
+  deepWait = null;
+}
 function deepFailed() { setMode('idle'); say(DEEP_FAIL); }
 
 ipcMain.on('seg-start', (_e, seg) => {
@@ -639,7 +646,8 @@ ipcMain.on('seg-start', (_e, seg) => {
   }
 });
 ipcMain.on('speech-done', (_e, { turn } = {}) => {
-  if (deepWait?.turn === turn && turn === turnSeq) { if (mode === 'speaking' || mode === 'thinking') setMode('deep'); return; } // the bridge is done; the deep answer is still coming
+  // The bridge is done; the deep answer is still coming (or already playing: a speech-done between its phrases).
+  if (deepWait?.turn === turn && turn === turnSeq) { if (!deepWait.streaming && (mode === 'speaking' || mode === 'thinking')) setMode('deep'); return; }
   if (turnStat?.turn === turn && turnStat.ended) flushTurnStat();
   if (chimeTurn === turn) { chimeTurn = null; if (turn === turnSeq && !listening) earcon('done'); }
   if (turn !== turnSeq) return;

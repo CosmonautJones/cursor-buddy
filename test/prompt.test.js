@@ -480,6 +480,25 @@ test('StreamParser with deep on: the bridge is emitted, then nothing; parser.dee
   assert.deepStrictEqual(bare.deep, { why: '' });
 });
 
+test('StreamParser with deep on: an action before [DEEP] is dropped, never sent with the bridge', () => {
+  const p = new StreamParser({ deep: true });
+  const out = p.push('Let me think. [CLICK:10,10:Save:screen1] [DEEP]');
+  assert.deepStrictEqual(out.map(s => s.text), ['Let me think.']);
+  assert.ok(out.every(s => !s.action));
+  assert.strictEqual(p.action, null);
+  assert.deepStrictEqual(p.deep, { why: '' });
+  assert.strictEqual(p.ignored[0].kind, 'click');
+  const dev = new StreamParser({ deep: true, maxTasks: 3 });
+  const segs = [...dev.push('On it. [TASK:Fix lint|Run eslint.] Hmm, actually [DEEP]'), ...dev.end()];
+  assert.ok(segs.every(s => !s.action));
+  assert.strictEqual(dev.action, null);
+  // An action already sent with an earlier phrase stays sent; main then ignores the [DEEP] (runTurn's `offered`).
+  const sent = new StreamParser({ deep: true });
+  const early = sent.push('[CLICK:10,10:Save:screen1] Saving it. Let me think. [DEEP]');
+  assert.strictEqual(early[0].action.kind, 'click');
+  assert.deepStrictEqual(sent.deep, { why: '' });
+});
+
 test('StreamParser with deep off (default): [DEEP] is dropped and the answer goes on', () => {
   const p = new StreamParser();
   const out = [...p.push('Sure thing. [DEEP] It is 4.'), ...p.end()];
