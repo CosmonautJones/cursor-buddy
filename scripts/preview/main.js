@@ -9,15 +9,25 @@ async function logOverlaps(win, name) {
   const n = await win.webContents.executeJavaScript('buddyLayout.countOverlaps(buddyLabels())');
   console.log(`${name} label overlaps: ${n}`);
 }
+// Two animation frames first: a hidden window's first capture can otherwise be a stale frame.
+const settle = win => win.webContents.executeJavaScript('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
 async function capture(win, name) {
+  await settle(win);
   const img = await win.webContents.capturePage();
   const out = path.join(__dirname, '..', '..', 'test-results', name);
   fs.mkdirSync(path.dirname(out), { recursive: true }); fs.writeFileSync(out, img.toPNG());
   console.log('wrote', out);
 }
 app.whenReady().then(async () => {
-  const win = new BrowserWindow({ width: 1000, height: 650, show: false, webPreferences: { preload: undefined, contextIsolation: false } });
+  process.on('unhandledRejection', e => { console.log(`preview failed: ${e.stack}`); app.exit(1); });
+  const win = new BrowserWindow({ width: 1000, height: 650, show: false, webPreferences: { preload: undefined, contextIsolation: false, backgroundThrottling: false } }); // like the overlay: no rAF throttling
   win.webContents.on('console-message', e => { if (e.level === 'error') console.log(`[overlay error] ${e.message}`); });
+  if (process.env.BUDDY_PREVIEW !== 'states') await scenes(win);
+  await buddyStates(win);
+  app.quit();
+});
+
+async function scenes(win) {
   await win.loadFile(path.join(__dirname, 'preview.html'));
   const tags = ['[CIRCLE:120,330,34:Work order:screen1]', '[ARROW:420,120,250,330:open this:screen1]', '[BOX:60,290,940,380:screen1]',
     '[HIGHLIGHT:60,420,600,450:screen1]', '[UNDERLINE:60,520,400,520:screen1]', '[SKETCH:Work order flow|Open->In progress:assign|In progress->Done:verify|Open->Cancelled]'];
@@ -111,6 +121,7 @@ app.whenReady().then(async () => {
     await win.webContents.executeJavaScript(`document.body.style.background = 'linear-gradient(90deg, #fff 200px, #1e1e1e 200px)';
       fire('settings',{access:'${access}',mode:'${mode}',badge:'${badge}',motion:'full'}); fire('cursor',{x:178,y:82}); fire('state',{mode:'idle'});`);
     await new Promise(r => setTimeout(r, 900));
+    await settle(win);
     crops.push((await win.webContents.capturePage({ x: 100, y: 40, width: 220, height: 110 })).toDataURL());
   }
   const trays = levels.map(([l]) => nativeImage.createFromPath(path.join(__dirname, '..', '..', 'assets', `tray-${l}.png`)).toDataURL());
@@ -132,5 +143,43 @@ app.whenReady().then(async () => {
   const [planRect, capRect] = await win.webContents.executeJavaScript('[window.buddyPlanRect, window.buddyCaptionRect]');
   const hit = planRect && capRect && planRect.x < capRect.x + capRect.w && capRect.x < planRect.x + planRect.w && planRect.y < capRect.y + capRect.h && capRect.y < planRect.y + planRect.h;
   console.log(`plan-preview plan ${JSON.stringify(planRect)} caption ${JSON.stringify(capRect)} overlap: ${!!hit}`);
-  app.quit();
-});
+}
+
+async function buddyStates(win) {
+  // Every buddy state x {cursor, ascii} x {dark, light background}, cropped around the buddy into one grid.
+  const STATES = [['idle', {}], ['listening', {}], ['thinking', {}], ['speaking', {}], ['pointing', {}], ['awaiting', { awaiting: true }],
+    ['acting', { acting: true }], ['teaching', { teaching: true }], ['agents', { agents: 2 }], ['blocked', { blocked: true, hint: "I don't type into password fields" }]];
+  const modeOf = { listening: 'listening', thinking: 'thinking', speaking: 'speaking', pointing: 'speaking', awaiting: 'speaking', acting: 'thinking' };
+  const cols = [['cursor', '#1e1e1e'], ['cursor', '#ffffff'], ['ascii', '#1e1e1e'], ['ascii', '#ffffff']];
+  const cells = [];
+  for (const [state, extra] of STATES) {
+    for (const [style, bg] of cols) {
+      await win.loadFile(path.join(__dirname, 'preview.html'));
+      await win.webContents.executeJavaScript(`document.body.style.background = '${bg}';
+        fire('settings',{access:'ask',mode:'buddy',badge:'B',motion:'full',buddyStyle:'${style}'}); fire('cursor',{x:96,y:44});
+        fire('state', ${JSON.stringify({ mode: modeOf[state] || 'idle', ...extra })});
+        ${state === 'listening' ? "setInterval(() => fire('level', 0.3 + Math.random() * 0.6), 50);" : ''}
+        ${state === 'pointing' ? "fire('point',{x:132,y:52});" : ''}`);
+      await new Promise(r => setTimeout(r, state === 'pointing' ? 3000 : 1100));
+      await settle(win);
+      cells.push((await win.webContents.capturePage({ x: 40, y: 0, width: 340, height: 104 })).toDataURL());
+    }
+  }
+  const tofu = await win.webContents.executeJavaScript(`(() => {
+    // A glyph no font has renders like a private-use character; compare each face character's pixels with one.
+    const c = document.createElement('canvas'); c.width = c.height = 40; const x = c.getContext('2d');
+    const px = ch => { x.clearRect(0, 0, 40, 40); x.font = '28px ' + buddyTheme.mono; x.fillStyle = '#000'; x.fillText(ch, 4, 30); return x.getImageData(0, 0, 40, 40).data.join(); };
+    const none = px('\uE000'), chars = [...new Set(buddyFaces.STATES.flatMap(s => [...buddyFaces.faceFor(s, 'ascii', { agents: 2 }), ...buddyFaces.faceFor(s, 'cursor', { open: true })]))];
+    return chars.filter(ch => !(ch >= '̀' && ch <= 'ͯ') &&px(ch) === none);
+  })()`);
+  console.log(`buddy-states tofu glyphs: ${tofu.length ? tofu.join(' ') : 'none'}`);
+  win.setContentSize(80 + 4 * 342, 22 + STATES.length * 106);
+  await win.loadURL(`data:text/html,${encodeURIComponent(`<meta charset="utf-8"><body style="margin:0;overflow:hidden;background:#777;font:12px Segoe UI;color:#fff">
+    <div style="display:grid;grid-template-columns:80px repeat(4,340px);grid-template-rows:20px;grid-auto-rows:104px;gap:2px">
+    <div></div>${cols.map(([s, b]) => `<div style="padding:3px">${s} on ${b}</div>`).join('')}
+    ${STATES.map(([st], r) => `<div style="padding:6px">${st}</div>${cols.map((_, c) => `<img src="${cells[r * cols.length + c]}" style="display:block">`).join('')}`).join('')}</div></body>`)}`);
+  await new Promise(r => setTimeout(r, 500));
+  const grid = await win.webContents.capturePage({ x: 0, y: 0, width: 80 + 4 * 342, height: 22 + STATES.length * 106 });
+  fs.writeFileSync(path.join(__dirname, '..', '..', 'test-results', 'buddy-states.png'), grid.toPNG());
+  console.log('wrote buddy-states.png');
+}

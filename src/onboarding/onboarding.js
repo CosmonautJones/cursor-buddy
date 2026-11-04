@@ -71,15 +71,16 @@ async function startMic() {
   micCtx.createMediaStreamSource(micStream).connect(analyser);
   const buf = new Float32Array(analyser.fftSize), gate = createLevelGate(0.02, 300);
   const g = $('meter').getContext('2d'), W = $('meter').width, H = $('meter').height;
+  const css = getComputedStyle(document.documentElement), tok = n => css.getPropertyValue(n).trim();
   const draw = () => {
     analyser.getFloatTimeDomainData(buf);
     let sum = 0; for (const v of buf) sum += v * v;
     const rms = Math.sqrt(sum / buf.length);
-    g.fillStyle = '#0f172a'; g.fillRect(0, 0, W, H);
-    g.fillStyle = rms >= 0.02 ? '#22c55e' : '#3b82f6'; g.fillRect(0, 0, Math.min(1, rms * 8) * W, H);
+    g.fillStyle = tok('--surface-2'); g.fillRect(0, 0, W, H);
+    g.fillStyle = rms >= 0.02 ? tok('--success') : tok('--accent'); g.fillRect(0, 0, Math.min(1, rms * 8) * W, H);
     if (gate.feed(rms, performance.now())) {
       setStep('mic', 'done'); $('mic-detail').textContent = 'Heard you!';
-      g.fillStyle = '#22c55e'; g.fillRect(0, 0, W, H);
+      g.fillStyle = tok('--success'); g.fillRect(0, 0, W, H);
       return stopMic();
     }
     micRaf = requestAnimationFrame(draw);

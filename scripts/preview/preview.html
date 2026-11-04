@@ -8,6 +8,8 @@ const handlers = {};
 window.buddy = { on: (c, f) => (handlers[c] ||= []).push(f), send() {} };
 window.fire = (c, d) => (handlers[c] || []).forEach(f => f(d));
 </script>
+<script src="../../src/overlay/theme.js"></script>
+<script src="../../src/overlay/faces.js"></script>
 <script src="../../src/overlay/text.js"></script>
 <script src="../../src/overlay/layout.js"></script>
 <script src="../../src/overlay/marks.js"></script>

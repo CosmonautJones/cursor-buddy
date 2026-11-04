@@ -27,6 +27,13 @@ test('access and mode are validated', () => {
   assert.strictEqual(normalize({ mode: 7 }).mode, 'buddy');
 });
 
+test('buddyStyle: cursor by default, ascii allowed, anything else falls back', () => {
+  const { normalize } = createStore(tmp());
+  assert.strictEqual(DEFAULTS.buddyStyle, 'cursor');
+  assert.strictEqual(normalize({ buddyStyle: 'ascii' }).buddyStyle, 'ascii');
+  for (const buddyStyle of ['emoji', '', null, 3]) assert.strictEqual(normalize({ buddyStyle }).buddyStyle, 'cursor');
+});
+
 test('v0.3 actions/teachMode migrate to access/mode and are dropped', () => {
   const { normalize } = createStore(tmp());
   assert.deepStrictEqual([normalize({ actions: false }).access, normalize({ actions: true }).access], ['look', 'ask']);

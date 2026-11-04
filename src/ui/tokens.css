@@ -1,0 +1,57 @@
+/* Cursor Buddy design tokens (SPEC §8.3), shared by every HTML window. The canvas overlay reads the same
+   values from src/overlay/theme.js. Dark first; the light set follows prefers-color-scheme. */
+:root {
+  color-scheme: dark light;
+  --ink: #1F1F1F;
+  --paper: #F9F9F9;
+  --shadow: 0 2px 6px rgb(0 0 0 / .45);
+  --bg: #141414;
+  --surface: #1C1C1C;
+  --surface-2: #262626;
+  --line: #333333;
+  --text: #F2F2F2;
+  --muted: #A3A3A3;
+  --accent: #3A8DFF;
+  --accent-text: #0B1220;
+  --success: #30D080;
+  --danger: #FF6666;
+  --warn: #FFB224;
+  --user-ink: #F97316;
+  --level-look: #9AA0A6;
+  --level-ask: #3A8DFF;
+  --level-plan: #A78BFA;
+  --level-auto: #FFB224;
+  --radius-s: 6px;
+  --radius-m: 10px;
+  --radius-l: 14px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --font-ui: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", "Segoe UI Symbol", Consolas, monospace;
+  --ease: cubic-bezier(.2, .8, .2, 1);
+  --t-fast: 120ms;
+  --t-base: 200ms;
+  --t-slow: 320ms;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --shadow: 0 2px 6px rgb(0 0 0 / .18);
+    --bg: #F7F7F7;
+    --surface: #FFFFFF;
+    --surface-2: #EDEDED;
+    --line: #DCDCDC;
+    --text: #1A1A1A;
+    --muted: #5C5C5C;
+    --accent: #0A5BC4;
+    --accent-text: #FFFFFF;
+    --success: #13865A;
+    --danger: #D93636;
+    --warn: #B26A00;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root { --t-fast: 0ms; --t-base: 0ms; --t-slow: 0ms; }
+  *, *::before, *::after { animation-duration: 0ms !important; animation-iteration-count: 1 !important; transition-duration: 0ms !important; }
+}

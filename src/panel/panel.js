@@ -1,4 +1,5 @@
-// Control panel: live status, settings and recent conversation. Talks to main via window.buddy.
+// Control panel: tabs Home (status, level, mode, lesson, conversation), Tasks (agents), Insights and Settings.
+// Talks to main via window.buddy.
 const $ = id => document.getElementById(id);
 const HOTKEYS = { 'ctrl-alt': 'Ctrl+Alt', 'right-alt': 'Right Alt', 'ctrl-space': 'Ctrl+Space' };
 const VOICE_NAMES = { af_heart: 'Heart', af_bella: 'Bella', am_michael: 'Michael', am_fenrir: 'Fenrir', bf_emma: 'Emma', bm_george: 'George' };
@@ -32,6 +33,10 @@ function renderStatus() {
   $('st-usage').textContent = status.usage || '';
   const waiting = [status.codex !== 'ready' && 'Codex', status.stt !== 'ready' && 'ears', status.tts !== 'ready' && 'voice'].filter(Boolean);
   $('headline').textContent = waiting.length ? `Warming up: ${waiting.join(', ')}…` : `Hold ${HOTKEYS[settings.hotkey] || 'Ctrl+Alt'} and talk`;
+  // The header mascot wears the buddy's faces: happy when ready, thinking while warming up, crossed out on a problem.
+  const problem = ['signed-out', 'not-installed', 'error'].includes(status.codex) || status.stt === 'error' || status.tts === 'error';
+  $('mascot').textContent = problem ? '◤(×_×)' : waiting.length ? '◤(◔_◔)' : '◤(•‿•)';
+  $('mascot').classList.toggle('bad', problem);
   fillSelect($('model'), status.models || [], settings.model);
   fillSelect($('voice'), status.voices || [], settings.voice, v => VOICE_NAMES[v] ? `${VOICE_NAMES[v]} (${v})` : v);
 }
@@ -41,6 +46,7 @@ function renderSettings() {
   $('access').value = settings.access; $('access').dataset.level = settings.access;
   $('access-note').textContent = ACCESS_NOTES[settings.access] || '';
   $('mode').value = settings.mode;
+  $('buddyStyle').value = settings.buddyStyle;
   $('mode-note').textContent = MODE_NOTES[settings.mode] || '';
   $('agent-folder').textContent = settings.agentFolder || 'not set';
   $('agent-folder').title = settings.agentFolder || '';
@@ -54,7 +60,7 @@ function renderSettings() {
 function renderHistory(items) {
   const recent = items.slice(-20).reverse();
   const li = (u, b) => { const el = document.createElement('li'); el.innerHTML = '<div class="u"></div><div class="b"></div>'; el.firstChild.textContent = u; el.lastChild.textContent = b; return el; };
-  $('history').replaceChildren(...(recent.length ? recent.map(h => li(`you: ${h.user}`, h.assistant)) : [Object.assign(document.createElement('li'), { className: 'empty', textContent: 'Nothing yet.' })]));
+  $('history').replaceChildren(...(recent.length ? recent.map(h => li(`you: ${h.user}`, h.assistant)) : [Object.assign(document.createElement('li'), { className: 'empty', textContent: '(•‿•) nothing yet' })]));
 }
 
 // Agent tasks: status chip, elapsed time, last progress line and Cancel while queued or running.
@@ -75,7 +81,7 @@ function renderTasks() {
     }
     return li;
   });
-  $('agent-tasks').replaceChildren(...(items.length ? items : [Object.assign(document.createElement('li'), { className: 'empty', textContent: 'No agent tasks yet. Ask Buddy for code, file or script work.' })]));
+  $('agent-tasks').replaceChildren(...(items.length ? items : [Object.assign(document.createElement('li'), { className: 'empty', textContent: '(•‿•) no agent tasks yet. Ask Buddy for code, file or script work.' })]));
 }
 setInterval(() => { if (tasks.some(t => t.status === 'running')) renderTasks(); }, 1000);
 
@@ -101,6 +107,15 @@ const MODE_NOTES = {
   dev: 'Terse; hands real work to agents in your folder.',
   focus: 'Captions only, no voice, minimal motion.',
 };
+// Tabs. showTab is also called by main (tray 'Tasks…', snapshots) through 'panel-tab' or executeJavaScript.
+function showTab(name) {
+  if (!$(`tab-${name}`)) return;
+  for (const b of document.querySelectorAll('.tabs button')) b.setAttribute('aria-selected', String(b.dataset.tab === name));
+  for (const t of document.querySelectorAll('.tab')) t.hidden = t.id !== `tab-${name}`;
+}
+window.showTab = showTab;
+for (const b of document.querySelectorAll('.tabs button')) b.onclick = () => showTab(b.dataset.tab);
+
 const save = patch => buddy.invoke('settings:set', patch).then(s => { settings = s; renderSettings(); });
 $('model').onchange = e => save({ model: e.target.value });
 $('voice').onchange = e => save({ voice: e.target.value });
@@ -109,6 +124,7 @@ $('speed').onchange = e => save({ speed: Number(e.target.value) });
 for (const k of ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'agentNetwork']) $(k).onchange = e => save({ [k]: e.target.checked });
 $('access').onchange = e => save({ access: e.target.value });
 $('mode').onchange = e => save({ mode: e.target.value });
+$('buddyStyle').onchange = e => save({ buddyStyle: e.target.value });
 for (const r of document.querySelectorAll('input[name=hotkey]')) r.onchange = e => save({ hotkey: e.target.value });
 $('preview').onclick = async () => {
   $('preview').disabled = true; $('preview').textContent = 'Speaking…';
@@ -132,8 +148,9 @@ buddy.on('settings', s => { settings = s; renderSettings(); });
 buddy.on('history', renderHistory);
 buddy.on('agents', list => { tasks = list; renderTasks(); });
 buddy.on('lesson', renderLesson);
-// Buddy needs a folder before it can start an agent: bring the Agent card into view.
-buddy.on('panel-focus', id => { const el = $(id); if (!el) return; el.scrollIntoView({ block: 'nearest' }); el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 2500); });
+// Buddy needs a folder before it can start an agent: bring the Agent card (Tasks tab) into view.
+buddy.on('panel-tab', showTab);
+buddy.on('panel-focus', id => { const el = $(id); if (!el) return; showTab(el.closest('.tab').id.slice(4)); el.scrollIntoView({ block: 'nearest' }); el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 2500); });
 Promise.all([buddy.invoke('settings:get'), buddy.invoke('status:get'), buddy.invoke('history:get'), buddy.invoke('agents:list'), buddy.invoke('lesson:get')]).then(([s, st, h, a, l]) => {
   settings = s; status = st; tasks = a; renderSettings(); renderHistory(h); renderTasks(); renderLesson(l);
 });

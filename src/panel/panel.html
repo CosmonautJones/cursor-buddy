@@ -1,85 +1,112 @@
 <!doctype html>
 <html><head><meta charset="utf-8"><title>Cursor Buddy</title>
+<link rel="stylesheet" href="../ui/tokens.css">
 <link rel="stylesheet" href="panel.css"></head>
 <body>
 <header>
-  <svg width="22" height="22" viewBox="0 0 22 22"><path d="M3 2 L19 10 L11 12 L8 20 Z" fill="#3b82f6" stroke="#bfdbfe" stroke-width="1.2" stroke-linejoin="round"/></svg>
-  <div><h1>Cursor Buddy</h1><div id="headline" class="muted">Starting…</div></div>
+  <div class="mascot" id="mascot" aria-hidden="true">◤(•‿•)</div>
+  <div class="title"><h1>Cursor Buddy</h1><div id="headline" class="muted">Starting…</div></div>
 </header>
+<nav class="tabs" role="tablist">
+  <button role="tab" data-tab="home" aria-selected="true">Home</button>
+  <button role="tab" data-tab="tasks">Tasks</button>
+  <button role="tab" data-tab="insights">Insights</button>
+  <button role="tab" data-tab="settings">Settings</button>
+</nav>
 
-<section class="card" id="status">
-  <div class="row"><span>Codex</span><span id="st-codex" class="val"></span></div>
-  <div class="row"><span>Ears</span><span id="st-stt" class="val"></span></div>
-  <div class="row"><span>Voice</span><span id="st-tts" class="val"></span></div>
-  <div class="row" id="usage-row" hidden><span>Plan usage</span><span id="st-usage" class="val"></span></div>
-</section>
+<main>
+<div class="tab" id="tab-home" role="tabpanel">
+  <section class="card" id="status">
+    <div class="row"><span>Codex</span><span id="st-codex" class="val"></span></div>
+    <div class="row"><span>Ears</span><span id="st-stt" class="val"></span></div>
+    <div class="row"><span>Voice</span><span id="st-tts" class="val"></span></div>
+    <div class="row" id="usage-row" hidden><span>Plan usage</span><span id="st-usage" class="val"></span></div>
+  </section>
 
-<section class="card">
-  <div class="row"><label for="model">Model</label><select id="model"></select></div>
-  <div class="row"><label for="fast">Fast tier <span class="muted">(uses more allowance)</span></label><input type="checkbox" id="fast"></div>
-</section>
+  <section class="card" id="access-card">
+    <div class="row"><label for="access">Access level</label><select id="access">
+      <option value="look">Look only</option><option value="ask">Ask every action</option>
+      <option value="plan">Ask once per task</option><option value="auto">Autopilot</option>
+    </select></div>
+    <div id="access-note" class="muted note"></div>
+    <div class="row"><label for="mode">Mode</label><select id="mode">
+      <option value="buddy">Buddy</option><option value="learner">Learner</option>
+      <option value="dev">Dev</option><option value="focus">Focus (quiet)</option>
+    </select></div>
+    <div id="mode-note" class="muted note"></div>
+  </section>
 
-<section class="card">
-  <div class="row"><label for="voice">Voice</label><span><select id="voice"></select> <button id="preview">Preview</button></span></div>
-  <div class="row"><label for="speed">Speed <span id="speed-val" class="muted"></span></label><input type="range" id="speed" min="0.8" max="1.4" step="0.05"></div>
-</section>
+  <section class="card" id="teach">
+    <div class="muted note">Lessons: say "teach me how to …" (in Learner mode any how-to question). Then "done", "skip", "back", "do it" or "stop teaching".</div>
+    <div id="lesson" hidden>
+      <div class="row"><h2>Lesson</h2><button id="lesson-stop">Stop</button></div>
+      <div id="lesson-goal"></div>
+      <ol id="lesson-steps"></ol>
+    </div>
+  </section>
 
-<section class="card">
-  <h2>Push to talk (hold)</h2>
-  <div class="radios">
-    <label class="radio"><input type="radio" name="hotkey" value="ctrl-alt"> Ctrl+Alt</label>
-    <label class="radio"><input type="radio" name="hotkey" value="right-alt"> Right Alt</label>
-    <label class="radio"><input type="radio" name="hotkey" value="ctrl-space"> Ctrl+Space</label>
+  <section class="card grow">
+    <div class="row"><h2>Conversation</h2><button id="forget" class="link">Forget conversation</button></div>
+    <ol id="history"></ol>
+  </section>
+</div>
+
+<div class="tab" id="tab-tasks" role="tabpanel" hidden>
+  <section class="card grow" id="agent">
+    <div class="row"><h2>Agent</h2><span class="muted">code, commands and scripts</span></div>
+    <div class="row"><span id="agent-folder" class="path"></span><button id="agent-pick">Choose…</button></div>
+    <div id="agent-error" class="note bad" hidden></div>
+    <div class="row"><label for="agentNetwork">Allow network</label><input type="checkbox" id="agentNetwork"></div>
+    <div class="muted note">best effort: HTTPS may fail inside the Windows sandbox</div>
+    <ol id="agent-tasks"></ol>
+  </section>
+</div>
+
+<div class="tab" id="tab-insights" role="tabpanel" hidden>
+  <div class="empty-state">
+    <div class="mascot big" aria-hidden="true">(•‿•)</div>
+    <div>nothing to chart yet</div>
+    <div class="muted note">Turn times, actions and agent runs will show up here.</div>
   </div>
-  <div class="muted note">Ctrl+Space: the focused app also receives the space.</div>
-</section>
+</div>
 
-<section class="card">
-  <div class="row"><label for="captions">Captions</label><input type="checkbox" id="captions"></div>
-  <div class="row"><label for="alwaysShow">Always show buddy</label><input type="checkbox" id="alwaysShow"></div>
-  <div class="row"><label for="launchAtLogin">Launch at login</label><input type="checkbox" id="launchAtLogin"></div>
-</section>
+<div class="tab" id="tab-settings" role="tabpanel" hidden>
+  <section class="card">
+    <div class="row"><label for="model">Model</label><select id="model"></select></div>
+    <div class="row"><label for="fast">Fast tier <span class="muted">(uses more allowance)</span></label><input type="checkbox" id="fast"></div>
+  </section>
 
-<section class="card" id="access-card">
-  <div class="row"><label for="access">Access level</label><select id="access">
-    <option value="look">Look only</option><option value="ask">Ask every action</option>
-    <option value="plan">Ask once per task</option><option value="auto">Autopilot</option>
-  </select></div>
-  <div id="access-note" class="muted note"></div>
-  <div class="row"><label for="mode">Mode</label><select id="mode">
-    <option value="buddy">Buddy</option><option value="learner">Learner</option>
-    <option value="dev">Dev</option><option value="focus">Focus (quiet)</option>
-  </select></div>
-  <div id="mode-note" class="muted note"></div>
-</section>
+  <section class="card">
+    <div class="row"><label for="voice">Voice</label><span class="pair"><select id="voice"></select><button id="preview">Preview</button></span></div>
+    <div class="row"><label for="speed">Speed <span id="speed-val" class="muted"></span></label><input type="range" id="speed" min="0.8" max="1.4" step="0.05"></div>
+  </section>
 
-<section class="card" id="teach">
-  <div class="muted note">Lessons: say "teach me how to …" (in Learner mode any how-to question). Then "done", "skip", "back", "do it" or "stop teaching".</div>
-  <div id="lesson" hidden>
-    <div class="row"><h2>Lesson</h2><button id="lesson-stop">Stop</button></div>
-    <div id="lesson-goal"></div>
-    <ol id="lesson-steps"></ol>
-  </div>
-</section>
+  <section class="card">
+    <h2>Push to talk (hold)</h2>
+    <div class="radios">
+      <label class="radio"><input type="radio" name="hotkey" value="ctrl-alt"> Ctrl+Alt</label>
+      <label class="radio"><input type="radio" name="hotkey" value="right-alt"> Right Alt</label>
+      <label class="radio"><input type="radio" name="hotkey" value="ctrl-space"> Ctrl+Space</label>
+    </div>
+    <div class="muted note">Ctrl+Space: the focused app also receives the space.</div>
+  </section>
 
-<section class="card" id="agent">
-  <div class="row"><h2>Agent</h2><span class="muted">code, commands and scripts</span></div>
-  <div class="row"><span id="agent-folder" class="path"></span><button id="agent-pick">Choose…</button></div>
-  <div id="agent-error" class="note bad" hidden></div>
-  <div class="row"><label for="agentNetwork">Allow network</label><input type="checkbox" id="agentNetwork"></div>
-  <div class="muted note">best effort: HTTPS may fail inside the Windows sandbox</div>
-  <ol id="agent-tasks"></ol>
-</section>
+  <section class="card">
+    <h2>Display</h2>
+    <div class="row"><label for="buddyStyle">Buddy style</label><select id="buddyStyle">
+      <option value="cursor">Cursor</option><option value="ascii">ASCII ◤(•‿•)</option>
+    </select></div>
+    <div class="row"><label for="captions">Captions</label><input type="checkbox" id="captions"></div>
+    <div class="row"><label for="alwaysShow">Always show buddy</label><input type="checkbox" id="alwaysShow"></div>
+    <div class="row"><label for="launchAtLogin">Launch at login</label><input type="checkbox" id="launchAtLogin"></div>
+  </section>
 
-<section class="card grow">
-  <div class="row"><h2>Conversation</h2><button id="forget" class="link">Forget conversation</button></div>
-  <ol id="history"></ol>
-</section>
-
-<footer>
-  <button id="open-log">Open log</button>
-  <button id="setup">Run setup again</button>
-  <button id="quit">Quit</button>
-</footer>
+  <footer>
+    <button id="setup">Run setup again</button>
+    <button id="open-log">Open log</button>
+    <button id="quit">Quit</button>
+  </footer>
+</div>
+</main>
 <script src="panel.js"></script>
 </body></html>

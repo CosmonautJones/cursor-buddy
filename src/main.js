@@ -1,6 +1,6 @@
 // Cursor Buddy main process: overlays, push-to-talk hotkey, screen capture and
 // the voice -> vision model -> voice + pointing loop.
-const { app, BrowserWindow, screen, desktopCapturer, ipcMain, protocol, net, session, Tray, Menu, nativeImage, shell, powerMonitor, globalShortcut, dialog } = require('electron');
+const { app, BrowserWindow, screen, desktopCapturer, ipcMain, protocol, net, session, Tray, Menu, nativeImage, nativeTheme, shell, powerMonitor, globalShortcut, dialog } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const { pathToFileURL } = require('node:url');
@@ -76,7 +76,7 @@ function createOverlays() {
     win.setContentProtection(true); // keep the buddy out of its own screenshots
     win.loadURL('app://buddy/src/overlay/overlay.html');
     logConsole(win, 'overlay');
-    win.webContents.on('did-finish-load', () => { win.webContents.send('settings', overlaySettings(store.get())); win.webContents.send('state', { mode, hint: '' }); win.webContents.send('lesson', lessonInfo()); });
+    win.webContents.on('did-finish-load', () => { win.webContents.send('settings', overlaySettings(store.get())); win.webContents.send('state', buddyState()); win.webContents.send('lesson', lessonInfo()); });
     win.once('ready-to-show', () => { win.setBounds(display.bounds); win.showInactive(); });
     overlays.set(display.id, { win, display });
   }
@@ -110,13 +110,14 @@ function updateOverlayBounds() {
   }
 }
 
-// Control panel: frameless, next to the tray icon, hides on blur.
-const PANEL_H = 860;
+// Control panel: frameless, next to the tray icon, hides on blur. Window backgrounds match tokens.css --bg.
+const PANEL_W = 400, PANEL_H = 640;
+const windowBg = () => (nativeTheme.shouldUseDarkColors ? '#141414' : '#F7F7F7');
 let panelHiddenAt = 0, pickingFolder = false;
 function createPanel() {
   panel = new BrowserWindow({
-    width: 380, height: PANEL_H, frame: false, resizable: false, skipTaskbar: true, show: false, alwaysOnTop: true,
-    backgroundColor: '#0f172a', webPreferences: { preload: path.join(__dirname, 'preload.js') },
+    width: PANEL_W, height: PANEL_H, frame: false, resizable: false, skipTaskbar: true, show: false, alwaysOnTop: true,
+    backgroundColor: windowBg(), webPreferences: { preload: path.join(__dirname, 'preload.js') },
   });
   panelLoaded = new Promise(r => panel.webContents.once('did-finish-load', r));
   panel.loadURL('app://buddy/src/panel/panel.html');
@@ -130,7 +131,7 @@ function openOnboarding() {
   if (onboarding && !onboarding.isDestroyed()) { onboarding.show(); onboarding.focus(); return onboarding; }
   onboarding = new BrowserWindow({
     width: 560, height: 640, center: true, title: 'Welcome to Cursor Buddy', resizable: false, autoHideMenuBar: true,
-    show: false, backgroundColor: '#0f172a', icon: path.join(ROOT, 'assets', 'icon.png'),
+    show: false, backgroundColor: windowBg(), icon: path.join(ROOT, 'assets', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.js') },
   });
   onboarding.loaded = new Promise(r => onboarding.webContents.once('did-finish-load', r));
@@ -153,17 +154,19 @@ function runInTerminal(title, command) {
   }).then(() => recheckCodex());
 }
 
-function showPanel() {
+// tab: 'home' | 'tasks' | 'insights' | 'settings' (the tray's Tasks…, Insights… and Settings…).
+function showPanel(tab) {
+  if (typeof tab === 'string') panel.webContents.send('panel-tab', tab);
   const tb = tray && !tray.isDestroyed() ? tray.getBounds() : null;
   const area = screen.getDisplayNearestPoint(tb && tb.width ? { x: tb.x, y: tb.y } : screen.getCursorScreenPoint()).workArea;
-  panel.setBounds(panelBounds(tb, area, 380, Math.min(PANEL_H, area.height - 16))); // scrolls on short screens
+  panel.setBounds(panelBounds(tb, area, PANEL_W, Math.min(PANEL_H, area.height - 16))); // tabs scroll on short screens
   panel.show(); panel.focus();
   refreshUsage();
 }
 function togglePanel() {
   if (panel.isVisible()) return panel.hide();
   if (Date.now() - panelHiddenAt < 300) return; // this click is what blurred it
-  showPanel();
+  showPanel('home');
 }
 let usageAt = 0;
 function refreshUsage() {
@@ -195,11 +198,22 @@ function trackCursor() {
 
 // ---------- state ----------
 let firstTurnDone = false;
-let mode = 'idle', turnSeq = 0, currentScreens = [], clearPointTimer = null;
-function setMode(m, hint = '') { mode = m; toOverlays('state', { mode: m, hint }); if (m === 'idle' && agentNews.length) setTimeout(flushAgentNews, 1500); }
+let mode = 'idle', turnSeq = 0, currentScreens = [], clearPointTimer = null, modeHint = '', hintBlocked = false;
+function setMode(m, hint = '', blocked = false) { mode = m; modeHint = hint; hintBlocked = blocked && !!hint; pushState(); if (m === 'idle' && agentNews.length) setTimeout(flushAgentNews, 1500); }
+// What the overlay needs to pick the buddy's face: the turn's mode plus what Buddy is doing besides.
+function buddyState() {
+  return {
+    mode, hint: modeHint, blocked: hintBlocked,
+    acting: ['executing', 'settling', 'observing'].includes(act.state) || (act.state === 'awaiting' && act.action?.decision !== 'ask'),
+    awaiting: act.state === 'awaiting' && act.action?.decision === 'ask',
+    teaching: lesson.state !== 'off',
+    agents: agents ? agents.list().filter(t => t.status === 'running').length : 0,
+  };
+}
+function pushState() { toOverlays('state', buddyState()); }
 function caption(role, text, append = false) { if (text && overlaySettings(store.get()).captions) toOverlays('caption', { role, text, append }); }
 // What the overlays draw from the settings: Focus mode forces captions on (it has no voice).
-const overlaySettings = s => ({ captions: s.captions || s.mode === 'focus', alwaysShow: s.alwaysShow, access: s.access, mode: s.mode, badge: modeFor(s.mode).badge, motion: modeFor(s.mode).motion });
+const overlaySettings = s => ({ captions: s.captions || s.mode === 'focus', alwaysShow: s.alwaysShow, access: s.access, mode: s.mode, badge: modeFor(s.mode).badge, motion: modeFor(s.mode).motion, buddyStyle: s.buddyStyle });
 
 // One place for what Task 4 sends to the event log: level and mode changes, auto-run and blocked actions.
 function audit(type, data) {
@@ -209,8 +223,9 @@ function audit(type, data) {
   else log(`${type}: ${JSON.stringify(data)}`);
 }
 
-function showHint(text, ms = 2500) {
-  setMode('idle', text);
+// blocked: an error or a refusal; the buddy shows its red 'unavailable' disc and the hint a red rule.
+function showHint(text, ms = 2500, blocked = false) {
+  setMode('idle', text, blocked);
   setTimeout(() => { if (mode === 'idle') setMode('idle'); }, ms);
 }
 
@@ -286,7 +301,7 @@ let takeOverTimer = null, thinkingTimer = null;
 
 async function beginListening() {
   const hint = hintFor(status, store.get());
-  if (hint) { log(`not ready: ${hint}`); setInk(false); showHint(hint); return; }
+  if (hint) { log(`not ready: ${hint}`); setInk(false); showHint(hint, 2500, !/warming|starting|reconnecting/.test(hint)); return; }
   setInk(act.state !== 'executing'); // never ink while Buddy drives the mouse
   currentInk = []; // from the press itself, so a quick stroke before takeOver still counts
   listening = true; cancelled = false; tookOver = false; listenStartedAt = Date.now();
@@ -335,9 +350,9 @@ function endListening() {
 
 ipcMain.on('transcript', async (_e, { text, ms, error, micError, turn }) => {
   if (error) log(`stt: ${error}`);
-  if (micError) { listening = false; clearTimeout(takeOverTimer); setInk(false); toOverlays('ink-clear'); return showHint(micHint(micError) || 'mic unavailable: tray > Open log'); }
+  if (micError) { listening = false; clearTimeout(takeOverTimer); setInk(false); toOverlays('ink-clear'); return showHint(micHint(micError) || 'mic unavailable: tray > Open log', 2500, true); }
   if (turn !== turnSeq) return; // a recording from before the latest press
-  if (!text) { toOverlays('ink-clear'); return mode === 'thinking' ? showHint(error ? 'mic or speech model not ready' : "didn't catch that") : null; }
+  if (!text) { toOverlays('ink-clear'); return mode === 'thinking' ? showHint(error ? 'mic or speech model not ready' : "didn't catch that", 2500, !!error) : null; }
   log(`heard (${ms}ms): ${text}`);
   caption('user', text);
   if (act.state === 'awaiting') {
@@ -429,7 +444,7 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
     if (mode === 'act' || mode === 'act-plan' || act.state === 'proposed' || act.state === 'awaiting') abortAct('turn failed'); // no speech-done will come
     if (mode === 'act-plan' && lesson.state === 'doing') lessonEvent('actionCancelled');
     if (mode.startsWith('teach-')) lessonFailed();
-    if (turn === turnSeq) { toEngine('stop-speech'); toOverlays('ink-clear'); showHint(turnFailureHint(err)); }
+    if (turn === turnSeq) { toEngine('stop-speech'); toOverlays('ink-clear'); showHint(turnFailureHint(err), 2500, true); }
   }
 }
 
@@ -526,6 +541,7 @@ function proposeAction(a) {
   else overlays.get(displayId)?.win.webContents.send('action-pending', { kind, label: unasked ? `doing: ${label}` : label, auto: unasked, risky: risk.risky, x, y, x2, y2, notches, displayId });
   shortcut('Escape', true, () => abortAct('esc', 'stopped'));
   actProposedAt = Date.now();
+  pushState();
   log(`action proposed: ${label} (step ${act.steps.length + 1}/${ACT_MAX}, ${level}: ${a.decision}${risk.risky ? `, risky: ${risk.why}` : ''}${a.step ? `, plan step ${a.step.n}/${a.step.total}` : ''})`);
 }
 
@@ -545,6 +561,7 @@ function awaitApproval() {
     caption('buddy', `doing: ${a.label} · Esc stops${typed}`);
     clearTimeout(actTimer);
     actTimer = setTimeout(() => { if (act.state === 'awaiting') approveAction('auto'); }, SHOWN_MS);
+    pushState();
     return;
   }
   // Enter is a system-wide hotkey while armed: armed after a beat, and disarmed by any other typing
@@ -558,6 +575,7 @@ function awaitApproval() {
   else caption('buddy', `${why}Enter to do it (Buddy holds Enter and Esc until you answer) · Esc to cancel${typed}`);
   clearTimeout(actTimer);
   actTimer = setTimeout(() => { if (act.state === 'awaiting') abortAct('no answer in 60 s', 'action cancelled'); }, ACT_WAIT_MS);
+  pushState();
 }
 
 // Any other key while awaiting (not Enter, Esc, a modifier or the push-to-talk hotkey) means the user is
@@ -616,7 +634,7 @@ async function approveAction(by) {
   if (escKey) shortcut('Escape', false); // our own hotkey would swallow the approved Esc before the app sees it
   try { await runAction(a); } catch (err) {
     log(`action failed: ${err.message}`);
-    if (act.state === 'executing') { act.dispatch('abort'); endAct(); showHint(err.hint || "couldn't do that"); }
+    if (act.state === 'executing') { act.dispatch('abort'); endAct(); showHint(err.hint || "couldn't do that", 2500, true); }
     return;
   } finally {
     if (escKey && act.active()) shortcut('Escape', true, () => abortAct('esc', 'stopped'));
@@ -640,6 +658,7 @@ function endAct() {
   shortcut('Enter', false); shortcut('Escape', false);
   toOverlays('action-clear');
   if (lesson.state === 'doing') lessonEvent('actionCancelled'); // stopped before it finished the step
+  pushState();
 }
 
 function abortAct(why, hint) {
@@ -682,6 +701,7 @@ function lessonEvent(type, data = {}, ctx = {}) {
   clearTimeout(lessonDoneTimer);
   if (r.state === 'done') lessonDoneTimer = setTimeout(() => lessonEvent('stop'), LESSON_DONE_MS); // the tracker shows the finish, then goes
   broadcast('lesson', lessonInfo());
+  pushState();
   syncWatch();
   for (const e of r.effects) {
     if (e === 'askPlan') lessonCall('teach-plan', ctx);
@@ -828,6 +848,7 @@ function reofferTask() {
 
 function onAgentUpdate(u) {
   broadcast('agents', agents.list());
+  pushState();
   if (u.status === 'running' && mode === 'idle' && !listening && Date.now() - agentCaptionAt >= AGENT_CAPTION_MS) {
     agentCaptionAt = Date.now();
     caption('buddy', `agent: ${u.last}`);
@@ -973,9 +994,14 @@ function refreshTray() {
   const where = `${LEVEL_NAMES[settings.access]} · ${modeFor(settings.mode).name} mode`;
   tray.setToolTip(allReady ? `Cursor Buddy: hold ${keyLabel} and talk (${where})` : `Cursor Buddy: ${hint}`);
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: 'Settings…', click: showPanel },
+    { label: allReady ? `Cursor Buddy · hold ${keyLabel} and talk` : `Cursor Buddy · ${hint}`, enabled: false },
+    { type: 'separator' },
     { label: 'Access level', submenu: LEVELS.map(l => ({ label: LEVEL_NAMES[l], type: 'radio', checked: settings.access === l, click: () => setAccess(l, 'tray') })) },
     { label: 'Mode', submenu: MODE_IDS.map(m => ({ label: MODES[m].name, type: 'radio', checked: settings.mode === m, click: () => setBuddyMode(m, 'tray') })) },
+    { type: 'separator' },
+    { label: 'Tasks…', click: () => showPanel('tasks') },
+    { label: 'Insights…', click: () => showPanel('insights') },
+    { label: 'Settings…', click: () => showPanel('settings') },
     { label: 'Setup…', click: () => openOnboarding() },
     { label: 'Open log', click: () => shell.openPath(logFile) },
     { label: 'Quit', click: () => app.quit() },
@@ -1031,14 +1057,26 @@ async function runSelftest() {
 
 // ---------- snapshot ----------
 // --snapshot: boot without hotkey or overlays, render each window with real status to
-// test-results/<name>.png, then quit. BUDDY_SNAPSHOT_SET (JSON) goes through the panel's settings:set
-// first and BUDDY_SNAPSHOT_PREVIEW=1 plays the voice preview.
-const SNAPSHOTS = [['onboarding.png', async () => {
+// test-results/<name>.png (onboarding and each panel tab), then quit. BUDDY_SNAPSHOT_SET (JSON) goes through
+// the panel's settings:set first, BUDDY_SNAPSHOT_PREVIEW=1 plays the voice preview and
+// BUDDY_SNAPSHOT_THEME=light renders the light theme into <name>-light.png.
+const SNAPSHOT_LIGHT = process.env.BUDDY_SNAPSHOT_THEME === 'light';
+const PANEL_TABS = ['home', 'tasks', 'insights', 'settings'];
+let panelPrepared = null;
+async function snapshotPanel(tab) {
+  panelPrepared ||= preparePanelSnapshot();
+  await panelPrepared;
+  const overflow = await panel.webContents.executeJavaScript(`showTab('${tab}'); [...document.querySelectorAll('body, #tab-${tab}, #tab-${tab} *')].filter(e => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflowX !== 'hidden' && getComputedStyle(e).textOverflow !== 'ellipsis').map(e => e.id || e.className || e.tagName)`);
+  log(`snapshot panel ${tab}: horizontal overflow ${overflow.length ? overflow.join(', ') : 'none'}`);
+  return panel;
+}
+const SNAPSHOTS = [['onboarding', async () => {
   const win = openOnboarding();
   await win.loaded;
   log(`snapshot onboarding codex step: ${await win.webContents.executeJavaScript("document.querySelector('#step-codex .icon').className + ' | ' + document.getElementById('codex-detail').textContent")}`);
   return win;
-}], ['panel.png', async () => {
+}], ...PANEL_TABS.map(t => [`panel-${t}`, () => snapshotPanel(t)])];
+async function preparePanelSnapshot() {
   await panelLoaded;
   await refreshUsage().catch(() => {});
   showPanel();
@@ -1058,8 +1096,7 @@ const SNAPSHOTS = [['onboarding.png', async () => {
   }
   if (process.env.BUDDY_SNAPSHOT_PREVIEW) log(`snapshot voice:preview -> ${JSON.stringify(await panel.webContents.executeJavaScript("window.buddy.invoke('voice:preview')"))}`);
   log(`snapshot panel lists ${await panel.webContents.executeJavaScript("`${document.getElementById('model').length} models, ${document.getElementById('voice').length} voices`")}`);
-  return panel;
-}]];
+}
 let snapshotStarted = false;
 const settled = () => ['ready', 'not-installed', 'signed-out', 'error'].includes(status.codex) && ['ready', 'error'].includes(status.stt) && ['ready', 'error'].includes(status.tts);
 async function maybeSnapshot(force) {
@@ -1070,7 +1107,7 @@ async function maybeSnapshot(force) {
     try {
       const win = await open();
       await new Promise(r => setTimeout(r, 1500));
-      const out = path.join(OUT, name);
+      const out = path.join(OUT, `${name}${SNAPSHOT_LIGHT ? '-light' : ''}.png`);
       fs.writeFileSync(out, (await win.webContents.capturePage()).toPNG());
       log(`snapshot written: ${out}`);
     } catch (err) { log(`snapshot ${name} failed: ${err.message}`); }
@@ -1107,6 +1144,7 @@ if (primary) app.whenReady().then(async () => {
   createEngine();
   if (SELFTEST) setTimeout(() => selftestFailed('timed out waiting for codex, stt and tts'), 180_000);
   if (SNAPSHOT) {
+    if (SNAPSHOT_LIGHT) nativeTheme.themeSource = 'light';
     tray = new Tray(nativeImage.createFromPath(path.join(ROOT, 'assets', 'icon.png')));
     refreshTray();
     createPanel();
