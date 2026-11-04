@@ -148,3 +148,7 @@ test('turn keeps brain, escalated and both latencies; agent keeps tier and model
   assert.deepStrictEqual(t, { bridgeAudioMs: 1710, deepFirstAudioMs: 6900, model: 'gpt-6.1-sol', brain: 'think', escalated: true });
   assert.deepStrictEqual(sanitizeEvent('agent', { phase: 'start', tier: 'deep', model: 'gpt-6-astra', title: 'Refactor parser' }), { phase: 'start', tier: 'deep', model: 'gpt-6-astra' });
 });
+
+test('turn keeps marksDropped (marks over the per-answer limit), never their labels', () => {
+  assert.deepStrictEqual(sanitizeEvent('turn', { marks: 8, marksDropped: 3, dropped: ['Reply', 'Send'] }), { marks: 8, marksDropped: 3 });
+});

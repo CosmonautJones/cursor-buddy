@@ -696,7 +696,7 @@ function drawScene(now) {
   if (hint && !target) pill(x, y, [...(flags.blocked ? [{ dot: T.danger }] : []), { text: hint }], undefined, 12, now);
 }
 
-buddyInk.init(g, { pill, reserve, forget, labelRects, calm, box: () => buddyBox });
+buddyInk.init(g, { pill, reserve, forget, labelRects, calm, box: () => buddyBox, plate, drawParts, partsWidth, pop });
 buddyGhost.init(g, {
   pill, forget, reserve, box: () => buddyBox, arrived, calm, captioned: () => !!caption && !caption.leaveAt && caption.role === 'buddy', anchor: () => (body.visible ? { x: body.x, y: body.y } : cursor),
   fly: p => pointAt({ ...p, action: true }), release: () => { if (target?.action) releaseAt = performance.now() + RELEASE_MS; },

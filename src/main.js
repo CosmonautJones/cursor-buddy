@@ -10,11 +10,11 @@ const { uIOhook, UiohookKey } = require('uiohook-napi');
 const { CodexBrain, backoffMs } = require('./codex');
 const { pick, routeTurn } = require('./brains');
 const { HINTS, waitingHint, hintFor, micHint, turnFailureHint, usageLine, panelBounds, trayStatus, windowMaterial } = require('./status');
-const { SYSTEM_PROMPT, buildUserText, StreamParser, cleanSpeech, TARGETS, recallText, SUMMARIZE_HINT, REPLY_HINT } = require('./prompt');
+const { SYSTEM_PROMPT, buildUserText, StreamParser, cleanSpeech, numbered, recallText, SUMMARIZE_HINT, REPLY_HINT } = require('./prompt');
 const { createStore, createHistory, snapshotHistory } = require('./settings');
 const { createHotkey } = require('./hotkey');
 const { pathLength, inkThumbnail } = require('./ink');
-const { busyGrid } = require('./overlay/layout');
+const { busyGrid, zoomSource, cropRect } = require('./overlay/layout');
 const { actionPoint, actionLabel, pillText, fireAt, classifyReply, createActLoop, actGoalText, planGoalText, lineCount } = require('./actions');
 const { LEVELS, LEVEL_NAMES, riskOf, decide, stepMatches, levelCommand, typeRefusal, splitTasks } = require('./policy');
 const { MODES, MODE_IDS, modeFor, modeCommand } = require('./modes');
@@ -256,7 +256,7 @@ function beginTurnStat(turn, kind, extra = {}) {
 function flushTurnStat() {
   const t = turnStat; turnStat = null;
   if (!t?.ended) return null;
-  const ev = { transcriptMs: t.transcriptMs, firstTokenMs: t.firstTokenMs, firstAudioMs: t.firstAudioMs, totalMs: t.totalMs, model: t.model, mode: t.mode, access: t.access, points: t.points, marks: t.marks, category: t.category, kind: t.kind, failed: !!t.failed,
+  const ev = { transcriptMs: t.transcriptMs, firstTokenMs: t.firstTokenMs, firstAudioMs: t.firstAudioMs, totalMs: t.totalMs, model: t.model, mode: t.mode, access: t.access, points: t.points, marks: t.marks, ...(t.marksDropped && { marksDropped: t.marksDropped }), category: t.category, kind: t.kind, failed: !!t.failed,
     brain: t.brain || 'talk', escalated: !!t.escalated, ...(t.cancelled && { cancelled: true }), ...(t.escalated && { bridgeAudioMs: t.firstAudioMs, deepFirstAudioMs: t.deepFirstAudioMs }) };
   const ms = v => (v == null ? '-' : `${v}ms`);
   log(t.escalated ? `turn escalated: bridge ${ms(t.firstAudioMs)}, deep ${t.model} first audio ${ms(t.deepFirstAudioMs)}` : `turn ${ev.brain} ${t.model} first audio ${ms(t.firstAudioMs)}`);
@@ -329,7 +329,21 @@ function mapMark(mark, screens) {
   const out = { ...mark, displayId: shot.display.id };
   if ('x' in mark) { out.x = mark.x * kx; out.y = mark.y * ky; if ('r' in mark) out.r = mark.r * (kx + ky) / 2; }
   else { out.x1 = mark.x1 * kx; out.y1 = mark.y1 * ky; out.x2 = mark.x2 * kx; out.y2 = mark.y2 * ky; }
+  if (mark.pts) out.pts = mark.pts.map(([x, y]) => [x * kx, y * ky]);
   return out;
+}
+
+// A zoom mark carries a crop of its source (+20 %) from the shot's thumbnail (without the user's ink) for the lens,
+// and that crop's box in overlay DIPs (SPEC §10.5).
+function withCrop(raw, mapped, screens) {
+  if (!mapped || !(raw.forms || []).includes('zoom')) return mapped;
+  const shot = screens[(raw.screen || 1) - 1] || screens[0];
+  if (!shot?.image) return mapped;
+  const r = cropRect(zoomSource(raw), shot.width, shot.height);
+  if (r.w < 4 || r.h < 4) return mapped;
+  const kx = shot.display.bounds.width / shot.width, ky = shot.display.bounds.height / shot.height;
+  const jpg = shot.image.crop({ x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.w), height: Math.round(r.h) }).toJPEG(85);
+  return { ...mapped, crop: `data:image/jpeg;base64,${jpg.toString('base64')}`, cropBox: { x: r.x * kx, y: r.y * ky, w: r.w * kx, h: r.h * ky } };
 }
 
 let clearMarksTimer = null;
@@ -499,8 +513,8 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
       if (turn !== turnSeq) return;
       if (first && s.text) { first = false; log(`first speakable chunk after ${Date.now() - t0}ms`); }
       const point = s.point ? mapPoint(s.point, screens) : null;
-      const marks = s.marks.map(m => mapMark(m, screens)).filter(Boolean);
-      for (const v of [point, ...marks]) if (v && (v === point || TARGETS.has(v.kind))) number(v);
+      const marks = s.marks.map(m => withCrop(m, mapMark(m, screens), screens)).filter(Boolean);
+      for (const v of [point, ...marks]) if (v && (v === point || numbered(v))) number(v);
       if (turnStat?.turn === turn) { turnStat.points += point ? 1 : 0; turnStat.marks += marks.length; }
       for (const m of marks) if (m.kind === 'spotlight' || m.kind === 'sketch') track('feature', { name: m.kind });
       let action = null, speech = s.text;
@@ -547,6 +561,8 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
     if (opts.escalated) endDeep();
     emit(parser.end());
     for (const a of parser.ignored) log(`ignored extra action: ${a.kind}`);
+    if (parser.dropped.length) log(`marks over the per-answer limit dropped: ${parser.dropped.map(v => v.kind).join(', ')}`);
+    if (turnStat?.turn === turn) turnStat.marksDropped = parser.dropped.length;
     // Ask once per task: a [PLAN] instead of an action is offered for one approval of the whole task.
     const plan = !mode.startsWith('teach-') && store.get().access === 'plan' && parser.teach.find(t => t.kind === 'plan');
     if (plan && !offered) { proposePlan(plan, mode === 'answer' ? text : (opts.goal ?? act.goal)); offered = true; }

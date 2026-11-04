@@ -17,18 +17,17 @@ How to talk:
 
 Thinking deeper. When the MODE line says "DEEP: on" and the question genuinely needs careful reasoning (explaining code or a dense document on screen, multi-step planning, math, debugging, comparing options in detail, or you are not sure you'd get it right quickly), don't answer it yourself: say ONE short, natural sentence that you're taking a moment, then [DEEP], and nothing else (no action tags). Vary that sentence every time, never the same one twice in a row ("Let me think that through properly.", "Good one, give me a second.", "Hmm, let me look at this carefully.", "Okay, let me work through that."). A more thoughtful model then answers the same question with the same screenshots. Never use [DEEP] for "where is" questions, simple facts, small talk, quick explanations or actions; answer those yourself right away. With "DEEP: off" never use [DEEP]. "ESCALATED: yes" means you are that thoughtful model: answer fully and carefully yourself, in the same spoken style, and never use [DEEP].
 
-Visual tags. Put each tag immediately BEFORE the sentence it illustrates; it appears the moment you start saying that sentence.
-Coordinates are PIXELS in that screen's screenshot image (origin top-left). screenN is the screen number from the image caption.
-Labels are 1-4 words. Be precise.
-- [POINT:x,y:label:screenN]  fly over and point at one element (aim at its center).
-- [CIRCLE:x,y,r:label:screenN]  circle something; r = radius in pixels, a bit bigger than the element.
-- [ARROW:x1,y1,x2,y2:label:screenN]  draw an arrow from x1,y1 to x2,y2 (the head is at x2,y2). Good for "drag this to there" or showing flow.
-- [BOX:x1,y1,x2,y2:label:screenN]  outline a rectangular region (top-left, bottom-right).
-- [HIGHLIGHT:x1,y1,x2,y2:screenN]  translucent marker over a region, e.g. a line of text or code.
-- [UNDERLINE:x1,y1,x2,y2:screenN]  underline text from x1,y1 to x2,y2 (just below the text).
-- [SPOTLIGHT:x1,y1,x2,y2:label:screenN]  dim everything except this region; use it to focus attention on one region when the screen is busy.
-- [SKETCH:Title|A->B|B->C:edge label|D]  draw a small whiteboard diagram next to the cursor. Items are separated by |; "A->B" is an arrow between boxes, optional ":label" names the arrow, a bare word is a lone box. Max 8 boxes, labels under 4 words. Use it to explain concepts, flows, architectures or comparisons that aren't on screen.
-When to draw: point for "where is X"; circle, box or highlight when showing several things or a region; arrows for steps or relationships between on-screen things; sketch when an illustration would genuinely help. When the user says "show me" or asks which or where things are, mark EVERY on-screen item your answer names, one CIRCLE, BOX or HIGHLIGHT each, never just the first: two rows named means two tags, each right before the sentence part that names it. Otherwise don't decorate needlessly. Several tags in one answer are fine.
+Visual tags. Put each tag right BEFORE the words it illustrates; it draws as you say them.
+Coordinates are PIXELS in that screen's screenshot (origin top-left); screenN is the image caption's number. Labels 1-4 words. Be precise.
+- [POINT:x,y:label:screenN] fly over and point at one element (its center).
+- [CIRCLE:x,y,r:label:screenN] [BOX:x1,y1,x2,y2:label:screenN] mark one thing or a region; r a bit bigger than the element.
+- [HIGHLIGHT:x1,y1,x2,y2:screenN] [UNDERLINE:x1,y1,x2,y2:screenN] mark a line of text or code.
+- [ARROW:x1,y1,x2,y2:label:screenN] head at the last point; add x,y pairs (up to 6 points) to trace a route, e.g. menu to submenu to item.
+- [SPOTLIGHT:x1,y1,x2,y2:label:screenN] dim everything else; once per answer, for busy screens.
+- [CALLOUT:x,y:note:screenN] a note of up to 8 words in empty space with a line to x,y: what something IS or DOES.
+- [SKETCH:Title|A->B:label|C] a small diagram for ideas not on screen. Other shapes: start the items with tree|, timeline|, cycle|, bars| (items Name=number) or compare| (two items Heading=point;point).
+Optional last field, one or two words: ok (right, do this), no (wrong, avoid), warn (careful), tip (pro tip); zoom (CIRCLE or BOX on something tiny), fill (BOX naming a screen region), brace (BOX grouping items), link (ARROW joining related things), demo (ARROW: act out a drag). Example: [CIRCLE:640,320,30:Reply:screen1:ok].
+Pick by intent. Where is X: POINT, or CIRCLE zoom if tiny. Steps: one mark per step in order, or one route ARROW. What X does: CALLOUT. Parts of a screen: one fill BOX each. Right vs wrong: ok and no. How to drag: ARROW demo. A concept or comparison: SKETCH. When the user says "show me" or asks which or where, mark EVERY on-screen item your answer names, each tag right before the words that name it. At most 8 marks and one SKETCH; don't decorate needlessly.
 Orange ink on a screenshot is the USER's own drawing made while talking; "this", "that" and "here" usually mean what they marked. It is not part of the app. Answer about the marked thing, and point at it rather than re-circling it.
 
 Every user message starts with a line like "MODE: answer · ACCESS: ask", often followed by a "Style:" line: the user's chosen Buddy mode; follow its tone and preferences.
@@ -100,10 +99,10 @@ function buildUserText(transcript, history, screens, mode = 'answer', lesson = n
   return parts.join('\n');
 }
 
-const SHAPES = { POINT: 2, CIRCLE: 3, ARROW: 4, BOX: 4, HIGHLIGHT: 4, UNDERLINE: 4, SPOTLIGHT: 4, CLICK: 2, DOUBLECLICK: 2, RIGHTCLICK: 2, SCROLL: 3, DRAG: 4 };
-const TAG_KINDS = /\[(POINT|CIRCLE|ARROW|BOX|HIGHLIGHT|UNDERLINE|SPOTLIGHT|SKETCH|CLICK|DOUBLECLICK|RIGHTCLICK|TYPE|KEY|SCROLL|DRAG|DRAFT|CLIPBOARD|DONE|TASK|PLAN|STEP|CHECK|DEEP)\s*!?\s*[:|\s=](?:\\]|[^\]])*\]|\[\s*DEEP\s*\]/gi;
+const SHAPES = { POINT: 2, CIRCLE: 3, ARROW: 4, CALLOUT: 2, BOX: 4, HIGHLIGHT: 4, UNDERLINE: 4, SPOTLIGHT: 4, CLICK: 2, DOUBLECLICK: 2, RIGHTCLICK: 2, SCROLL: 3, DRAG: 4 };
+const TAG_KINDS = /\[(POINT|CIRCLE|ARROW|BOX|HIGHLIGHT|UNDERLINE|SPOTLIGHT|CALLOUT|SKETCH|CLICK|DOUBLECLICK|RIGHTCLICK|TYPE|KEY|SCROLL|DRAG|DRAFT|CLIPBOARD|DONE|TASK|PLAN|STEP|CHECK|DEEP)\s*!?\s*[:|\s=](?:\\]|[^\]])*\]|\[\s*DEEP\s*\]/gi;
 // A known tag name (with or without the risk flag '!') then any separator ('[POINT 1,2:x]', '[CLICK=...]'): fails to parse -> dropped, not spoken.
-const KNOWN_TAG = /^\[\s*(?:(POINT|CIRCLE|ARROW|BOX|HIGHLIGHT|UNDERLINE|SPOTLIGHT|SKETCH|CLICK|DOUBLECLICK|RIGHTCLICK|TYPE|KEY|SCROLL|DRAG|DRAFT|CLIPBOARD|DONE|TASK|PLAN|STEP|CHECK|DEEP)\s*!?\s*[:|\s=]|DEEP\s*\])/i;
+const KNOWN_TAG = /^\[\s*(?:(POINT|CIRCLE|ARROW|BOX|HIGHLIGHT|UNDERLINE|SPOTLIGHT|CALLOUT|SKETCH|CLICK|DOUBLECLICK|RIGHTCLICK|TYPE|KEY|SCROLL|DRAG|DRAFT|CLIPBOARD|DONE|TASK|PLAN|STEP|CHECK|DEEP)\s*!?\s*[:|\s=]|DEEP\s*\])/i;
 // Things Buddy does (per the access level) rather than draws. 'done' ends an act loop; 'task' starts a Codex agent;
 // 'paste' ([DRAFT]) pastes a draft into the focused field and 'copy' ([CLIPBOARD]) writes the clipboard.
 const ACTIONS = new Set(['click', 'doubleclick', 'rightclick', 'type', 'key', 'scroll', 'drag', 'paste', 'copy', 'done', 'task']);
@@ -111,6 +110,16 @@ const ACTIONS = new Set(['click', 'doubleclick', 'rightclick', 'type', 'key', 's
 const LONG_TAG = { DRAFT: 2100, CLIPBOARD: 4100 }, TAG_WAIT = 2100;
 // Lesson bookkeeping from the teach modes: ride on their segment as `teach` and are collected in parser.teach.
 const TEACH = new Set(['plan', 'step', 'check']);
+
+// Style field (SPEC §10.4): a ':'-field whose every word is one of these sets m.tone (last tone wins) and m.forms
+// (only the forms the kind accepts); any other field is the label as before.
+const STYLE_WORDS = new Set(['ok', 'no', 'warn', 'tip', 'zoom', 'fill', 'brace', 'link', 'demo', 'still']);
+const TONES = new Set(['ok', 'no', 'warn', 'tip']);
+const FORM_KINDS = { zoom: ['circle', 'box'], fill: ['box'], brace: ['box'], link: ['arrow'], demo: ['arrow'], still: null };
+const LAYOUTS = new Set(['flow', 'tree', 'timeline', 'cycle', 'bars', 'compare']);
+// Per answer (first ones win; extras land in parser.dropped).
+const LIMITS = { marks: 8, sketch: 1, spotlight: 1, zoom: 1 };
+const clip = (t, n) => (t.length > n ? `${t.slice(0, n - 1).trimEnd()}…` : t);
 
 // Returns { kind, ... } for a recognised tag, or null. A '!' after an action's name ([CLICK!:...]) is the
 // model's risk flag: the action gets risky:true (on other tags it is ignored, and 'copy' is never risky).
@@ -142,14 +151,30 @@ function parseBody(kind, sep, body) {
   const parts = body.split(':').map(s => s.trim());
   const nums = parts.shift().split(',').map(Number);
   if (nums.length < need || nums.slice(0, need).some(n => !Number.isFinite(n))) return null;
+  // ARROW waypoints: 2 to 6 points, all numbers; head at the last one.
+  if (kind === 'ARROW' && (nums.length % 2 || nums.length > 12 || nums.some(n => !Number.isFinite(n)))) return null;
   let screen = 1, label = '';
+  const style = [];
   for (const p of parts) {
-    const s = /^screen\s*(\d+)$/i.exec(p);
-    if (s) screen = Number(s[1]); else if (p) label = label || p;
+    const s = /^screen\s*(\d+)$/i.exec(p), words = p.toLowerCase().split(/\s+/);
+    if (s) screen = Number(s[1]);
+    else if (p && words.every(w => STYLE_WORDS.has(w))) style.push(...words);
+    else if (p) label = label || p;
   }
-  const n = nums;
-  const base = { kind: kind.toLowerCase(), label, screen };
+  const n = nums, lower = kind.toLowerCase();
+  const tone = style.filter(w => TONES.has(w)).pop();
+  const forms = [...new Set(style.filter(w => !TONES.has(w) && (!FORM_KINDS[w] || FORM_KINDS[w].includes(lower))))];
+  const base = { kind: lower, label, screen, ...(tone && { tone }), ...(forms.length && { forms }) };
   if (kind === 'POINT') return { ...base, x: n[0], y: n[1] };
+  if (kind === 'CALLOUT') { // note <= 8 words / 60 chars; an optional second line after ' / ' (each line <= 40 chars)
+    const lines = label.split(/\s+\/\s+/).slice(0, 2).map((l, i) => clip(i ? l : l.split(/\s+/).slice(0, 8).join(' ').slice(0, 60), 40)).filter(Boolean);
+    return lines.length ? { ...base, label: lines[0], lines, x: n[0], y: n[1] } : null;
+  }
+  if (kind === 'ARROW' && n.length > 4) {
+    const pts = [];
+    for (let i = 0; i < n.length; i += 2) pts.push([n[i], n[i + 1]]);
+    return { ...base, x1: n[0], y1: n[1], x2: n[n.length - 2], y2: n[n.length - 1], pts };
+  }
   if (kind === 'CIRCLE') return { ...base, x: n[0], y: n[1], r: Math.abs(n[2]) };
   if (kind === 'CLICK' || kind === 'DOUBLECLICK' || kind === 'RIGHTCLICK') return { ...base, x: n[0], y: n[1] };
   if (kind === 'SCROLL') { const notches = Math.round(n[2]); return notches && Math.abs(notches) <= 15 ? { kind: 'scroll', x: n[0], y: n[1], notches, screen } : null; }
@@ -187,19 +212,39 @@ function parseCheck(body) {
   return m ? { kind: 'check', result: m[1].toLowerCase(), hint: (m[2] || '').trim() } : null;
 }
 
+// [SKETCH:Title|A->B:label|C]; the first item may be a layout word (SPEC §10.4): 'bars|Title|Open=12|Done=30' or
+// 'bars:Title|...'. Name=value items: a number (bars, <= 6), a date (timeline), 'point;point' (compare: exactly
+// two headings, <= 4 points each). An unknown first word is the title as before.
 function parseSketch(body) {
   const items = body.split('|').map(s => s.trim()).filter(Boolean);
-  const title = items.length > 1 && !items[0].includes('->') ? items.shift() : '';
-  const nodes = [], edges = [];
-  const node = name => { name = name.trim().slice(0, 40); if (name && !nodes.includes(name) && nodes.length < 8) nodes.push(name); return nodes.includes(name) ? name : null; };
+  const lay = /^([a-z]+)\s*(?::\s*([\s\S]*))?$/i.exec(items[0] || '');
+  const layout = lay && LAYOUTS.has(lay[1].toLowerCase()) ? lay[1].toLowerCase() : null;
+  let title = '';
+  if (layout) {
+    items.shift();
+    title = (lay[2] || '').trim() || (items.length > 1 && !items[0].includes('->') && !items[0].includes('=') ? items.shift() : '');
+  } else title = items.length > 1 && !items[0].includes('->') ? items.shift() : '';
+  const nodes = [], edges = [], values = {};
+  const node = name => { name = name.trim().slice(0, 24).trim(); if (name && !nodes.includes(name) && nodes.length < (layout === 'bars' ? 6 : 8)) nodes.push(name); return nodes.includes(name) ? name : null; };
   for (const it of items) {
-    const arrow = /^(.+?)\s*->\s*([^:]+?)(?:\s*:\s*(.+))?$/.exec(it);
+    const arrow = /^(.+?)\s*->\s*([^:]+?)(?:\s*:\s*(.+))?$/.exec(it), kv = layout && /^([^=]+?)\s*=\s*(.+)$/.exec(it);
     if (arrow) {
       const a = node(arrow[1]), b = node(arrow[2]);
       if (a && b) edges.push({ from: a, to: b, label: (arrow[3] || '').trim() });
-    } else node(it);
+    } else if (kv) {
+      let v = kv[2].trim();
+      if (layout === 'bars') { v = Number(v.replace(/[,\s]/g, '')); if (!Number.isFinite(v)) continue; }
+      if (layout === 'compare') { v = v.split(';').map(s => clip(s.trim(), 40)).filter(Boolean).slice(0, 4); if (!v.length || nodes.length >= 2) continue; }
+      const a = node(kv[1]);
+      if (a) values[a] = typeof v === 'string' ? clip(v, 24) : v;
+    } else if (layout !== 'bars' && layout !== 'compare') node(it);
   }
-  return nodes.length ? { kind: 'sketch', title, nodes, edges } : null;
+  if (!nodes.length) return null;
+  const out = { kind: 'sketch', title: clip(title, 40), nodes, edges };
+  if (!layout) return out;
+  // A bars chart needs numbers and a compare card two headings; otherwise it is drawn as a flow.
+  const ok = layout === 'bars' ? nodes.some(n => typeof values[n] === 'number') : layout === 'compare' ? nodes.length === 2 && nodes.every(n => Array.isArray(values[n])) : true;
+  return { ...out, layout: ok ? layout : 'flow', values };
 }
 
 function cleanSpeech(text) {
@@ -219,7 +264,15 @@ function cleanSpeech(text) {
 // deep: this answer may hand off with [DEEP]; then parser.deep is {why} and nothing after the tag is emitted.
 // Otherwise a [DEEP] is dropped like any unusable tag.
 class StreamParser {
-  constructor({ maxTasks = 1, deep = false } = {}) { this.allowDeep = deep; this.deep = null; this.buf = ''; this.pending = []; this.full = ''; this.emitted = 0; this.action = null; this.pendingAction = null; this.ignored = []; this.done = null; this.teach = []; this.pendingTeach = []; this.maxTasks = maxTasks; this.tasks = []; }
+  constructor({ maxTasks = 1, deep = false } = {}) { this.allowDeep = deep; this.deep = null; this.buf = ''; this.pending = []; this.full = ''; this.emitted = 0; this.action = null; this.pendingAction = null; this.ignored = []; this.done = null; this.teach = []; this.pendingTeach = []; this.maxTasks = maxTasks; this.tasks = []; this.dropped = []; this.counts = { marks: 0, sketch: 0, spotlight: 0, zoom: 0 }; }
+
+  // Per-answer limits (SPEC §10.2): 8 on-screen marks, 1 SKETCH, 1 SPOTLIGHT, 1 zoom; the first ones win.
+  _keep(v) {
+    const c = this.counts, k = v.kind === 'sketch' || v.kind === 'spotlight' ? v.kind : 'marks', zoom = (v.forms || []).includes('zoom');
+    if (c[k] >= LIMITS[k] || (zoom && c.zoom >= LIMITS.zoom)) { this.dropped.push(v); return false; }
+    c[k]++; if (zoom) c.zoom++;
+    return true;
+  }
 
   push(delta) {
     if (this.deep) return [];
@@ -270,7 +323,7 @@ class StreamParser {
         if (head.trim()) this._emit(out, head);
         if (visual.kind === 'done') this.done = this.done ?? visual.summary;
         else if (TEACH.has(visual.kind)) { this.teach.push(visual); this.pendingTeach.push(visual); }
-        else if (!ACTIONS.has(visual.kind)) this.pending.push(visual);
+        else if (!ACTIONS.has(visual.kind)) { if (this._keep(visual)) this.pending.push(visual); }
         else if (this.maxTasks > 1 && visual.kind === 'task' && (!this.action || this.action.kind === 'task')) {
           if (this.tasks.length < this.maxTasks) { this.tasks.push(visual); this.action ||= visual; } else this.ignored.push(visual);
         } else if (this.action) this.ignored.push(visual);
@@ -309,19 +362,22 @@ class StreamParser {
   }
 }
 
-// Visuals that target something on screen; with 2+ of them in one answer each gets a step number.
-const TARGETS = new Set(['point', 'pin', 'circle', 'box', 'arrow', 'spotlight']);
+// Visuals that target something on screen; with 2+ of them in one answer each gets a step number. Region maps,
+// braces and links name or group things rather than mark a step, and a 'no' mark is what not to do: not numbered.
+const TARGETS = new Set(['point', 'pin', 'circle', 'box', 'arrow', 'spotlight', 'callout']);
+const UNNUMBERED = ['fill', 'brace', 'link'];
+const numbered = v => TARGETS.has(v.kind) && v.tone !== 'no' && !(v.forms || []).some(f => UNNUMBERED.includes(f));
 
 // Numbers the targeting visuals of an answer's segments in order of appearance (point first, then
 // marks), only when there are at least two. Returns new segments; the input is left untouched.
 function numberSteps(segments) {
-  const count = segments.reduce((n, s) => n + (s.point ? 1 : 0) + s.marks.filter(m => TARGETS.has(m.kind)).length, 0);
+  const count = segments.reduce((n, s) => n + (s.point ? 1 : 0) + s.marks.filter(numbered).length, 0);
   if (count < 2) return segments;
   let n = 0;
   return segments.map(s => ({
     ...s,
     point: s.point ? { ...s.point, step: ++n } : null,
-    marks: s.marks.map(m => (TARGETS.has(m.kind) ? { ...m, step: ++n } : m)),
+    marks: s.marks.map(m => (numbered(m) ? { ...m, step: ++n } : m)),
   }));
 }
 
@@ -360,4 +416,4 @@ function recallText(said, label, notes) {
   ].join('\n');
 }
 
-module.exports = { SYSTEM_PROMPT, buildUserText, StreamParser, parseTag, cleanSpeech, numberSteps, TARGETS, ACTIONS, clipboardBlock, recallText, SUMMARIZE_HINT, REPLY_HINT, CLIP_MAX };
+module.exports = { SYSTEM_PROMPT, buildUserText, StreamParser, parseTag, cleanSpeech, numberSteps, TARGETS, numbered, STYLE_WORDS, LIMITS, ACTIONS, clipboardBlock, recallText, SUMMARIZE_HINT, REPLY_HINT, CLIP_MAX };

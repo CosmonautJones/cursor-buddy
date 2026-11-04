@@ -48,16 +48,22 @@
   const stagger = (i, n, segMs, lo = 120, hi = 600) => i * clamp((0.6 * (segMs || 0)) / Math.max(1, n), lo, hi);
   const easeOutQuint = t => 1 - Math.pow(1 - clamp(t, 0, 1), 5);
 
-  // Uniform Catmull-Rom through pts, k samples per span (the waypoints stay on the curve).
+  // Centripetal Catmull-Rom through pts, k samples per span: the waypoints stay on the curve and a route that
+  // doubles back makes a rounded turn, never a loop or a cusp (the uniform form overshoots there).
   function catmullRom(pts, k = 12) {
     if (pts.length < 3) return pts.slice();
-    const out = [pts[0]];
-    for (let i = 0; i < pts.length - 1; i++) {
-      const p0 = pts[i - 1] || pts[i], p1 = pts[i], p2 = pts[i + 1], p3 = pts[i + 2] || p2;
+    const out = [pts[0]], n = pts.length;
+    const ext = (a, b) => [2 * a[0] - b[0], 2 * a[1] - b[1]]; // mirrored end points
+    const knot = (a, b) => Math.max(1e-3, Math.sqrt(Math.hypot(b[0] - a[0], b[1] - a[1])));
+    const lerp = (a, b, ta, tb, t) => { const u = (t - ta) / (tb - ta); return [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u]; };
+    for (let i = 0; i < n - 1; i++) {
+      const p1 = pts[i], p2 = pts[i + 1], p0 = pts[i - 1] || ext(p1, p2), p3 = pts[i + 2] || ext(p2, p1);
+      const t0 = 0, t1 = knot(p0, p1), t2 = t1 + knot(p1, p2), t3 = t2 + knot(p2, p3);
       for (let j = 1; j <= k; j++) {
-        const t = j / k, t2 = t * t, t3 = t2 * t;
-        const f = (a, b, c, d) => 0.5 * (2 * b + (-a + c) * t + (2 * a - 5 * b + 4 * c - d) * t2 + (-a + 3 * b - 3 * c + d) * t3);
-        out.push([f(p0[0], p1[0], p2[0], p3[0]), f(p0[1], p1[1], p2[1], p3[1])]);
+        const t = t1 + (t2 - t1) * (j / k);
+        const A1 = lerp(p0, p1, t0, t1, t), A2 = lerp(p1, p2, t1, t2, t), A3 = lerp(p2, p3, t2, t3, t);
+        const B1 = lerp(A1, A2, t0, t2, t), B2 = lerp(A2, A3, t1, t3, t);
+        out.push(j === k ? p2.slice() : lerp(B1, B2, t1, t2, t));
       }
     }
     return out;
@@ -69,7 +75,14 @@
     return u <= 0 || u >= 1 ? 0 : Math.sin(Math.PI * Math.pow(u, 0.6));
   }
 
-  const api = { springStep, settled, breath, follow, polyLengths, partialPolyline, drawMs, stagger, easeOutQuint, catmullRom, pulse };
+  // A spring from 0 to 1 at t ms (k, c as theme.motion.springSoft): stamps land with it. Integrated in 1/120 s steps.
+  function springIn(t, k = 120, c = 20) {
+    let s = { x: 0, v: 0 };
+    for (let i = 0, n = Math.min(240, Math.floor(Math.max(0, t) / (1000 / 120))); i < n; i++) s = springStep(s, 1, 1 / 120, k, c);
+    return s.x;
+  }
+
+  const api = { springStep, settled, breath, follow, polyLengths, partialPolyline, drawMs, stagger, easeOutQuint, catmullRom, pulse, springIn };
   globalThis.buddyMotion = api;
   if (typeof module !== 'undefined') module.exports = api;
 })();

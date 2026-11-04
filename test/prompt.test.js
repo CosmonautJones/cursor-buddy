@@ -539,3 +539,81 @@ test('[DONE:...] with a full natural sentence parses whole', () => {
   p.push("[DONE:Done. The filter's on Open.]"); p.end();
   assert.strictEqual(p.done, "Done. The filter's on Open.");
 });
+
+// ---------- v0.6 grammar (SPEC §10.4) ----------
+test('style field: a tone with no label, a label plus a form, forms filtered by kind', () => {
+  assert.deepStrictEqual(parseTag('[BOX:1,2,3,4:screen1:ok]'), { kind: 'box', label: '', screen: 1, tone: 'ok', x1: 1, y1: 2, x2: 3, y2: 4 });
+  assert.deepStrictEqual(parseTag('[BOX:0,0,245,840:Sidebar:screen1:fill]'), { kind: 'box', label: 'Sidebar', screen: 1, forms: ['fill'], x1: 0, y1: 0, x2: 245, y2: 840 });
+  assert.deepStrictEqual(parseTag('[CIRCLE:640,320,30:Reply:screen1:ok]'), { kind: 'circle', label: 'Reply', screen: 1, tone: 'ok', x: 640, y: 320, r: 30 });
+  const m = parseTag('[CIRCLE:5,5,9:Tiny:screen2:warn zoom fill no]'); // last tone wins; fill is BOX only
+  assert.deepStrictEqual([m.tone, m.forms, m.label, m.screen], ['no', ['zoom'], 'Tiny', 2]);
+  assert.deepStrictEqual(parseTag('[ARROW:1,2,3,4:drag it:screen1:demo still]').forms, ['demo', 'still']);
+  assert.strictEqual(parseTag('[ARROW:1,2,3,4:screen1:zoom]').forms, undefined);
+  assert.strictEqual(parseTag('[BOX:1,2,3,4:no entry:screen1]').label, 'no entry'); // not every word is a style word: a label
+});
+
+test('ARROW waypoints: a 3-point route; odd counts and 7 points are rejected', () => {
+  assert.deepStrictEqual(parseTag('[ARROW:10,20,30,40,50,60:to Send:screen1]'), { kind: 'arrow', label: 'to Send', screen: 1, x1: 10, y1: 20, x2: 50, y2: 60, pts: [[10, 20], [30, 40], [50, 60]] });
+  assert.strictEqual(parseTag('[ARROW:1,2,3,4,5,6,7,8,9,10,11,12,13,14:x:screen1]'), null);
+  assert.strictEqual(parseTag('[ARROW:1,2,3,4,5:x:screen1]'), null);
+  assert.strictEqual(parseTag('[ARROW:1,2,3,4,5,6,7,8,9,10,11,12:x:screen1]').pts.length, 6);
+});
+
+test('CALLOUT: one or two lines, clipped, a step target, stripped from speech', () => {
+  assert.deepStrictEqual(parseTag('[CALLOUT:118,77:3 unread / drops as you read:screen1]'), { kind: 'callout', label: '3 unread', lines: ['3 unread', 'drops as you read'], screen: 1, x: 118, y: 77 });
+  const long = parseTag('[CALLOUT:1,2:one two three four five six seven eight nine ten:screen1:tip]');
+  assert.strictEqual(long.lines[0], 'one two three four five six seven eight');
+  assert.strictEqual(long.tone, 'tip');
+  assert.ok(parseTag(`[CALLOUT:1,2:${'a'.repeat(30)} / ${'b'.repeat(60)}:screen1]`).lines[1].length <= 40);
+  assert.strictEqual(parseTag('[CALLOUT:1,2:screen1]'), null);
+  assert.strictEqual(cleanSpeech('See [CALLOUT:118,77:3 unread:screen1] that count.'), 'See that count.');
+  const s = numberSteps(feed(['[CALLOUT:1,2:note:screen1] Here [CIRCLE:5,5,9:x:screen1] and there.']));
+  assert.deepStrictEqual(s.flatMap(x => x.marks.map(m => m.step)), [1, 2]);
+});
+
+test('fill, brace and link marks and what not to do (no) are not numbered as steps', () => {
+  const s = numberSteps(feed(['[BOX:0,0,9,9:A:screen1:fill] [BOX:10,0,19,9:B:screen1:fill] [CIRCLE:5,5,9:x:screen1] Parts.']));
+  assert.deepStrictEqual(s.flatMap(x => x.marks.map(m => m.step)), [undefined, undefined, undefined]);
+  const t = numberSteps(feed(['[CIRCLE:5,5,9:Reply:screen1:ok] Reply, [CIRCLE:9,5,9:Reply all:screen1:no] not this, [CIRCLE:5,9,9:Send:screen1] then send.']));
+  assert.deepStrictEqual(t.flatMap(x => x.marks.map(m => m.step)), [1, undefined, 2]);
+});
+
+test('SKETCH layouts: each layout word, Name=value items, bad layout word = title', () => {
+  assert.deepStrictEqual(parseTag('[SKETCH:bars|Orders by status|Open=12|In progress=5|Done=30]'),
+    { kind: 'sketch', title: 'Orders by status', nodes: ['Open', 'In progress', 'Done'], edges: [], layout: 'bars', values: { Open: 12, 'In progress': 5, Done: 30 } });
+  assert.deepStrictEqual(parseTag('[SKETCH:bars:Orders|Open=1,200|Done=x]').values, { Open: 1200 });
+  assert.strictEqual(parseTag('[SKETCH:bars|A=1|B=2|C=3|D=4|E=5|F=6|G=7]').nodes.length, 6);
+  const cmp = parseTag('[SKETCH:compare|Plans|Free=2 apps;Ads|Pro=Unlimited;No ads;Support;Sync;Extra]');
+  assert.deepStrictEqual([cmp.layout, cmp.title, cmp.nodes, cmp.values.Pro.length], ['compare', 'Plans', ['Free', 'Pro'], 4]);
+  assert.strictEqual(parseTag('[SKETCH:compare|Only=one;side]').layout, 'flow'); // one heading: drawn as a flow
+  const tl = parseTag('[SKETCH:timeline|Your order|Placed=Mon|Shipped=Tue|Delivered]');
+  assert.deepStrictEqual([tl.layout, tl.title, tl.nodes, tl.values], ['timeline', 'Your order', ['Placed', 'Shipped', 'Delivered'], { Placed: 'Mon', Shipped: 'Tue' }]);
+  assert.deepStrictEqual(parseTag('[SKETCH:tree|Org|CEO->CTO|CEO->CFO]'), { kind: 'sketch', title: 'Org', nodes: ['CEO', 'CTO', 'CFO'], edges: [{ from: 'CEO', to: 'CTO', label: '' }, { from: 'CEO', to: 'CFO', label: '' }], layout: 'tree', values: {} });
+  assert.strictEqual(parseTag('[SKETCH:cycle|Plan->Do|Do->Check|Check->Plan]').layout, 'cycle');
+  assert.strictEqual(parseTag('[SKETCH:flow|A->B]').layout, 'flow');
+  assert.deepStrictEqual(parseTag('[SKETCH:Pipeline|A->B]'), { kind: 'sketch', title: 'Pipeline', nodes: ['A', 'B'], edges: [{ from: 'A', to: 'B', label: '' }] }); // unknown word: the title
+  const big = parseTag(`[SKETCH:${'T'.repeat(60)}|${'N'.repeat(40)}->B]`);
+  assert.ok(big.title.length <= 40 && big.nodes[0].length <= 24);
+});
+
+test('per-answer limits: 8 marks, 1 sketch, 1 spotlight, 1 zoom; extras land in parser.dropped', () => {
+  const p = new StreamParser();
+  const tags = [...Array(10)].map((_, i) => `[CIRCLE:${i},5,9:c${i}:screen1]`).join('');
+  const out = [...p.push(`${tags} [SKETCH:A->B] [SKETCH:C->D] [SPOTLIGHT:1,2,3,4:screen1] [SPOTLIGHT:1,2,3,4:screen1] Done.`), ...p.end()];
+  const marks = out.flatMap(s => s.marks);
+  assert.strictEqual(marks.filter(m => m.kind === 'circle').length, 8);
+  assert.strictEqual(marks.filter(m => m.kind === 'sketch').length, 1);
+  assert.strictEqual(marks.filter(m => m.kind === 'spotlight').length, 1);
+  assert.strictEqual(p.dropped.length, 4);
+  const z = new StreamParser();
+  const zs = [...z.push('[CIRCLE:1,1,5:a:screen1:zoom] [BOX:1,1,5,5:b:screen1:zoom] Tiny.'), ...z.end()].flatMap(s => s.marks);
+  assert.deepStrictEqual([zs.length, z.dropped.length], [1, 1]);
+});
+
+test('visual-tag prompt block stays within budget and the prompt got no longer', () => {
+  const a = SYSTEM_PROMPT.indexOf('Visual tags.'), b = SYSTEM_PROMPT.indexOf('Orange ink on');
+  assert.ok(b - a <= 1915, `block ${b - a} chars`);
+  assert.ok(SYSTEM_PROMPT.length <= 13384, `prompt ${SYSTEM_PROMPT.length} chars (13384 before v0.6)`);
+  assert.match(SYSTEM_PROMPT, /\[CALLOUT:x,y:note:screenN\]/);
+  assert.match(SYSTEM_PROMPT, /compare\| \(two items Heading=point;point\)/);
+});

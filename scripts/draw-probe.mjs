@@ -20,7 +20,7 @@ for (const q of ['Which work orders are not finished yet? Show me.', 'Explain ho
   const visuals = segs.flatMap(s => [s.point, ...s.marks]).filter(Boolean);
   if (q.includes('Show me')) Object.assign(checks, { 'WO-1042 marked': visuals.some(v => covers(v, 330)), 'WO-1043 marked': visuals.some(v => covers(v, 390)) });
   else checks['sketch drawn'] = visuals.some(v => v.kind === 'sketch');
-  checks[`no tag spoken (${q.slice(0, 12)})`] = !segs.some(s => /\b(POINT|CIRCLE|BOX|HIGHLIGHT|SKETCH|ARROW|UNDERLINE)\b/.test(s.text));
+  checks[`no tag spoken (${q.slice(0, 12)})`] = !segs.some(s => /\b(POINT|CIRCLE|BOX|HIGHLIGHT|SKETCH|ARROW|UNDERLINE|CALLOUT|SPOTLIGHT)\b/.test(s.text));
 }
 brain.stop();
 console.log('\n' + JSON.stringify(checks, null, 2));

@@ -32,7 +32,12 @@
       spot: { dim: 'rgba(10,10,12,0.40)', radius: 14, feather: 24 },
       dash: [10, 8],
       badge: { r: 15, outline: 2.5, ring: 2.5, gap: 3, font: 16 }, // 30 px ink disc, paper outline, tone ring 3 px outside
-      stamp: { r: 17, outline: 3, angle: -8 },
+      stamp: { r: 17, outline: 3, angle: -8, from: -14 }, // lands rotating -14 -> -8 deg, scale 0.6 -> 1
+      dots: [0.01, 10], // a dotted line (round caps): link connectors, lens leaders, links back
+      leader: { w: 2.5, casing: 4 }, // callout / lens leaders: a lighter cased line
+      callout: { ring: 11, maxW: 300 },
+      lens: { radius: 18, frame: 8, rim: 4 },
+      link: { alpha: 0.35, max: 2, busy: 6 }, // diagram links back to on-screen marks (at most `busy` busy cells crossed)
       pin: { r: 7, outline: 3 },
       head: 20, wobble: [0.8, 1.5], pad: 24, // arrow head length; seeded wobble amplitude; bitmap margin
       card: { fill: 'rgba(44,44,46,0.95)', radius: 16, edgeLabel: '#C9C9C9', maxW: 560, maxH: 420 },

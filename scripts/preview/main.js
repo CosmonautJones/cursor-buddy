@@ -449,6 +449,7 @@ async function drawingRuns(win) {
     }
     return res;
   }
+  if (process.env.BUDDY_PREVIEW_ONLY === 'primitives') return primitiveRuns({ win, js, load, sendSpace, say, out, wait }); // iterating on the v0.6 primitives
   const subjectCovered = () => js(`(() => { const labels = Object.entries(buddyLabelMap()).filter(([k]) => k[0] === 'm').map(([, r]) => r), subj = buddyInk.obstacles();
     return labels.filter(r => subj.some(s => buddyLayout.overlapArea(r, s) > 0)).length; })()`);
 
@@ -571,4 +572,101 @@ async function drawingRuns(win) {
   const sw = !!process.env.BUDDY_PREVIEW_SOFTWARE;
   say(`drawings draw p95 ${perf.p95.toFixed(2)} ms (max ${perf.max.toFixed(2)}, ${perf.n} frames) at 1920x1080, software rendering ${sw ? 'on (budget 6 ms)' : 'off (budget 3 ms)'}`);
   await capture(win, 'drawings-perf-1920.png');
+  await primitiveRuns({ win, js, load, sendSpace, say, out, wait });
+}
+
+// v0.6 primitives (SPEC §10.5): real answer text through StreamParser and numberSteps, mapped like main (the
+// page is the screenshot at 1:1), zoom crops cut from the bare background like main cuts the thumbnail.
+const PRIM_SCENES = [
+  ['regions', '[BOX:0,0,245,840:Folders:screen1:fill] These are your folders, [BOX:246,0,576,840:Messages:screen1:fill] your messages [BOX:577,0,1412,840:Reading pane:screen1:fill] and the reading pane. [CALLOUT:76,77:3 unread / drops as you read:screen1] The number is your unread mail.'],
+  ['sequence', '[SPOTLIGHT:600,298,1390,565:screen1] Here is how. [CIRCLE:643,321,27:Reply:screen1:ok] Click Reply, [CIRCLE:730,321,31:Reply all:screen1:no] not Reply all. [BOX:610,353,1380,506:Type here:screen1] Type your answer [CIRCLE:649,539,34:Send:screen1] then send it.'],
+  ['zoom-brace', '[BOX:606,66,868,88:Sender:screen1:zoom] That is the sender. [BOX:622,162,1372,208:Asks for RSVP:screen1:brace warn] She wants an answer [ARROW:390,24,620,70:same person:screen1:link] from the same person. [CALLOUT:780,321:Sends to everyone:screen1:tip] Careful with Reply all. [SKETCH:flow|How replies work|Sender->Reply:writes|Reply->Sent]'],
+  ['route', '[HIGHLIGHT:14,62,232,92:screen1:tip] Start in the Inbox. [UNDERLINE:20,192,76,192:screen1:warn] Not the archive. [ARROW:390,45,643,321,995,429,649,539:to Send:screen1] Open the mail, reply, type, then send.'],
+  ['forms', '[POINT:1100,700:screen1] Here. [ARROW:300,600,500,700:drag it:screen1:demo] Drag it down, [ARROW:900,640,1100,620:steady:screen1:still] keep it steady. [POINT:118,145:Drafts:screen1:ok] Drafts live here, [BOX:15,97,233,128:Sent:screen1:no] not under Sent.'],
+];
+const LAYOUT_TAGS = ['[SKETCH:Order flow|Open->In progress:assign|In progress->Done:verify|Open->Cancelled]', '[SKETCH:tree|Team|Lead->Design|Lead->Build|Build->Web|Build->Mobile]',
+  '[SKETCH:timeline|Your order|Placed=Mon 3|Packed=Mon 3|Shipped=Tue 4|Delivered=Thu 6]', '[SKETCH:cycle|PDCA|Plan->Do|Do->Check|Check->Act|Act->Plan]',
+  '[SKETCH:bars|Orders by status|Open=12|In progress=5|Done=30|Cancelled=3]', '[SKETCH:compare|Free vs Pro|Free=2 apps;Ads;Community help|Pro=Unlimited apps;No ads;Priority support;Sync]'];
+
+function answerMarks(text) {
+  const p = new StreamParser(), segs = numberSteps([...p.push(text), ...p.end()]);
+  const marks = [];
+  segs.forEach((s, si) => s.marks.forEach((m, order) => marks.push({ ...m, ...(m.kind === 'sketch' && { anchorX: 700, anchorY: 420 }), seg: si + 1, order, segMs: 1400 })));
+  return { marks, dropped: p.dropped.length };
+}
+
+async function primitiveRuns({ win, js, load, sendSpace, say, out, wait }) {
+  const { cropRect, zoomSource } = require('../../src/overlay/layout');
+  for (const bg of ['light', 'dark', 'busy']) {
+    const shots = [];
+    for (const [name, text] of PRIM_SCENES) {
+      await load(bg);
+      const scale = await js('devicePixelRatio');
+      const bare = await win.webContents.capturePage();
+      await sendSpace(bare);
+      const { marks } = answerMarks(text);
+      for (const m of marks) if ((m.forms || []).includes('zoom')) { // like main's withCrop
+        const r = cropRect(zoomSource(m), 1412, 840);
+        m.crop = `data:image/jpeg;base64,${bare.crop({ x: Math.round(r.x * scale), y: Math.round(r.y * scale), width: Math.round(r.w * scale), height: Math.round(r.h * scale) }).toJPEG(85).toString('base64')}`;
+        m.cropBox = r;
+      }
+      // segments arrive as speech plays: 700 ms apart
+      const bySeg = [...new Set(marks.map(m => m.seg))];
+      await js(`fire('state',{mode:'speaking'}); ${bySeg.map((s, i) => `setTimeout(() => { ${marks.filter(m => m.seg === s).map(m => `fire('mark', ${JSON.stringify(m)});`).join('')} }, ${i * 700});`).join('')} 0`);
+      await wait(bySeg.length * 700 + 2600);
+      if (name !== 'route') { await js(`fire('marks-settle')`); await wait(450); } // the route is captured while it is spoken (chevrons)
+      const img = await win.webContents.capturePage();
+      fs.writeFileSync(out(`drawings-prim-${bg}-${name}.png`), img.toPNG());
+      shots.push(img);
+      const r = await js(`(() => {
+        const X = buddyInk.extras(), map = buddyLabelMap(), grid = window.previewGrid, live = buddyInk.marks().filter(m => m.start != null && !m.outAt);
+        const subj = live.filter(m => m.kind !== 'spotlight').map(m => ({ uid: m.uid, boxes: buddyLayout.markBoxes(m) }));
+        const keyed = Object.entries(map).filter(([k]) => /^[mczrks]\\d/.test(k));
+        const covered = keyed.filter(([k, rc]) => subj.some(s => String(s.uid) !== k.slice(1) && s.boxes.some(b => buddyLayout.overlapArea(rc, b) > 0))).map(([k]) => k);
+        const busy = [...X.callouts.map(c => c.rect), ...X.lenses.map(l => l.rect), ...buddyInk.marks().filter(m => m.card).map(m => ({ x: m.card.x, y: m.card.y, w: m.card.W, h: m.card.H }))].map(rc => buddyLayout.busyFraction(rc, grid));
+        const tones = new Set(live.filter(m => ['ok', 'no', 'warn', 'tip'].includes(m.tone)).map(m => m.tone));
+        return {
+          overlaps: buddyLayout.countOverlaps(buddyLabels()), covered, pairs: Object.entries(map).flatMap(([a, ra], i, e) => e.slice(i + 1).filter(([, rb]) => buddyLayout.overlapArea(ra, rb) > 0).map(([b, rb]) => a + '/' + b + ' [' + [ra.x, ra.y, ra.w, ra.h].map(Math.round) + '|' + [rb.x, rb.y, rb.w, rb.h].map(Math.round) + ']')),
+          busyMax: busy.length ? Math.max(...busy) : null,
+          crossings: [...X.callouts, ...X.lenses, ...X.links].reduce((s, l) => s + l.crossed, 0), crossWho: [['callout', X.callouts], ['lens', X.lenses], ['link', X.links]].filter(([, l]) => l.some(x => x.crossed)).map(([k]) => k).join('+'),
+          lens: X.lenses.map(l => ({ whole: !l.size.cropped && Math.abs(l.size.w - l.src.w * l.size.scale) < 1, img: l.img, scale: +l.size.scale.toFixed(2) })),
+          stampOnLabel: X.stamps.filter(s => map['m' + s.uid] && buddyLayout.overlapArea(s.rect, map['m' + s.uid]) > 0).length, stamps: X.stamps.length,
+          legendOk: !!X.legend === (tones.size >= 2), legend: X.legend ? X.legend.tones.join('/') : 'none', meanings: tones.size, links: X.links.length,
+        };
+      })()`);
+      say(`drawings-prim-${bg}-${name}: label overlaps ${r.overlaps}${r.pairs.length ? ` (${r.pairs.join(', ')})` : ''}, subject-covered ${r.covered.length}${r.covered.length ? ` (${r.covered.join(', ')})` : ''}, busy overlap of callouts/lenses/sketch ${r.busyMax == null ? '-' : `${(r.busyMax * 100).toFixed(1)}%`}, leader crossings ${r.crossings}${r.crossWho ? ` (${r.crossWho})` : ''}, lens ${r.lens.length ? JSON.stringify(r.lens) : '-'}, stamps ${r.stamps} (on own label ${r.stampOnLabel}), legend ${r.legend} with ${r.meanings} meanings (rule ok ${r.legendOk}), links back ${r.links}`);
+    }
+    // 2 x 3 sheet of the scenes (full resolution)
+    const { width: w, height: h } = shots[0].getSize(), cols = 2, rows = Math.ceil(shots.length / cols), sheet = Buffer.alloc(w * cols * h * rows * 4, 0x22);
+    for (let i = 3; i < sheet.length; i += 4) sheet[i] = 255; // opaque dark filler
+    shots.forEach((img, i) => { const b = img.toBitmap(), ox = (i % cols) * w, oy = Math.floor(i / cols) * h; for (let y = 0; y < h; y++) b.copy(sheet, ((oy + y) * w * cols + ox) * 4, y * w * 4, (y + 1) * w * 4); });
+    fs.writeFileSync(out(`drawings-primitives-${bg}.png`), nativeImage.createFromBitmap(sheet, { width: w * cols, height: h * rows }).toPNG());
+    say('wrote', out(`drawings-primitives-${bg}.png`));
+  }
+
+  // Every diagram layout on the dark editor, one card per capture, cut out into a 3 x 2 sheet.
+  const CW = 640, CH = 500, cells = [];
+  for (const tag of LAYOUT_TAGS) {
+    await load('dark');
+    const scale = await js('devicePixelRatio');
+    await sendSpace(await win.webContents.capturePage());
+    const { marks, dropped } = answerMarks(`Here is a picture. ${tag} Like that.`);
+    await js(`fire('cursor',{x:700,y:420}); ${marks.map(m => `fire('mark', ${JSON.stringify(m)});`).join('')} 0`);
+    await wait(3200);
+    const img = await win.webContents.capturePage();
+    const c = await js(`(() => { const s = buddyInk.marks().find(m => m.card); const C = s.card, rects = C.nodes.flatMap(n => [n, ...(n.points || []), ...(n.dateRect ? [n.dateRect] : [])]);
+      let ov = 0; for (let i = 0; i < rects.length; i++) for (let j = i + 1; j < rects.length; j++) if (buddyLayout.overlapArea(rects[i], rects[j]) > 0) ov++;
+      return { kind: C.kind, x: C.x, y: C.y, W: C.W, H: C.H, ov, n: C.nodes.length }; })()`);
+    say(`drawings-layout ${c.kind}: card ${Math.round(c.W)}x${Math.round(c.H)}, ${c.n} nodes, node overlaps ${c.ov}, dropped ${dropped}`);
+    cells.push({ img, c, scale });
+  }
+  const s0 = cells[0].scale, SW = Math.round(CW * s0), SH = Math.round(CH * s0), cols = 3, sheet = Buffer.alloc(SW * cols * SH * 2 * 4);
+  for (let i = 0; i < sheet.length; i += 4) { sheet[i] = 0x1e; sheet[i + 1] = 0x1e; sheet[i + 2] = 0x1e; sheet[i + 3] = 255; }
+  cells.forEach(({ img, c }, i) => {
+    const b = img.toBitmap(), { width: iw, height: ih } = img.getSize(), ox = (i % cols) * SW, oy = Math.floor(i / cols) * SH;
+    const sx = Math.round((c.x + c.W / 2) * s0 - SW / 2), sy = Math.round((c.y + c.H / 2) * s0 - SH / 2);
+    for (let y = 0; y < SH; y++) { const yy = sy + y; if (yy < 0 || yy >= ih) continue; const x0 = Math.max(0, sx), x1 = Math.min(iw, sx + SW); if (x1 > x0) b.copy(sheet, ((oy + y) * SW * cols + ox + (x0 - sx)) * 4, (yy * iw + x0) * 4, (yy * iw + x1) * 4); }
+  });
+  fs.writeFileSync(out('drawings-layouts.png'), nativeImage.createFromBitmap(sheet, { width: SW * cols, height: SH * 2 }).toPNG());
+  say('wrote', out('drawings-layouts.png'));
 }
