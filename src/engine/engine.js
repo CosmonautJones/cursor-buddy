@@ -153,7 +153,7 @@ function schedule() {
     const item = queue.shift();
     const startAt = Math.max(out.currentTime + 0.02, nextStart);
     const myGen = gen;
-    const fireStart = () => { if (myGen === gen) buddy.send('seg-start', { point: item.point, marks: item.marks, action: item.action, text: item.text, turn: item.turn }); };
+    const fireStart = () => { if (myGen === gen) buddy.send('seg-start', { point: item.point, marks: item.marks, action: item.action, text: item.text, turn: item.turn, audio: item.pcm.length > 0 }); };
     if (!item.pcm.length) { // tags only, a failed synth or muted: still counts until its marks fire (and its silence ends)
       playing++;
       const silent = (item.silentMs || 0) / 1000;

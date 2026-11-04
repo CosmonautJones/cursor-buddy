@@ -1,4 +1,5 @@
-// Control panel: tabs Home (status, level, mode, lesson, conversation), Tasks (agents), Insights and Settings.
+// Control panel: tabs Home (status, level, mode, lesson, conversation), Tasks (agents), Insights (charts,
+// diagnostics export) and Settings.
 // Talks to main via window.buddy.
 const $ = id => document.getElementById(id);
 const HOTKEYS = { 'ctrl-alt': 'Ctrl+Alt', 'right-alt': 'Right Alt', 'ctrl-space': 'Ctrl+Space' };
@@ -100,6 +101,78 @@ function renderLesson(l) {
   })));
 }
 
+// Insights: inline SVG charts of the last 30 days from insights:get (aggregate in src/insights.js). Each
+// chart's <title> carries the same words as its visible summary line.
+const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const secs = ms => ms == null ? '–' : `${(ms / 1000).toFixed(1)} s`;
+const dur = ms => ms == null ? '–' : ms < 60_000 ? `${Math.round(ms / 1000)}s` : `${Math.floor(ms / 60_000)}m ${Math.round(ms % 60_000 / 1000)}s`;
+const md = date => { const [, m, d] = date.split('-'); return `${+m}/${+d}`; };
+function setChart(id, inner, summary) {
+  const svg = $(id);
+  svg.dataset.base ||= svg.querySelector('title').textContent;
+  svg.innerHTML = `<title id="${id}-title">${esc(svg.dataset.base)}: ${esc(summary)}</title>${inner}`;
+}
+// One horizontal 100% bar: [[count, cssClass]].
+function stacked(id, parts, summary) {
+  const w = Number($(id).viewBox.baseVal.width), total = parts.reduce((s, [n]) => s + n, 0);
+  let x = 0, inner = '';
+  if (!total) inner = `<rect class="f-empty" x="0" y="0" width="${w}" height="12"/>`;
+  for (const [n, cls] of parts) { if (!n) continue; const pw = n / total * w; inner += `<rect class="${cls}" x="${x.toFixed(2)}" y="0" width="${pw.toFixed(2)}" height="12"/>`; x += pw; }
+  setChart(id, inner, summary);
+}
+const legend = parts => parts.filter(([n]) => n).map(([n, cls, name]) => `<span class="key"><i class="${cls}"></i>${esc(name)} ${n}</span>`).join('');
+
+function renderInsights(a) {
+  const ac = a.actions, ag = a.agents, ls = a.lessons;
+  const actionTotal = ac.approved + ac.auto + ac.rejected + ac.blocked, agentTotal = ag.done + ag.failed + ag.cancelled, stepTotal = ls.pass + ls.fail + ls.abandon;
+  const any = a.turns || actionTotal || agentTotal || stepTotal || a.features.length;
+  $('insights-empty').hidden = !!any; $('insights').hidden = !any;
+  if (!any) return;
+  // Turns per day: 14 bars, today last; date labels under the first, middle and last bar.
+  const W = 352, slot = W / 14, max = Math.max(1, ...a.days.map(d => d.turns));
+  const bars = a.days.map((d, i) => {
+    const h = d.turns ? Math.max(3, d.turns / max * 38) : 1.5, x = i * slot + 4;
+    return `<rect class="${d.turns ? 'f-accent' : 'f-empty'}" x="${x.toFixed(1)}" y="${(40 - h).toFixed(1)}" width="${(slot - 8).toFixed(1)}" height="${h.toFixed(1)}" rx="2"/>`;
+  }).join('');
+  const labels = [0, 6, 13].map(i => `<text x="${(i * slot + slot / 2).toFixed(1)}" y="52" text-anchor="middle">${i === 13 ? 'today' : md(a.days[i].date)}</text>`).join('');
+  const last14 = a.days.reduce((s, d) => s + d.turns, 0), busiest = a.days.reduce((b, d) => d.turns > b.turns ? d : b, a.days[0]);
+  setChart('ins-turns', bars + labels, `${last14} turns${busiest.turns ? `, most ${busiest.turns} on ${md(busiest.date)}` : ''}`);
+  $('ins-turns-sum').textContent = `${last14} turns${busiest.turns ? ` · max ${busiest.turns}/day` : ''}`;
+  // First audio: p90 (dashed) and p50 lines per day, gaps where a day had no turns.
+  const vals = a.latency.series.flatMap(p => [p.p50, p.p90]).filter(v => v != null), top = Math.max(1000, ...vals);
+  const y = v => (40 - v / top * 29).toFixed(1), cx = i => (i * slot + slot / 2).toFixed(1);
+  const line = key => a.latency.series.reduce((d, p, i, s) => p[key] == null ? d : `${d}${i && s[i - 1][key] != null ? 'L' : 'M'}${cx(i)} ${y(p[key])} `, '');
+  const dots = a.latency.series.map((p, i) => p.p50 == null ? '' : `<circle class="f-accent" cx="${cx(i)}" cy="${y(p.p50)}" r="2.2"/>`).join('');
+  setChart('ins-lat', `<line class="grid faint" x1="0" x2="${W}" y1="10.5" y2="10.5"/><line class="grid" x1="0" x2="${W}" y1="40.5" y2="40.5"/><text x="${W}" y="7" text-anchor="end">${secs(top)}</text><path class="s-p90" d="${line('p90')}"/><path class="s-p50" d="${line('p50')}"/>${dots}`,
+    `p50 ${secs(a.latency.p50)}, p90 ${secs(a.latency.p90)} over 30 days`);
+  $('ins-lat-sum').innerHTML = `<b class="k-p50">p50 ${secs(a.latency.p50)}</b> · <span class="k-p90">p90 ${secs(a.latency.p90)}</span>`;
+  // Outcomes.
+  const actParts = [[ac.approved, 'f-ok', 'approved'], [ac.auto, 'f-auto', 'auto'], [ac.rejected, 'f-muted', 'rejected'], [ac.blocked, 'f-bad', 'blocked'], [ac.failed, 'f-failed', 'failed']];
+  stacked('ins-act', actParts, actParts.filter(([n]) => n).map(([n, , name]) => `${n} ${name}`).join(', ') || 'none');
+  $('ins-act-sum').textContent = `${actionTotal} action${actionTotal === 1 ? '' : 's'}`;
+  $('ins-act-legend').innerHTML = legend(actParts) || '<span class="muted">none yet</span>';
+  const agParts = [[ag.done, 'f-ok', 'done'], [ag.failed, 'f-bad', 'failed'], [ag.cancelled, 'f-muted', 'cancelled']];
+  stacked('ins-agents', agParts, agentTotal ? agParts.filter(([n]) => n).map(([n, , name]) => `${n} ${name}`).join(', ') : 'none');
+  $('ins-agents-sum').textContent = agentTotal ? `${ag.done}/${agentTotal} done · median ${dur(ag.medianMs)}` : 'no agent tasks yet';
+  const lsParts = [[ls.pass, 'f-ok', 'pass'], [ls.fail, 'f-warn', 'fail'], [ls.abandon, 'f-muted', 'abandoned']];
+  const passRate = stepTotal ? Math.round(ls.pass / stepTotal * 100) : null;
+  stacked('ins-lessons', lsParts, stepTotal ? `${passRate}% of ${stepTotal} steps passed` : 'none');
+  $('ins-lessons-sum').textContent = stepTotal ? `${passRate}% pass · ${stepTotal} steps` : 'no lessons yet';
+  // Rankings.
+  const top1 = a.categories[0]?.count || 1;
+  $('ins-cats').innerHTML = a.categories.length ? a.categories.map(c => `<li><span class="name">${esc(c.name)}</span><span class="meter"><i style="width:${Math.round(c.count / top1 * 100)}%"></i></span><span class="n">${c.count}</span></li>`).join('') : '<li class="muted">none yet</li>';
+  $('ins-feats').innerHTML = a.features.length ? a.features.map(f => `<span class="chip">${esc(f.name)} ×${f.count}</span>`).join('') : '<span class="muted">none yet</span>';
+}
+const loadInsights = () => buddy.invoke('insights:get').then(renderInsights).catch(() => {});
+const EXPORT_NOTE = 'Log without transcripts, events, settings';
+$('export').onclick = async () => {
+  $('export').disabled = true;
+  const r = await buddy.invoke('diagnostics:export').catch(err => ({ error: err.message }));
+  $('export').disabled = false;
+  $('export-note').textContent = r?.error ? `Export failed: ${r.error}` : r?.file ? `Saved ${r.file.split(/[\\/]/).pop()}` : EXPORT_NOTE;
+  $('export-note').classList.toggle('bad', !!r?.error);
+};
+
 const ACCESS_NOTES = {
   look: 'Buddy points, draws and talks, never clicks, types or starts agents.',
   ask: 'Enter or "yes" approves each action. Esc stops.',
@@ -117,6 +190,7 @@ function showTab(name) {
   if (!$(`tab-${name}`)) return;
   for (const b of document.querySelectorAll('.tabs button')) b.setAttribute('aria-selected', String(b.dataset.tab === name));
   for (const t of document.querySelectorAll('.tab')) t.hidden = t.id !== `tab-${name}`;
+  if (name === 'insights') loadInsights();
 }
 window.showTab = showTab;
 for (const b of document.querySelectorAll('.tabs button')) b.onclick = () => showTab(b.dataset.tab);

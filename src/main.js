@@ -3,6 +3,7 @@
 const { app, BrowserWindow, screen, desktopCapturer, ipcMain, protocol, net, session, Tray, Menu, nativeImage, nativeTheme, shell, powerMonitor, globalShortcut, dialog } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
+const os = require('node:os');
 const { pathToFileURL } = require('node:url');
 const { spawn } = require('node:child_process');
 const { uIOhook, UiohookKey } = require('uiohook-napi');
@@ -19,6 +20,9 @@ const { createInput } = require('./input');
 const { AgentManager, validateAgentFolder, firstSentences } = require('./agents');
 const { teachIntent, isHowTo, teachCommand, createLesson, frameDiff, grayscale, shouldAutoCheck } = require('./teach');
 const vault = require('./vault');
+const { createEventLog, categorize, redactLog, localDate } = require('./events');
+const { aggregate, weeklyRollup, sampleEvents } = require('./insights');
+const { zip } = require('./zip');
 
 const ROOT = path.join(__dirname, '..');
 const SELFTEST = process.argv.includes('--selftest');
@@ -216,12 +220,32 @@ function caption(role, text, append = false) { if (text && overlaySettings(store
 // What the overlays draw from the settings: Focus mode forces captions on (it has no voice).
 const overlaySettings = s => ({ captions: s.captions || s.mode === 'focus', alwaysShow: s.alwaysShow, access: s.access, mode: s.mode, badge: modeFor(s.mode).badge, motion: modeFor(s.mode).motion, buddyStyle: s.buddyStyle });
 
-// One place for what Task 4 sends to the event log: level and mode changes, auto-run and blocked actions.
+// The one way into the event log (src/events.js keeps only whitelisted counts and enums per type, so labels
+// and text in `data` never reach it). audit also logs; track only records (it is already logged elsewhere).
+let eventLog = null;
+const track = (type, data) => { eventLog?.record(type, data); };
 function audit(type, data) {
   if (type === 'level') log(`access: ${data.from} -> ${data.to} (${data.by})`);
   else if (type === 'mode') log(`mode: ${data.from} -> ${data.to} (${data.by})`);
-  else if (type === 'action') log(`action ${data.outcome} ${data.label || data.kind}${data.why ? ` (${data.why})` : ''}`);
+  else if (type === 'action') log(`action ${data.outcome}${data.why ? ` (${data.why})` : ''}: ${data.label || data.kind}`);
   else log(`${type}: ${JSON.stringify(data)}`);
+  track(type, data);
+}
+
+// One 'turn' event per answered turn: latencies from the key release (or the turn's start when no one
+// spoke), counts of what it drew, and a coarse category of what was asked. Recorded once its speech is done.
+let turnStat = null, voiceStat = null, releasedAt = 0;
+function beginTurnStat(turn, kind, extra = {}) {
+  flushTurnStat();
+  const s = store.get();
+  turnStat = { turn, kind, start: Date.now(), mode: s.mode, access: s.access, points: 0, marks: 0, ...extra };
+}
+function flushTurnStat() {
+  const t = turnStat; turnStat = null;
+  if (!t?.ended) return null;
+  const ev = { transcriptMs: t.transcriptMs, firstTokenMs: t.firstTokenMs, firstAudioMs: t.firstAudioMs, totalMs: t.totalMs, model: t.model, mode: t.mode, access: t.access, points: t.points, marks: t.marks, category: t.category, kind: t.kind, failed: !!t.failed };
+  track('turn', ev);
+  return ev;
 }
 
 // blocked: an error or a refusal; the buddy shows its red 'unavailable' disc and the hint a red rule.
@@ -243,6 +267,7 @@ async function captureScreens() {
   const cursorDisplay = screen.getDisplayNearestPoint(cursor);
   const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 2048, height: 1152 } });
   const strokes = currentInk || []; currentInk = null; // strokes arriving after this are ignored
+  if (strokes.length) track('feature', { name: 'ink' });
   const ordered = [cursorDisplay, ...displays.filter(d => d.id !== cursorDisplay.id)];
   const shots = [];
   for (const d of ordered) {
@@ -335,6 +360,7 @@ function endListening() {
   if (cancelled || tooShort) { toEngine('rec-stop', { cancel: true }); if (tookOver) toOverlays('ink-clear'); setMode(tookOver ? 'idle' : resumeMode); return; }
   takeOver();
   const turn = turnSeq;
+  releasedAt = Date.now();
   toEngine('rec-stop', { cancel: false, turn });
   setMode('thinking');
   capture = { turn, promise: captureScreens().catch(err => { log(`capture failed: ${err.message}`); return []; }) };
@@ -355,12 +381,14 @@ ipcMain.on('transcript', async (_e, { text, ms, error, micError, turn }) => {
   if (turn !== turnSeq) return; // a recording from before the latest press
   if (!text) { toOverlays('ink-clear'); return mode === 'thinking' ? showHint(error ? 'mic or speech model not ready' : "didn't catch that", 2500, !!error) : null; }
   log(`heard (${ms}ms): ${text}`);
+  voiceStat = { turn, transcriptMs: ms, start: releasedAt || Date.now() - (ms || 0), category: categorize(text) };
   caption('user', text);
   if (act.state === 'awaiting') {
     const reply = classifyReply(text);
     const early = listenStartedAt < actProposedAt; // the press began before the proposal was shown: not an answer to it
     log(`reply to "${act.action.label}": ${reply}${early ? ' (press began before the proposal, not counted as yes)' : ''}`);
     if (reply === 'approve' && !early) return approveAction('voice');
+    track('action', { outcome: 'rejected', by: reply === 'reject' ? 'voice' : 'moved-on', kind: act.action.kind, risky: !!act.action.risk?.risky, access: store.get().access });
     act.dispatch('reject'); endAct();
     if (reply === 'reject') return say('okay, cancelled');
   }
@@ -373,7 +401,7 @@ ipcMain.on('transcript', async (_e, { text, ms, error, micError, turn }) => {
   if (turn !== turnSeq) return;
   if (lesson.active()) return teachTurn(text, screens, turn);
   const goal = teachIntent(text) || (modeFor(store.get().mode).lessonOnHowTo && isHowTo(text) ? text : null);
-  if (goal) { log(`lesson start: ${goal}`); sessionCount('lessons'); return lessonEvent('start', { goal }, { said: text, screens, turn }); }
+  if (goal) { log(`lesson start: ${goal}`); sessionCount('lessons'); track('feature', { name: 'lesson' }); return lessonEvent('start', { goal }, { said: text, screens, turn }); }
   await runTurn(text, screens, turn);
 });
 
@@ -384,6 +412,7 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
   let offered = false; // an action went to the engine, to be proposed when its segment plays
   const parser = new StreamParser();
   const t0 = Date.now();
+  beginTurnStat(turn, mode, voiceStat?.turn === turn ? { transcriptMs: voiceStat.transcriptMs, start: voiceStat.start, category: voiceStat.category } : {});
   let first = true;
   // Step badges (numberSteps, but incremental): numbering starts once a second targeting visual
   // arrives, and the first one is numbered after the fact with 'mark-step'.
@@ -401,8 +430,10 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
       const point = s.point ? mapPoint(s.point, screens) : null;
       const marks = s.marks.map(m => mapMark(m, screens)).filter(Boolean);
       for (const v of [point, ...marks]) if (v && (v === point || TARGETS.has(v.kind))) number(v);
+      if (turnStat?.turn === turn) { turnStat.points += point ? 1 : 0; turnStat.marks += marks.length; }
+      for (const m of marks) if (m.kind === 'spotlight' || m.kind === 'sketch') track('feature', { name: m.kind });
       let action = null, speech = s.text;
-      if (s.action && store.get().access === 'look') audit('action', { outcome: 'blocked', kind: s.action.kind, why: 'look only' });
+      if (s.action && store.get().access === 'look') audit('action', { outcome: 'blocked', kind: s.action.kind, why: 'look only', reason: 'look', access: 'look', risky: !!s.action.risky });
       else if (s.action) action = mapAction(s.action, screens, mode === 'act' || mode === 'act-plan' ? (opts.goal ?? act.goal) : text);
       if (action) { // under an approved plan: which plan step it says it is, and whether the answer re-planned
         action.step = parser.teach.filter(t => t.kind === 'step').pop() || null;
@@ -410,7 +441,7 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
       }
       if (action?.kind === 'task' && agentFolderProblem()) { // kept, and offered again once a folder is chosen
         pendingTask = action; action = null;
-        log(`agent task "${pendingTask.title}" waits for a folder (${agentFolderProblem()})`);
+        log(`agent task waits for a folder (${agentFolderProblem()}): ${pendingTask.title}`);
         speech = `${speech} Pick a folder for me to work in first.`.trim();
         openAgentCard();
       }
@@ -422,6 +453,7 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
     const prompt = buildUserText(text, history.recent(10), screens, mode, opts.lesson, { access: store.get().access, style: modeFor(store.get().mode).styleLine });
     const r = await brain.ask({ text: prompt, images: screens.map(s => s.url), onDelta: d => emit(parser.push(d)) });
     if (turn !== turnSeq) return;
+    if (turnStat?.turn === turn) Object.assign(turnStat, { firstTokenMs: r.firstDeltaMs, totalMs: r.totalMs, model: brain.model, ended: true });
     emit(parser.end());
     for (const a of parser.ignored) log(`ignored extra action: ${a.kind}`);
     // Ask once per task: a [PLAN] instead of an action is offered for one approval of the whole task.
@@ -445,6 +477,10 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
     broadcast('history', history.list());
   } catch (err) {
     log(`turn failed: ${err.message}`);
+    const code = String(err.code || (typeof err.info === 'string' && err.info) || 'unknown');
+    track('error', { where: 'turn', code });
+    if (/rate limited/.test(turnFailureHint(err))) track('codex', { rateLimited: true, code });
+    if (turnStat?.turn === turn) { Object.assign(turnStat, { failed: true, ended: true, model: brain.model }); flushTurnStat(); }
     if (mode === 'act' || mode === 'act-plan' || act.state === 'proposed' || act.state === 'awaiting') abortAct('turn failed'); // no speech-done will come
     if (mode === 'act-plan' && lesson.state === 'doing') lessonEvent('actionCancelled');
     if (mode.startsWith('teach-')) lessonFailed();
@@ -453,6 +489,7 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
 }
 
 ipcMain.on('seg-start', (_e, seg) => {
+  if (seg.audio && turnStat?.turn === seg.turn && turnStat.firstAudioMs == null) turnStat.firstAudioMs = Date.now() - turnStat.start;
   if (seg.turn !== turnSeq) return;
   if (!listening && mode !== 'speaking') setMode('speaking');
   caption('buddy', seg.text?.trim(), true);
@@ -470,6 +507,7 @@ ipcMain.on('seg-start', (_e, seg) => {
   }
 });
 ipcMain.on('speech-done', (_e, { turn } = {}) => {
+  if (turnStat?.turn === turn && turnStat.ended) flushTurnStat();
   if (turn !== turnSeq) return;
   if (act.state === 'proposed') awaitApproval();
   if (listening) resumeMode = 'idle'; // finished while a new press is still unconfirmed
@@ -531,13 +569,14 @@ function mapAction(a, screens, goal) {
 // Its segment started playing: show the ghost (or the plan). The access level decides what happens once the
 // speech is over (awaitApproval).
 function proposeAction(a) {
-  if (!act.dispatch('propose', { action: a, goal: a.goal })) return log(`action ${a.label} not proposed (loop ${act.state})`);
+  if (!act.dispatch('propose', { action: a, goal: a.goal })) return log(`action not proposed (loop ${act.state}): ${a.label}`);
   const level = store.get().access;
   const risk = META_KINDS.has(a.kind) ? { risky: false, why: '' } : riskOf(a, act.goal);
   const matches = !a.replanned && stepMatches(a.step, act.plan, act.lastStep);
   a.decision = META_KINDS.has(a.kind) ? 'ask' : decide({ level, kind: a.kind, risky: risk.risky, planApproved: !!act.plan, stepMatches: matches });
   a.risk = risk;
-  if (a.decision === 'block') { audit('action', { outcome: 'blocked', label: a.label, why: LEVEL_NAMES[level] }); act.dispatch('abort'); endAct(); return; }
+  if (a.decision === 'block') { audit('action', { outcome: 'blocked', label: a.label, why: LEVEL_NAMES[level], kind: a.kind, reason: 'look', access: level, risky: risk.risky }); act.dispatch('abort'); endAct(); return; }
+  if (a.kind !== 'level') track('action', { outcome: 'proposed', kind: a.kind, decision: a.decision, risky: risk.risky, access: level });
   const { kind, label, x, y, x2, y2, notches, displayId } = a;
   const unasked = a.decision !== 'ask';
   toOverlays('action-clear');
@@ -619,7 +658,7 @@ async function guardedType(a) {
   const focus = await input.focus(FOCUS_MS).catch(err => { log(`focus check failed: ${err.message}`); return null; });
   const why = typeRefusal(focus, { label: a.label, goal: act.goal, text: a.text });
   if (!why) return input.type(a.text);
-  audit('action', { outcome: 'blocked', label: a.label, why });
+  audit('action', { outcome: 'blocked', label: a.label, why, kind: a.kind, reason: focus?.isPassword ? 'password' : 'credential', access: store.get().access, risky: !!a.risk?.risky });
   throw Object.assign(new Error(`refused to type: ${why}`), { hint: focus?.isPassword ? "I don't type into password fields" : "I don't type passwords or codes" });
 }
 
@@ -631,13 +670,17 @@ async function approveAction(by) {
   shortcut('Enter', false);
   toOverlays('action-clear');
   setInk(false);
-  if (by === 'auto') audit('action', { outcome: 'auto', label: a.label, kind: a.kind });
-  else log(`action ${a.kind} ${a.label} approved by ${by}`);
+  if (by === 'auto') audit('action', { outcome: 'auto', label: a.label, kind: a.kind, risky: !!a.risk?.risky, access: store.get().access });
+  else {
+    log(`action approved by ${by} (${a.kind}): ${a.label}`);
+    if (a.kind !== 'level') track('action', { outcome: 'approved', by, kind: a.kind, risky: !!a.risk?.risky, access: store.get().access });
+  }
   setMode('thinking');
   const escKey = a.kind === 'key' && a.vks.includes(0x1B);
   if (escKey) shortcut('Escape', false); // our own hotkey would swallow the approved Esc before the app sees it
   try { await runAction(a); } catch (err) {
     log(`action failed: ${err.message}`);
+    if (!/^refused/.test(err.message)) track('action', { outcome: 'failed', kind: a.kind, risky: !!a.risk?.risky, access: store.get().access });
     if (act.state === 'executing') { act.dispatch('abort'); endAct(); showHint(err.hint || "couldn't do that", 2500, true); }
     return;
   } finally {
@@ -666,9 +709,14 @@ function endAct() {
   pushState();
 }
 
+const ABORT_BY = { esc: 'esc', 'no answer in 60 s': 'timeout', 'hotkey press': 'hotkey', 'look only': 'level' };
 function abortAct(why, hint) {
-  const was = act.state;
-  if (act.dispatch('abort')) log(`act loop aborted from ${was}: ${why}`);
+  const was = act.state, a = act.action;
+  if (act.dispatch('abort')) {
+    log(`act loop aborted from ${was}: ${why}`);
+    const asked = (was === 'proposed' || was === 'awaiting') && a?.decision === 'ask';
+    if (a && a.kind !== 'level') track('action', { outcome: asked ? 'rejected' : 'stopped', by: ABORT_BY[why] || 'other', kind: a.kind, risky: !!a.risk?.risky, access: store.get().access });
+  }
   endAct();
   if (!hint || listening) return;
   turnSeq++; // drop whatever the loop's turn still produces
@@ -700,8 +748,11 @@ function lessonInfo() {
 // Applies a lesson event and carries out its effects. ctx: {said, screens, turn} when the event comes
 // from what the user just said (its screenshots are reused), extra: lines to say after the current answer.
 function lessonEvent(type, data = {}, ctx = {}) {
+  const was = lesson.state, step = lesson.step + 1, total = lesson.steps.length;
   const r = lesson.dispatch(type, data);
   if (!r) { log(`lesson: ${type} ignored while ${lesson.state}`); return null; }
+  if (type === 'verdict' && (data.result === 'pass' || data.result === 'fail')) track('teach', { step, total, result: data.result });
+  if (type === 'stop' && was !== 'done') track('teach', { step, total, result: 'abandon' });
   log(`lesson ${type} -> ${r.state}${lesson.steps.length ? ` (step ${lesson.step + 1}/${lesson.steps.length})` : ''}${r.effects.length ? ` [${r.effects.join(', ')}]` : ''}`);
   clearTimeout(lessonDoneTimer);
   if (r.state === 'done') lessonDoneTimer = setTimeout(() => lessonEvent('stop'), LESSON_DONE_MS); // the tracker shows the finish, then goes
@@ -830,6 +881,7 @@ function startAgent(a) {
   const folder = a.folder, network = !!a.network && store.get().agentNetwork, why = agentFolderProblem(folder);
   if (why) return Promise.reject(new Error(`agent folder: ${why}`));
   agents.start({ title: a.title, instructions: a.instructions, folder, network });
+  track('feature', { name: 'agent' });
   return Promise.resolve();
 }
 
@@ -851,7 +903,13 @@ function reofferTask() {
   say(a.decision === 'ask' ? `Got it. Shall I start the agent on ${a.title}?` : `Got it. Starting the agent on ${a.title}.`);
 }
 
+const agentsTracked = new Set();
 function onAgentUpdate(u) {
+  if (u.status === 'running' && !agentsTracked.has(`${u.id}:start`)) { agentsTracked.add(`${u.id}:start`); track('agent', { phase: 'start', backend: 'codex' }); }
+  if (['done', 'failed', 'cancelled'].includes(u.status) && !agentsTracked.has(`${u.id}:end`)) {
+    agentsTracked.add(`${u.id}:end`);
+    track('agent', { phase: 'end', outcome: u.status, durationMs: u.startedAt ? u.endedAt - u.startedAt : 0, filesChanged: u.filesChanged || 0, cancelled: u.status === 'cancelled', backend: 'codex' });
+  }
   broadcast('agents', agents.list());
   pushState();
   if (u.status === 'running' && mode === 'idle' && !listening && Date.now() - agentCaptionAt >= AGENT_CAPTION_MS) {
@@ -916,8 +974,11 @@ function sessionTurn(h) {
   if (h) s.exchanges = [...s.exchanges, { user: h.user, assistant: h.assistant }].slice(-30);
 }
 function sessionCount(key) { sessionStart()[key]++; }
-// Task 4 adds the weekly rollup line here.
-function sessionExtraLines() { return []; }
+// The week's numbers from the event log, as one line.
+function sessionExtraLines() {
+  const line = eventLog ? weeklyRollup(eventLog.readRange(Date.now() - 7 * 86_400_000, Date.now())) : '';
+  return line ? [line] : [];
+}
 
 // One text-only Codex call summarises the session; a deterministic summary from counts if it fails.
 async function endSession(why, budgetMs = SUMMARY_MS) {
@@ -938,8 +999,8 @@ async function endSession(why, budgetMs = SUMMARY_MS) {
     } catch (err) { log(`vault: summary failed: ${err.message}`); brain.interrupt().catch(() => {}); }
     const end = new Date();
     const note = vault.sessionNote({ start: s.start, end, model: brain.model, ...(summary || vault.fallbackSummary(counts)), extraLines: [vault.countsLine(counts), ...sessionExtraLines()] });
-    try { log(`vault write ${vault.writeSession(vaultRoot, note, s.start)} ok (${why}${summary ? '' : ', fallback summary'})`); }
-    catch (err) { log(`vault write ${vault.noteName(s.start, 'session')} failed: ${err.message}`); }
+    try { log(`vault write ${vault.writeSession(vaultRoot, note, s.start)} ok (${why}${summary ? '' : ', fallback summary'})`); track('vault', { kind: 'session', ok: true }); }
+    catch (err) { log(`vault write ${vault.noteName(s.start, 'session')} failed: ${err.message}`); track('vault', { kind: 'session', ok: false }); }
   } finally { if (SELFTEST && why === 'idle') app.quit(); }
 }
 
@@ -949,6 +1010,7 @@ function rememberFact(fact) {
   try { r = vault.remember(vaultRoot, fact); } catch (err) { log(`vault remember failed: ${err.message}`); return say("I couldn't write that down."); }
   if (!r.ok) { log(`vault remember refused (${r.why})`); return say(r.why === 'secret' ? "I won't store that, it looks like a secret." : "I didn't catch what to remember."); }
   log(`vault remember ok (${r.fact.length} chars)`);
+  track('feature', { name: 'vault-remember' }); track('vault', { kind: 'remember', ok: true });
   sessionStart();
   loadVault();
   say("Got it, I'll remember that.");
@@ -971,6 +1033,40 @@ ipcMain.handle('vault:open-profile', async () => {
   catch (err) { log(`vault profile failed: ${err.message}`); return { error: err.message }; }
 });
 
+// ---------- insights and diagnostics ----------
+// The panel's Insights tab charts the last 30 days of events. Export diagnostics zips buddy.log without
+// transcripts (redactLog), the event files and settings.json (folder paths blanked), for a bug report.
+const EVENTS_DAYS = 30;
+ipcMain.handle('insights:get', () => { const now = Date.now(); return aggregate(eventLog ? eventLog.readRange(now - EVENTS_DAYS * 86_400_000, now) : [], now); });
+
+function diagnosticsEntries() {
+  const read = f => { try { return fs.readFileSync(f); } catch { return null; } };
+  const entries = [{ name: 'buddy.log', data: redactLog(read(logFile)?.toString('utf8') || '') }];
+  const s = store.get();
+  entries.push({ name: 'settings.json', data: JSON.stringify({ ...s, agentFolder: s.agentFolder ? '(set)' : '', vaultPath: s.vaultPath ? '(set)' : '' }, null, 2) });
+  let names = []; try { names = fs.readdirSync(eventLog.dir); } catch {}
+  for (const n of names.filter(n => /^events-[\d-]+\.jsonl(\.1)?$/.test(n)).sort()) {
+    const data = read(path.join(eventLog.dir, n));
+    if (data) entries.push({ name: `events/${n}`, data });
+  }
+  return entries;
+}
+ipcMain.handle('diagnostics:export', async () => {
+  const name = `cursor-buddy-diagnostics-${localDate(Date.now()).replaceAll('-', '')}.zip`;
+  pickingFolder = true;
+  let r;
+  try { r = await dialog.showSaveDialog(panel, { title: 'Export diagnostics (no transcripts)', defaultPath: path.join(app.getPath('downloads'), name), filters: [{ name: 'Zip', extensions: ['zip'] }] }); }
+  finally { pickingFolder = false; }
+  if (r.canceled || !r.filePath) return {};
+  try {
+    const entries = diagnosticsEntries();
+    fs.writeFileSync(r.filePath, zip(entries));
+    log(`diagnostics exported: ${entries.length} files`);
+    track('feature', { name: 'export' });
+    return { file: r.filePath };
+  } catch (err) { log(`diagnostics export failed: ${err.message}`); return { error: err.message }; }
+});
+
 // ---------- codex supervisor ----------
 // Restarts with backoff on crashes; waits for a recheck when Codex is missing or signed out.
 let codexAttempt = 0, codexReadyAt = 0, codexRetryTimer = null;
@@ -988,11 +1084,12 @@ function startCodex() {
 function codexFailed(err) {
   if (codexReadyAt && Date.now() - codexReadyAt >= 60_000) codexAttempt = 0;
   codexReadyAt = 0;
-  if (err.code === 'NOT_INSTALLED') return setCodex('not-installed', err.message);
-  if (err.code === 'NOT_SIGNED_IN') return setCodex('signed-out', err.message);
+  if (err.code === 'NOT_INSTALLED') { track('codex', { state: 'not-installed' }); return setCodex('not-installed', err.message); }
+  if (err.code === 'NOT_SIGNED_IN') { track('codex', { state: 'signed-out' }); return setCodex('signed-out', err.message); }
   if (codexRetryTimer) return;
   const ms = backoffMs(codexAttempt++);
   log(`codex restart in ${ms}ms`);
+  track('codex', { state: 'restarting', restart: true, attempt: codexAttempt, delayMs: ms, code: String(err.code || 'exit') });
   setCodex('restarting', err.message);
   codexRetryTimer = setTimeout(startCodex, ms);
 }
@@ -1128,14 +1225,27 @@ async function runSelftest() {
   result.captureMs = Date.now() - t0;
   result.screens = screens.map(s => ({ width: s.width, height: s.height, hasCursor: s.hasCursor, bytes: s.url.length }));
   const parser = new StreamParser(); const segs = []; const t1 = Date.now(); let firstChunkMs = null;
+  // The answer is spoken like a real turn's, so the 'turn' event gets its first-audio time too; the turn
+  // counts from where a key release would have been (STT time before the ask).
+  const question = process.env.BUDDY_SELFTEST_Q || 'In one short sentence, what app is in front of me? Point at its title.';
+  const turn = ++turnSeq, sttMs = result.voiceLoop?.sttMs || 0;
+  beginTurnStat(turn, 'selftest', { start: t1 - sttMs, transcriptMs: sttMs, category: categorize(question) });
+  const spoken = new Promise(res => { const done = (_e, d) => { if (d?.turn === turn) { ipcMain.removeListener('speech-done', done); res(); } }; ipcMain.on('speech-done', done); setTimeout(res, 30_000); });
+  const speak = s => toEngine('speak', { text: s.text, point: null, marks: [], turn });
   const r = await brain.ask({
-    text: buildUserText(process.env.BUDDY_SELFTEST_Q || 'In one short sentence, what app is in front of me? Point at its title.', [], screens),
+    text: buildUserText(question, [], screens),
     images: screens.map(s => s.url),
-    onDelta: d => { for (const s of parser.push(d)) { if (firstChunkMs == null) firstChunkMs = Date.now() - t1; segs.push(s); } },
+    onDelta: d => { for (const s of parser.push(d)) { if (firstChunkMs == null) firstChunkMs = Date.now() - t1; segs.push(s); speak(s); } },
   });
   const tail = parser.end();
   if (firstChunkMs == null && tail.length) firstChunkMs = Date.now() - t1;
-  segs.push(...tail);
+  segs.push(...tail); tail.forEach(speak);
+  Object.assign(turnStat, { firstTokenMs: r.firstDeltaMs, totalMs: r.totalMs, model: brain.model, ended: true });
+  const turnStatRef = turnStat;
+  toEngine('speak-end', { turn });
+  await spoken;
+  if (turnStat === turnStatRef) flushTurnStat(); // speech-done normally did; either way read it back from disk
+  result.turnEvent = eventLog.readRange(t1 - 1000, Date.now()).filter(e => e.type === 'turn').pop() || null;
   Object.assign(result, { model: brain.model, serviceTier: brain.serviceTier, firstTokenMs: r.firstDeltaMs, firstSpeakableMs: firstChunkMs, totalMs: r.totalMs, segments: segs.map(s => ({ ...s, mapped: s.point ? mapPoint(s.point, screens) : null, mappedMarks: s.marks.map(m => mapMark(m, screens)) })) });
   if (selftestDone) return;
   selftestDone = true;
@@ -1153,7 +1263,8 @@ async function runSelftest() {
 // --snapshot: boot without hotkey or overlays, render each window with real status to
 // test-results/<name>.png (onboarding and each panel tab), then quit. BUDDY_SNAPSHOT_SET (JSON) goes through
 // the panel's settings:set first, BUDDY_SNAPSHOT_PREVIEW=1 plays the voice preview and
-// BUDDY_SNAPSHOT_THEME=light renders the light theme into <name>-light.png.
+// BUDDY_SNAPSHOT_THEME=light renders the light theme into <name>-light.png. BUDDY_SNAPSHOT_EVENTS=1 seeds
+// sample events for the Insights tab, BUDDY_SNAPSHOT_EXPORT=<file.zip> writes the diagnostics zip there.
 const SNAPSHOT_LIGHT = process.env.BUDDY_SNAPSHOT_THEME === 'light';
 const PANEL_TABS = ['home', 'tasks', 'insights', 'settings'];
 let panelPrepared = null;
@@ -1188,8 +1299,22 @@ async function preparePanelSnapshot() {
     const steps = ['Click the status filter', 'Choose Open', 'Check that only open orders show'];
     panel.webContents.send('lesson', { state: 'coaching', goal: 'show only open work orders', steps, step: 2, total: 3, title: steps[1], done: [true, false, false] });
   }
+  if (process.env.BUDDY_SNAPSHOT_EXPORT) { fs.writeFileSync(process.env.BUDDY_SNAPSHOT_EXPORT, zip(diagnosticsEntries())); log('snapshot diagnostics zip written'); } // the export minus its save dialog
   if (process.env.BUDDY_SNAPSHOT_PREVIEW) log(`snapshot voice:preview -> ${JSON.stringify(await panel.webContents.executeJavaScript("window.buddy.invoke('voice:preview')"))}`);
   log(`snapshot panel lists ${await panel.webContents.executeJavaScript("`${document.getElementById('model').length} models, ${document.getElementById('voice').length} voices`")}`);
+}
+// Snapshots never chart real events: an empty temp events dir, or with BUDDY_SNAPSHOT_EVENTS=1 one seeded
+// with sampleEvents.
+function snapshotEventsDir() {
+  if (!SNAPSHOT) return null;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'buddy-snapshot-events-'));
+  if (process.env.BUDDY_SNAPSHOT_EVENTS) {
+    let at = 0;
+    const seed = createEventLog(dir, { now: () => at });
+    for (const e of sampleEvents(Date.now())) { at = e.at; seed.record(e.type, e.data); }
+  }
+  log(`snapshot events dir: ${dir}`);
+  return dir;
 }
 let snapshotStarted = false;
 const settled = () => ['ready', 'not-installed', 'signed-out', 'error'].includes(status.codex) && ['ready', 'error'].includes(status.stt) && ['ready', 'error'].includes(status.tts);
@@ -1214,6 +1339,7 @@ if (primary) app.whenReady().then(async () => {
   store = createStore(app.getPath('userData'));
   history = createHistory(app.getPath('userData'));
   const settings = store.get();
+  eventLog = createEventLog(snapshotEventsDir() || path.join(app.getPath('userData'), 'events'));
   lastAccess = settings.access; lastMode = settings.mode;
   log(`access: ${settings.access}, mode: ${settings.mode}`);
   protocol.handle('app', req => {

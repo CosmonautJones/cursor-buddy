@@ -63,10 +63,51 @@
 </div>
 
 <div class="tab" id="tab-insights" role="tabpanel" hidden>
-  <div class="empty-state">
+  <div class="empty-state" id="insights-empty">
     <div class="mascot big" aria-hidden="true">(•‿•)</div>
     <div>nothing to chart yet</div>
-    <div class="muted note">Turn times, actions and agent runs will show up here.</div>
+    <div class="muted note">Turn times, actions and agent runs will show up here. Everything stays on this PC.</div>
+  </div>
+  <div id="insights" hidden>
+    <section class="card">
+      <div class="row"><h2>Turns · 14 days</h2><span id="ins-turns-sum" class="muted sum"></span></div>
+      <svg id="ins-turns" class="chart" viewBox="0 0 352 54" role="img" aria-labelledby="ins-turns-title"><title id="ins-turns-title">Turns per day, last 14 days</title></svg>
+    </section>
+    <section class="card">
+      <div class="row"><h2>First audio</h2><span id="ins-lat-sum" class="muted sum"></span></div>
+      <svg id="ins-lat" class="chart" viewBox="0 0 352 44" role="img" aria-labelledby="ins-lat-title"><title id="ins-lat-title">Time to first audio per day, p50 and p90</title></svg>
+    </section>
+    <section class="card">
+      <div class="row"><h2>Actions</h2><span id="ins-act-sum" class="muted sum"></span></div>
+      <svg id="ins-act" class="chart bar" viewBox="0 0 352 12" role="img" aria-labelledby="ins-act-title" preserveAspectRatio="none"><title id="ins-act-title">Action outcomes</title></svg>
+      <div id="ins-act-legend" class="legend"></div>
+    </section>
+    <section class="card pair-card">
+      <div>
+        <h2>Agents</h2>
+        <svg id="ins-agents" class="chart bar" viewBox="0 0 160 12" role="img" aria-labelledby="ins-agents-title" preserveAspectRatio="none"><title id="ins-agents-title">Agent task outcomes</title></svg>
+        <div id="ins-agents-sum" class="muted sum"></div>
+      </div>
+      <div>
+        <h2>Lesson steps</h2>
+        <svg id="ins-lessons" class="chart bar" viewBox="0 0 160 12" role="img" aria-labelledby="ins-lessons-title" preserveAspectRatio="none"><title id="ins-lessons-title">Lesson step pass rate</title></svg>
+        <div id="ins-lessons-sum" class="muted sum"></div>
+      </div>
+    </section>
+    <section class="card pair-card">
+      <div>
+        <h2>Top questions</h2>
+        <ol id="ins-cats" class="ranked" aria-label="Top question categories"></ol>
+      </div>
+      <div>
+        <h2>Features</h2>
+        <div id="ins-feats" class="chips" aria-label="Feature usage"></div>
+      </div>
+    </section>
+  </div>
+  <div class="row export-row">
+    <span id="export-note" class="muted note">Log without transcripts, events, settings</span>
+    <button id="export">Export diagnostics…</button>
   </div>
 </div>
 

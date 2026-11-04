@@ -67,7 +67,7 @@ function parseEvent(line) {
     case 'item.started':
       return item.type === 'command_execution' ? { kind: 'progress', text: `running ${clip(unwrapShell(item.command), 60)}` } : null;
     case 'item.completed':
-      if (item.type === 'file_change') { const n = (item.changes || []).length; return { kind: 'progress', text: `edited ${n} file${n === 1 ? '' : 's'}` }; }
+      if (item.type === 'file_change') { const n = (item.changes || []).length; return { kind: 'progress', text: `edited ${n} file${n === 1 ? '' : 's'}`, files: (item.changes || []).map(c => c.path).filter(Boolean) }; }
       if (item.type === 'agent_message' && item.text) return { kind: 'message', text: item.text.trim() };
       return null;
     default: return null;
@@ -114,7 +114,7 @@ function firstSentences(text, n = 2) {
   return String(text || '').replace(/\s+/g, ' ').trim().split(/(?<=[.!?])\s/).slice(0, n).join(' ');
 }
 
-const PUBLIC = ['id', 'title', 'folder', 'status', 'startedAt', 'endedAt', 'last', 'summary'];
+const PUBLIC = ['id', 'title', 'folder', 'status', 'startedAt', 'endedAt', 'last', 'summary', 'filesChanged'];
 
 // Runs at most maxRunning agents at once and queues the rest. Emits 'update' with a task's public view
 // on every change and 'line' (task, raw stdout line) for logging. Keeps the last `keep` tasks.
@@ -129,7 +129,7 @@ class AgentManager extends EventEmitter {
 
   // folder must already be validated. Returns the task id.
   start({ title, instructions, folder, network = false }) {
-    const t = { id: `a${++this.seq}`, title: clip(title, 80) || 'task', instructions, folder, network, status: 'queued', startedAt: null, endedAt: null, last: 'queued', summary: '', child: null, timer: null, completed: false };
+    const t = { id: `a${++this.seq}`, title: clip(title, 80) || 'task', instructions, folder, network, status: 'queued', startedAt: null, endedAt: null, last: 'queued', summary: '', child: null, timer: null, completed: false, files: new Set(), filesChanged: 0 };
     this.tasks.push(t);
     const done = this.tasks.filter(x => !['queued', 'running'].includes(x.status));
     while (this.tasks.length > this.keep && done.length) this.tasks.splice(this.tasks.indexOf(done.shift()), 1);
@@ -177,6 +177,7 @@ class AgentManager extends EventEmitter {
       this.emit('line', view(t), line);
       const ev = parseEvent(line);
       if (!ev) return;
+      if (ev.files) { for (const f of ev.files) t.files.add(f); t.filesChanged = t.files.size; }
       if (ev.kind === 'message') { t.summary = ev.text; t.last = clip(ev.text, 120); }
       else if (ev.kind === 'progress' || ev.kind === 'error') t.last = ev.kind === 'error' ? `error: ${ev.text}` : ev.text;
       else if (ev.kind === 'done') { t.completed = true; if (ev.usage) this.log(`agent ${t.id} usage: ${JSON.stringify(ev.usage)}`); }

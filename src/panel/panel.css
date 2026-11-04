@@ -90,3 +90,44 @@ footer button { flex: 1; }
 .empty-state { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-2); text-align: center; font-family: var(--font-mono); }
 .empty-state .note { font-family: var(--font-ui); max-width: 260px; }
 .mascot.big { font-size: 22px; padding: 10px 14px; border-radius: var(--radius-l); }
+/* Insights: inline SVG charts on the tokens. */
+#insights { display: flex; flex-direction: column; gap: var(--space-2); }
+.chart { display: block; width: 100%; height: auto; margin-top: 2px; overflow: visible; }
+.chart text { font: 9px var(--font-mono); fill: var(--muted); }
+.chart.bar { height: 12px; border-radius: var(--radius-s); overflow: hidden; }
+.sum { font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.f-accent { fill: var(--accent); }
+.f-empty { fill: var(--line); }
+.f-ok { fill: var(--success); }
+.f-auto { fill: var(--level-auto); }
+.f-muted { fill: var(--muted); opacity: .55; }
+.f-bad { fill: var(--danger); }
+.f-failed { fill: var(--danger); opacity: .55; }
+.f-warn { fill: var(--warn); }
+.grid { stroke: var(--line); stroke-width: 1; }
+.grid.faint { opacity: .5; }
+#insights .row { min-height: 18px; }
+.s-p50, .s-p90 { fill: none; stroke-linejoin: round; stroke-linecap: round; }
+.s-p50 { stroke: var(--accent); stroke-width: 2; }
+.s-p90 { stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 3 3; }
+.k-p50 { color: var(--accent); font-weight: 600; }
+.legend { display: flex; flex-wrap: wrap; gap: 2px 10px; margin-top: 4px; font-size: 11px; color: var(--muted); }
+.legend .key i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 4px; }
+.legend i.f-ok { background: var(--success); }
+.legend i.f-auto { background: var(--level-auto); }
+.legend i.f-muted { background: var(--muted); opacity: .55; }
+.legend i.f-bad { background: var(--danger); }
+.legend i.f-failed { background: var(--danger); opacity: .55; }
+.pair-card { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); }
+.pair-card > div { min-width: 0; }
+.pair-card .sum { margin-top: 4px; }
+.ranked { list-style: none; margin: 0; padding: 0; font-size: 11.5px; }
+.ranked li { display: grid; grid-template-columns: 62px 1fr 20px; gap: 6px; align-items: center; line-height: 17px; }
+.ranked .name { font-family: var(--font-mono); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ranked .meter { height: 6px; background: var(--surface-2); border-radius: 3px; overflow: hidden; }
+.ranked .meter i { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
+.ranked .n { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.export-row { flex: none; margin-top: auto; }
+.export-row .note { margin: 0; }
+#export { flex: none; }

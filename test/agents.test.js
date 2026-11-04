@@ -47,8 +47,8 @@ test('parseEvent on a recorded codex exec --json run (0.162.1, paths sanitised)'
 // Shapes from the same codex version that the recorded run happened not to produce.
 test('parseEvent: file changes, ignored warnings, errors, failures and junk', () => {
   const ev = o => parseEvent(JSON.stringify(o));
-  assert.deepStrictEqual(ev({ type: 'item.completed', item: { type: 'file_change', changes: [{ path: 'a', kind: 'add' }, { path: 'b', kind: 'update' }, { path: 'c', kind: 'delete' }] } }), { kind: 'progress', text: 'edited 3 files' });
-  assert.deepStrictEqual(ev({ type: 'item.completed', item: { type: 'file_change', changes: [{ path: 'a', kind: 'add' }] } }), { kind: 'progress', text: 'edited 1 file' });
+  assert.deepStrictEqual(ev({ type: 'item.completed', item: { type: 'file_change', changes: [{ path: 'a', kind: 'add' }, { path: 'b', kind: 'update' }, { path: 'c', kind: 'delete' }] } }), { kind: 'progress', text: 'edited 3 files', files: ['a', 'b', 'c'] });
+  assert.deepStrictEqual(ev({ type: 'item.completed', item: { type: 'file_change', changes: [{ path: 'a', kind: 'add' }] } }), { kind: 'progress', text: 'edited 1 file', files: ['a'] });
   assert.strictEqual(ev({ type: 'item.completed', item: { type: 'error', message: 'Codex is ignoring the project config' } }), null);
   assert.strictEqual(ev({ type: 'error', message: 'Codex is ignoring rules' }), null);
   assert.deepStrictEqual(ev({ type: 'error', message: 'stream disconnected' }), { kind: 'error', text: 'stream disconnected' });
@@ -129,10 +129,12 @@ test('AgentManager runs two at a time, queues the rest, strips API keys and repo
   assert.deepStrictEqual(c.args, buildExecArgs({ folder: 'D:\\w', network: false }));
   await tick();
   assert.match(c.stdinText, /Task: t1/);
-  c.finish(0, ok);
+  const edit = paths => JSON.stringify({ type: 'item.completed', item: { type: 'file_change', changes: paths.map(p => ({ path: p, kind: 'update' })) } });
+  c.finish(0, [edit(['a.js', 'b.js']), edit(['a.js']), ...ok]);
   await tick();
   const t1 = m.list().find(t => t.id === ids[0]);
   assert.strictEqual(t1.status, 'done');
+  assert.strictEqual(t1.filesChanged, 2); // distinct paths
   assert.strictEqual(t1.summary, 'All tests pass. Nothing changed. Bye.');
   assert.ok(t1.endedAt >= t1.startedAt);
   assert.ok(updates.some(u => u.id === ids[0] && u.last === 'running npm test'));
