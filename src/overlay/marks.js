@@ -5,7 +5,7 @@
 // test greps this file).
 (function () {
   const T = buddyTheme, K = T.marks, KM = K.motion, M = buddyMotion;
-  const { placeSketch, markBoxes, placeInQuiet, quietRects, placeLabel, placeCallout, placeStamp, legendTones, zoomSource, lensSize, bracketArms, braceSide, bracePath, trimPolyline, routeLeader, sharedWord, layoutSketch, overlapArea, busyArea, segHits } = buddyLayout;
+  const { placeSketch, markBoxes, placeInQuiet, quietRects, placeLabel, placeCallout, placeStamp, legendTones, zoomSource, lensSize, regionBox, bracketArms, braceSide, bracePath, trimPolyline, routeLeader, sharedWord, layoutSketch, overlapArea, busyArea, segHits } = buddyLayout;
   const FAR = 10000; // shadow-only passes draw the shape this far off-canvas and offset the shadow back
   let g, pill, reserve, forget, labelRects, buddyBox, calm, plate, drawParts, shown, demo;
   let marks = [], uid = 0, group = 0, lastSeg, breakGroup = false, settled = false, held = false, space = null, quiet = [], lastNow = 0, fills = 0, legend = null;
@@ -92,7 +92,7 @@
       }
       case 'box': {
         if (formOf(m, 'fill')) { // region map: soft corner brackets, a name chip (regionChip), no border, no fill
-          const b = { x: Math.min(m.x1, m.x2) + 2, y: Math.min(m.y1, m.y2) + 2, w: Math.abs(m.x2 - m.x1) - 4, h: Math.abs(m.y2 - m.y1) - 4 };
+          const b = regionBox(m);
           for (const arm of bracketArms(b)) line(arm, K.thin);
           G.region = b; G.labelAt = [b.x + b.w / 2, b.y + b.h]; G.badgeAt = [b.x, b.y];
           break;
@@ -369,7 +369,7 @@
 
   // One cased card edge along pts, drawn on from t0 (calm: fades in); its head at the end, its label beside the
   // middle. Returns true once fully shown.
-  function cardEdge(x, pts, t0, el, color, label, still) {
+  function cardEdge(x, pts, t0, el, color, label, still, labels = null) {
     const cum = M.polyLengths(pts), len = cum[cum.length - 1] || 1, dur = still ? KM.calmMs : M.drawMs(len), u = clamp01((el - t0) / dur);
     if (u <= 0) return false;
     const p = still ? 1 : M.easeOutQuint(u), end = pts[pts.length - 1], back = M.partialPolyline(pts, Math.max(0, 1 - 10 / len), cum).pop();
@@ -387,8 +387,9 @@
       const l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
       let nx = -(b[1] - a[1]) / l, ny = (b[0] - a[0]) / l;
       if (ny > 0 || (Math.abs(ny) < 0.3 && nx < 0)) { nx = -nx; ny = -ny; }
-      const tw = x.measureText(label).width;
-      x.fillText(label, mid[0] + nx * (10 + Math.abs(nx) * tw / 2), mid[1] + ny * 14);
+      const tw = x.measureText(label).width, lx = mid[0] + nx * (10 + Math.abs(nx) * tw / 2), ly = mid[1] + ny * 14;
+      x.fillText(label, lx, ly);
+      if (labels) labels[label + pts[0]] = { x: lx - tw / 2, y: ly - 9, w: tw, h: 18 }; // card-local: links back keep off it
     }
     x.restore();
     return u >= 1;
@@ -414,11 +415,15 @@
   function cardContent(x, m, C, el) {
     let done = true;
     const still = calm(), color = K.tones.accent, U = n => clamp01((el - C.shownAt[n]) / (still ? KM.calmMs : 220));
-    const edge = (pts, from, to, label) => { if (!cardEdge(x, pts, Math.max(C.shownAt[from], C.shownAt[to]) + 220, el, color, label, still)) done = false; };
+    const edge = (pts, from, to, label) => { if (!cardEdge(x, pts, Math.max(C.shownAt[from], C.shownAt[to]) + 220, el, color, label, still, (C.edgeLabels ||= {}))) done = false; };
     if (C.kind === 'flow') {
       (m.edges || []).forEach(e => {
         const a = C.pos[e.from], b = C.pos[e.to];
         if (!a || !b || a === b) return;
+        if (C.loopY != null && (C.back || []).includes(e.from + '->' + e.to)) { // a back edge: a loop under the nodes
+          const ax = a.x + a.w / 2, bx = b.x + b.w / 2, r = 14, s = Math.sign(bx - ax) || 1, Y = C.loopY;
+          return edge([[ax, a.y + a.h + 4], [ax, Y - r], [ax + s * r * 0.3, Y - r * 0.3], [ax + s * r, Y], [bx - s * r, Y], [bx - s * r * 0.3, Y - r * 0.3], [bx, Y - r], [bx, b.y + b.h + 4]], e.from, e.to, e.label);
+        }
         const [x1, y1, x2, y2] = edgeEnds(a, b);
         edge([[x1, y1], [x2, y2]], e.from, e.to, e.label);
       });
@@ -771,8 +776,10 @@
         if (!n) continue;
         const rect = { x: C.x + n.x, y: C.y + n.y, w: n.w, h: n.h }, sb = markBoxes(o)[0], cx = rect.x + rect.w / 2, cy = rect.y + rect.h / 2;
         const from = { x: Math.max(sb.x, Math.min(cx, sb.x + sb.w)), y: Math.max(sb.y, Math.min(cy, sb.y + sb.h)) };
-        const L = routeLeader(from, rect, space, subjects([o, m]));
-        if (L.crossed || L.cost > K.link.busy) continue; // only through empty space: never across the screen's text or another mark
+        const pad = (r, k) => ({ x: C.x + r.x - k, y: C.y + r.y - k, w: r.w + k * 2, h: r.h + k * 2 }); // the card's other nodes and edge labels: never through them
+        const inCard = [...C.nodes.filter(nd => nd !== n).map(nd => pad(nd, 6)), ...Object.values(C.edgeLabels || {}).map(r => pad(r, 4))];
+        const L = routeLeader(from, rect, space, [...subjects([o, m]), ...inCard]);
+        if (L.crossed || L.cost - M.polyLengths(L.pts).at(-1) / 100 > K.link.busy) continue; // only through empty space: never across the screen's text or another mark (busy cells, not length)
         const pts = trimPolyline(L.pts, 4, 4);
         out.push({ pts, cum: M.polyLengths(pts), crossed: L.crossed, t0: el });
       }

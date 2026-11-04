@@ -74,7 +74,7 @@
         return [rect(m.x1, m.y1, m.x1, m.y1, 12), rect(m.x2, m.y2, m.x2, m.y2, 12)];
       case 'callout': return [rect(m.x, m.y, m.x, m.y, 23)]; // the 11 px ring + 12
       case 'box': // a region map names a whole pane: only its corner brackets are kept clear
-        if ((m.forms || []).includes('fill')) { const b = rect(m.x1, m.y1, m.x2, m.y2, 4); return bracketArms(b).map(l => { const xs = l.map(p => p[0]), ys = l.map(p => p[1]); return rect(Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys), 6); }); }
+        if ((m.forms || []).includes('fill')) { const b = regionBox(m); return bracketArms(b).map(l => { const xs = l.map(p => p[0]), ys = l.map(p => p[1]); return rect(Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys), 6); }); }
         return [rect(m.x1, m.y1, m.x2, m.y2, 6)];
       case 'highlight': case 'spotlight': return [rect(m.x1, m.y1, m.x2, m.y2, 6)];
       case 'underline': return [rect(m.x1, m.y1 - 18, m.x2, m.y2 + 6)];
@@ -240,25 +240,33 @@
     const nodes = m.nodes || [], edges = m.edges || [];
     const nodeW = n => Math.round(Math.max(NW_MIN, Math.min(NW_MAX, measure(n) + 44)));
     const level = Object.fromEntries(nodes.map(n => [n, 0]));
-    for (let k = 0; k < nodes.length; k++)
-      for (const e of edges) if (e.from !== e.to && e.from in level && e.to in level) level[e.to] = Math.max(level[e.to], Math.min(level[e.from] + 1, nodes.length - 1));
-    const groups = [];
+    // An edge that closes a cycle (Retry->Fetch) is a back edge: it sets no depth (else every node of a loop lands in
+    // its own column) and is drawn as a loop under the nodes (loopY) when the layout is horizontal.
+    const kids = {}, fwd = [], back = [];
+    const reaches = (a, b, seen = new Set()) => a === b || (!seen.has(a) && (seen.add(a), (kids[a] || []).some(k => reaches(k, b, seen))));
+    for (const e of edges) {
+      if (e.from === e.to || !(e.from in level) || !(e.to in level)) continue;
+      if (reaches(e.to, e.from)) back.push(e); else { fwd.push(e); (kids[e.from] ||= []).push(e.to); }
+    }
+    for (let k = 0; k < nodes.length; k++) for (const e of fwd) level[e.to] = Math.max(level[e.to], level[e.from] + 1);
+    const groups = [], loops = new Set(back.map(e => e.from));
     for (const n of nodes) (groups[level[n]] ||= []).push(n);
+    for (const g of groups) if (g) g.sort((a, b) => loops.has(a) - loops.has(b)); // a loop's source last in its column: the loop leaves from the bottom node
     const filled = groups.filter(Boolean);
     const pos = {};
     // Horizontal: one column per depth.
     {
       const GX = edges.some(e => e.label) ? 96 : 64, GY = 22, colW = filled.map(c => Math.max(...c.map(nodeW))), rows = Math.max(0, ...filled.map(c => c.length));
       const W = PAD * 2 + colW.reduce((a, b) => a + b, 0) + GX * Math.max(0, filled.length - 1);
-      const H = PAD * 2 + TITLE + rows * BH + Math.max(0, rows - 1) * GY;
+      const LOOP = back.length ? 40 : 0, H = PAD * 2 + TITLE + rows * BH + Math.max(0, rows - 1) * GY + LOOP;
       if (W <= maxW && H <= maxH) {
         let cx = PAD;
         filled.forEach((c, ci) => {
-          const colH = c.length * BH + (c.length - 1) * GY, top = PAD + TITLE + (H - PAD * 2 - TITLE - colH) / 2;
+          const colH = c.length * BH + (c.length - 1) * GY, top = PAD + TITLE + (H - LOOP - PAD * 2 - TITLE - colH) / 2;
           c.forEach((n, ri) => { const w = nodeW(n); pos[n] = { x: cx + (colW[ci] - w) / 2, y: top + ri * (BH + GY), w, h: BH }; });
           cx += colW[ci] + GX;
         });
-        return { W: Math.max(W, titleW(m, measure, PAD)), H, pos, title: m.title || '' };
+        return { W: Math.max(W, titleW(m, measure, PAD)), H, pos, title: m.title || '', back: back.map(e => e.from + '->' + e.to), ...(LOOP && { loopY: H - PAD - LOOP / 2 + 6 }) };
       }
     }
     // Vertical: one row per depth.
@@ -352,6 +360,12 @@
   }
 
   // Region map corner brackets for a box: four L-shaped polylines, arms min(28, 18 % of the side).
+  // A region's brackets sit 8 DIPs inside its box: whole on screen when the region runs to the screen's edge, and
+  // two regions that share an edge get a gap between their corners instead of one T-shaped knot.
+  function regionBox(m, inset = 8) {
+    const x = Math.min(m.x1, m.x2), y = Math.min(m.y1, m.y2), w = Math.abs(m.x2 - m.x1), h = Math.abs(m.y2 - m.y1), k = Math.min(inset, w / 4, h / 4);
+    return { x: x + k, y: y + k, w: w - k * 2, h: h - k * 2 };
+  }
   function bracketArms(b) {
     const ax = Math.min(28, b.w * 0.18), ay = Math.min(28, b.h * 0.18), x2 = b.x + b.w, y2 = b.y + b.h;
     return [[[b.x + ax, b.y], [b.x, b.y], [b.x, b.y + ay]], [[x2 - ax, b.y], [x2, b.y], [x2, b.y + ay]],
@@ -526,7 +540,7 @@
   }
 
   const api = { overlapArea, placeLabel, placeSketch, placeCaption, markBoxes, countOverlaps, smoothPath, busyGrid, busyArea, busyFraction, quietRects, placeInQuiet, routeLeader, segHits, layoutFlow,
-    placeCallout, placeStamp, legendTones, zoomSource, cropRect, lensSize, bracketArms, braceSide, bracePath, trimPolyline, sharedWord,
+    placeCallout, placeStamp, legendTones, zoomSource, cropRect, lensSize, regionBox, bracketArms, braceSide, bracePath, trimPolyline, sharedWord,
     layoutTree, layoutTimeline, layoutCycle, layoutBars, layoutCompare, layoutSketch };
   globalThis.buddyLayout = api;
   if (typeof module !== 'undefined') module.exports = api;

@@ -373,32 +373,69 @@ async function buddyStates(win) {
   console.log('wrote buddy-states.png');
 }
 
+// The dark editor background (drawings-structure, the gallery's dark grid): line i (0-based) is 27 px tall at y 18 + 27 i;
+// codeRect(i) / codeBlock(i, j) measure code in the page, so the scenes' tags point at real code.
+const EDITOR_CODE = [
+  "import { cache } from './cache.js';", "import { sleep, save } from './util.js';", '',
+  'async function loadOrder(id) {', '  const res = await fetch("/api/orders/" + id);', '  if (!res.ok) {',
+  '    for (let i = 0; i < 3; i++) {', '      await sleep(250 * 2 ** i);', '      if ((await fetch(url)).ok) break;', '    }', '  }',
+  '  const order = await res.json();', '  cache.set(id, order);  // 5 min TTL', '  return order;', '}', '',
+  'export function orderTotal(order) {', '  let total = 0;', '  for (const line of order.lines) {', '    total += line.qty * line.price;', '  }',
+  '  return Math.round(total * 100) / 100;', '}', '',
+  'export async function cancelOrder(id, reason) {', '  const order = await loadOrder(id);', '  if (order.status === "shipped") {',
+  '    throw new Error("Already shipped");', '  }', '  order.status = "cancelled";', '  await save(order);', '  return order;', '}',
+];
+
 // v0.6 drawing engine (SPEC §10, Task 1): every existing mark kind in every tone over a light (email fixture),
 // dark (code editor) and busy (gradient + text) background -> drawings-engine-{light,dark,busy}.png, a diagram card
 // in quiet space (drawings-sketch-*.png), and the logs: label overlaps, subject-covered, legibility per mark, sketch
 // busy overlap, staged first-visible times, the calm capture and buddyInk.draw p95. Runs in an offscreen window
 // (rendered at 60 fps; a hidden window paints about once a second, which would blur every timing).
 async function drawingScenes() {
-  const win = new BrowserWindow({ width: 1412, height: 840, useContentSize: true, show: false, webPreferences: { offscreen: true, contextIsolation: false, backgroundThrottling: false } });
-  win.webContents.setFrameRate(60);
-  win.webContents.on('console-message', e => { if (e.level === 'error') console.log(`[overlay error] ${e.message}`); });
-  try { await drawingRuns(win); } finally { win.destroy(); }
+  const log = path.join(__dirname, '..', '..', 'test-results', 'drawings-log.txt');
+  fs.mkdirSync(path.dirname(log), { recursive: true }); fs.writeFileSync(log, '');
+  // Parts run in parallel offscreen windows (one window for everything took over 5 min). BUDDY_PREVIEW_ONLY picks
+  // parts (comma-separated): gallery-light, gallery-dark, gallery-busy, layouts, scenes, timing, learning, and the
+  // superseded Task 1-2 sheets engine (drawings-engine-*, drawings-sketch-*) and primitives (drawings-prim*-*).
+  const only = process.env.BUDDY_PREVIEW_ONLY;
+  const jobs = only ? [only.split(',')] : [['gallery-light'], ['gallery-dark'], ['gallery-busy', 'layouts'], ['scenes', 'timing', 'learning']];
+  await Promise.all(jobs.map(async parts => {
+    const win = new BrowserWindow({ width: 1412, height: 840, useContentSize: true, show: false, webPreferences: { offscreen: true, contextIsolation: false, backgroundThrottling: false } });
+    win.webContents.setFrameRate(parts.every(p => p.startsWith('gallery') || p === 'layouts') ? 15 : 60); // the sheets need no 60 fps (spares the CPU for the timed parts)
+    win.webContents.on('console-message', e => { if (e.level === 'error') console.log(`[overlay error] ${e.message}`); });
+    try { await drawingRuns(win, parts); } finally { win.destroy(); }
+  }));
 }
-async function drawingRuns(win) {
+async function drawingRuns(win, parts) {
   const wait = ms => new Promise(r => setTimeout(r, ms));
   const out = n => path.join(__dirname, '..', '..', 'test-results', n);
-  fs.mkdirSync(path.dirname(out('x')), { recursive: true }); fs.writeFileSync(out('drawings-log.txt'), '');
   const say = (...a) => { console.log(...a); fs.appendFileSync(out('drawings-log.txt'), `${a.join(' ')}\n`); }; // also on disk: a killed run keeps its log
   const BG = {
     light: 'document.body.style.background = \'#fff url(../../test/fixtures/email-screen.png) repeat-y 0 0/1412px 840px\';',
     dark: 'document.body.style.background = \'#1e1e1e\'; addText(\'dark\');',
     busy: 'document.body.style.background = \'conic-gradient(from 30deg at 30% 40%,#e11d48,#f59e0b,#10b981,#3b82f6,#a855f7,#e11d48)\'; addText(\'busy\');',
+    editor: 'document.body.style.background = \'#1e1e1e\'; addEditor();', // a dark code editor: short lines, quiet space on the right
   };
   const TEXT = `window.addText = kind => { const d = document.createElement('div'); d.style.cssText = 'position:fixed;inset:0;padding:20px;white-space:pre;line-height:1.55;overflow:hidden;'
     + (kind === 'dark' ? 'color:#9cdcfe;font:15px Cascadia Mono,Consolas;opacity:.85' : 'font:600 14px Segoe UI;color:#fff;text-shadow:0 0 2px #000');
     let s = ''; for (let i = 0; i < 110; i++) s += kind === 'dark' ? '  const order' + i + ' = await fetchOrder(id, { status: "open", retries: ' + i + ' });  // line ' + i + '\\n'
       : 'Quarterly revenue by region and segment, currency ' + i + '    Total 12,4' + (i < 10 ? '0' : '') + i + '      Quarterly revenue by region and segment, currency ' + i + '\\n';
-    d.textContent = s; document.body.insertBefore(d, document.getElementById('c')); };`;
+    d.textContent = s; d.id = 'bgtext'; document.body.insertBefore(d, document.getElementById('c')); };
+    window.addEditor = () => { const d = document.createElement('div'); d.id = 'bgtext';
+      d.style.cssText = 'position:fixed;left:0;top:0;width:1412px;height:840px;padding:18px 0 0;white-space:pre;font:15px/27px Cascadia Mono,Consolas,monospace;color:#9cdcfe;overflow:hidden';
+      const KW = /^(import|from|async|function|const|let|if|for|of|await|return|export|throw|new|break)$/;
+      const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+      d.innerHTML = ${JSON.stringify(EDITOR_CODE)}.map((l, i) => '<div><span style="display:inline-block;width:52px;padding-right:20px;text-align:right;color:#6e7681">' + (i + 1) + '</span>'
+        + esc(l).replace(/(\\/\\/.*$)|("[^"]*"|'[^']*')|(\\b\\d+\\b)|([A-Za-z_]\\w*)(?=\\()|([A-Za-z_]\\w*)/g, (m, c, s, n, f, w) => c ? '<span style="color:#6a9955">' + c + '</span>' : s ? '<span style="color:#ce9178">' + s + '</span>'
+          : n ? '<span style="color:#b5cea8">' + n + '</span>' : f ? '<span style="color:' + (KW.test(f) ? '#c586c0' : '#dcdcaa') + '">' + f + '</span>' : KW.test(w) ? '<span style="color:#c586c0">' + w + '</span>' : w) + '</div>').join('');
+      document.body.insertBefore(d, document.getElementById('c')); };
+    window.codeRect = i => { const ln = document.getElementById('bgtext').children[i], r = document.createRange(); r.setStartAfter(ln.children[0]); r.setEnd(ln, ln.childNodes.length);
+      const b = r.getBoundingClientRect(), text = r.toString(), cw = b.width / Math.max(1, text.length), lead = text.length - text.trimStart().length;
+      return { x1: Math.round(b.left + lead * cw), y1: Math.round(b.top), x2: Math.round(b.right), y2: Math.round(b.bottom), cw }; };
+    window.codeBlock = (i, j) => { const r = Array.from({ length: j - i + 1 }, (_, k) => codeRect(i + k));
+      return { x1: Math.min(...r.map(q => q.x1)), y1: r[0].y1, x2: Math.max(...r.map(q => q.x2)), y2: r[r.length - 1].y2 }; };
+    // A viewport onto the background at (ox, oy): the gallery's cells are small screens cut from the same pages.
+    window.setView = (ox, oy) => { document.body.style.backgroundPosition = -ox + 'px ' + -oy + 'px'; const t = document.getElementById('bgtext'); if (t) t.style.transform = 'translate(' + -ox + 'px,' + -oy + 'px)'; };`;
   const js = code => win.webContents.executeJavaScript(code);
   const load = async (bg, w = 1412, h = 840) => {
     win.setContentSize(w, h);
@@ -449,8 +486,17 @@ async function drawingRuns(win) {
     }
     return res;
   }
-  if (process.env.BUDDY_PREVIEW_ONLY === 'primitives') return primitiveRuns({ win, js, load, sendSpace, say, out, wait }); // iterating on the v0.6 primitives
-  if (process.env.BUDDY_PREVIEW_ONLY === 'learning') return learningRuns({ win, js, load, sendSpace, say, out, wait }); // iterating on the v0.6 learning behaviours
+  const ctx = { win, js, load, sendSpace, say, out, wait, coreMasks, legibility };
+  for (const part of parts) {
+    if (part.startsWith('gallery-')) await galleryRuns(ctx, part.slice(8));
+    if (part === 'layouts') await layoutGallery(ctx);
+    if (part === 'scenes') await mockupScenes(ctx);
+    if (part === 'primitives') await primitiveRuns(ctx);
+    if (part === 'learning') await learningRuns(ctx);
+  }
+  if (parts.includes('engine')) await engineRuns();
+  if (parts.includes('timing')) await timingRuns();
+  async function engineRuns() {
   const subjectCovered = () => js(`(() => { const labels = Object.entries(buddyLabelMap()).filter(([k]) => k[0] === 'm').map(([, r]) => r), subj = buddyInk.obstacles();
     return labels.filter(r => subj.some(s => buddyLayout.overlapArea(r, s) > 0)).length; })()`);
 
@@ -523,6 +569,8 @@ async function drawingRuns(win) {
     say(`drawings-sketch-${bg}: card ${Math.round(sk.r.w)}x${Math.round(sk.r.h)} at ${Math.round(sk.r.x)},${Math.round(sk.r.y)}, in quiet space ${sk.quiet}, busy overlap ${(sk.busy * 100).toFixed(1)}%, label/card overlaps ${sk.overlaps}, subject-covered ${await subjectCovered()}`);
   }
 
+  }
+  async function timingRuns() {
   // Staged reveal: one segment of 3 marks with segMs 3000 -> 0 / 600 / 1200 ms.
   await load('light');
   const seg3 = [{ kind: 'circle', x: 643, y: 321, r: 28, label: 'Reply' }, { kind: 'box', x1: 900, y1: 400, x2: 1300, y2: 470, label: 'Answer' }, { kind: 'circle', x: 649, y: 539, r: 30, label: 'Send' }];
@@ -573,8 +621,7 @@ async function drawingRuns(win) {
   const sw = !!process.env.BUDDY_PREVIEW_SOFTWARE;
   say(`drawings draw p95 ${perf.p95.toFixed(2)} ms (max ${perf.max.toFixed(2)}, ${perf.n} frames) at 1920x1080, software rendering ${sw ? 'on (budget 6 ms)' : 'off (budget 3 ms)'}`);
   await capture(win, 'drawings-perf-1920.png');
-  await primitiveRuns({ win, js, load, sendSpace, say, out, wait });
-  await learningRuns({ win, js, load, sendSpace, say, out, wait });
+  }
 }
 
 // v0.6 learning behaviours (SPEC §10.7, Task 3): caption <-> mark tint, pinned marks under a new answer, the gesture
@@ -761,4 +808,231 @@ async function primitiveRuns({ win, js, load, sendSpace, say, out, wait }) {
   });
   fs.writeFileSync(out('drawings-layouts.png'), nativeImage.createFromBitmap(sheet, { width: SW * cols, height: SH * 2 }).toPNG());
   say('wrote', out('drawings-layouts.png'));
+}
+
+// ---------- v0.6 Task 4: the gallery and the mockup scenes (SPEC §10.10) ----------
+// An answer as main plays it: StreamParser + numberSteps, each segment's point and marks mapped by main's own
+// mapping (src/mapping.js: mapPoint, mapMark, withCrop) onto `screens`, stamped {segMs, seg, order} like main's
+// seg-start, and fired as each segment's speech would start (segMs ~65 ms per spoken character, `pace` scales it).
+const { mapPoint, mapMark, withCrop } = require('../../src/mapping');
+function playAnswer(text, screens, pace = 1) {
+  const p = new StreamParser(), segs = numberSteps([...p.push(text), ...p.end()]);
+  let t = 0, n = 0;
+  const plan = segs.map(s => {
+    const ms = Math.round(Math.max(900, s.text.trim().length * 65) * pace), at = t; t += ms;
+    const point = s.point ? { ...mapPoint(s.point, screens), step: s.point.step } : null;
+    const marks = s.marks.map(m => withCrop(m, mapMark(m, screens), screens)).filter(Boolean);
+    const stamp = marks.length ? { segMs: ms, seg: ++n } : null;
+    return { at, ms, text: s.text.trim(), point, marks: marks.map((m, order) => ({ ...m, ...stamp, order })) };
+  });
+  const js = plan.map(s => `setTimeout(() => { ${s.point ? `fire('point', ${JSON.stringify(s.point)});` : ''}${s.marks.map(m => `fire('mark', ${JSON.stringify(m)});`).join('')} }, ${s.at});`).join('');
+  return { js, total: t, plan, dropped: p.dropped.length };
+}
+// The page's bare capture as main's shot: screenshot pixels = page DIPs, the image at that size (for withCrop).
+function shotOf(bare, w, h, cursor) {
+  const shot = { display: { id: 1, bounds: { x: 0, y: 0, width: w, height: h } }, width: w, height: h, hasCursor: true, cursorX: cursor.x, cursorY: cursor.y };
+  return [Object.defineProperty(shot, 'image', { value: bare.resize({ width: w, height: h, quality: 'best' }) })];
+}
+// Layout checks on what is live now: label overlaps, plates on another mark's subject, busy share and quiet-rect use
+// of callouts / lenses / cards, leader crossings, stamps on their own label, the legend rule, first-visible times.
+const sceneChecks = js => js(`(() => {
+  const X = buddyInk.extras(), map = buddyLabelMap(), grid = window.previewGrid, live = buddyInk.marks().filter(m => m.start != null && !m.outAt);
+  const subj = live.filter(m => m.kind !== 'spotlight').map(m => ({ uid: m.uid, boxes: buddyLayout.markBoxes(m) }));
+  const covered = Object.entries(map).filter(([k]) => /^[mczrks]\\d/.test(k)).filter(([k, rc]) => subj.some(s => String(s.uid) !== k.slice(1) && s.boxes.some(b => buddyLayout.overlapArea(rc, b) > 0))).map(([k]) => k);
+  const plates = [...X.callouts.map(c => c.rect), ...X.lenses.map(l => l.rect), ...live.filter(m => m.card).map(m => ({ x: m.card.x, y: m.card.y, w: m.card.W, h: m.card.H }))];
+  const quiet = grid ? buddyLayout.quietRects(grid, { minW: 120, minH: 60 }) : [];
+  const inQuiet = rc => quiet.some(q => buddyLayout.overlapArea(rc, q) >= rc.w * rc.h * 0.9);
+  const tones = new Set(live.filter(m => ['ok', 'no', 'warn', 'tip'].includes(m.tone)).map(m => m.tone));
+  return { overlaps: buddyLayout.countOverlaps(buddyLabels()), covered: covered.length, coveredWho: covered, plates: plates.length, quietUse: plates.filter(inQuiet).length,
+    busyMax: plates.length && grid ? Math.max(...plates.map(rc => buddyLayout.busyFraction(rc, grid))) : null,
+    crossings: [...X.callouts, ...X.lenses, ...X.links].reduce((s, l) => s + l.crossed, 0), links: X.links.length,
+    stampOnLabel: X.stamps.filter(s => map['m' + s.uid] && buddyLayout.overlapArea(s.rect, map['m' + s.uid]) > 0).length,
+    lensWhole: X.lenses.every(l => !l.size.cropped), legendOk: !!X.legend === (tones.size >= 2), live: live.length,
+    firstVisible: live.map(m => Math.round(m.start - m.arrive)) };
+})()`);
+const fmtChecks = r => `label overlaps ${r.overlaps}, subject-covered ${r.covered}${r.covered ? ` (${r.coveredWho.join(', ')})` : ''}, quiet-rect use ${r.quietUse}/${r.plates}, busy overlap of callouts/lenses/sketches ${r.busyMax == null ? '-' : `${(r.busyMax * 100).toFixed(1)}%`}, leader crossings ${r.crossings}, links back ${r.links}, stamps on own label ${r.stampOnLabel}, lens whole ${r.lensWhole}, legend rule ok ${r.legendOk}`;
+const drawTimer = js => js(`(() => { window.drawTimes = []; if (!window.drawWrapped) { const orig = buddyInk.draw; buddyInk.draw = now => { const t = performance.now(); orig(now); window.drawTimes && drawTimes.push(performance.now() - t); }; window.drawWrapped = true; } return 0; })()`);
+const drawP95 = js => js(`(() => { const t = drawTimes.slice().sort((a, b) => a - b); return +(t[Math.floor(t.length * 0.95)] || 0).toFixed(2); })()`);
+const tagsOf = text => text.match(/\[[^\]]+\]/g).join(' ');
+
+// Gallery cells: [name, view, answer text, options]. Each cell is its own small screen (470 x 350) cut from the
+// 1412 x 840 page at the view's offset; coordinates are cell pixels. View A: the reply buttons (Reply 83,81 / Reply
+// all 170,81 / Forward 266,81 / the reply box / Send 89,299); B: folders + message list (Inbox count 118,77, Drafts
+// 42,145); C: the reading pane header (sender line 16-403 x 46-68); D: the mail body (the date line 37-466 x 92-116, sign-off lines 37-90 x 162-202).
+// buddy: the cell flies the buddy (rendered in a fresh page); spoken: captured while its segment still plays.
+const GV = { A: [560, 240], B: [0, 0], C: [590, 20], D: [590, 70] };
+const GALLERY = [
+  ['POINT + pin', 'B', '[POINT:118,77:Inbox:screen1][POINT:42,145:Drafts:screen1] Your inbox, and your drafts.', { buddy: true }],
+  ['CIRCLE', 'A', '[CIRCLE:83,81,30:Reply:screen1] Click Reply.'],
+  ['BOX', 'B', '[BOX:250,90,466,168:Build bot:screen1] This one is from the build bot.'],
+  ['HIGHLIGHT', 'D', '[HIGHLIGHT:30,90,466,118:screen1] This line has the date.'],
+  ['UNDERLINE', 'C', '[UNDERLINE:18,72,276,72:screen1] Here is who sent it.'],
+  ['ARROW', 'A', '[ARROW:360,30,110,70:Reply:screen1] Start with Reply.'],
+  ['ARROW route', 'A', '[ARROW:83,104,230,190,96,284:to Send:screen1] Reply, type, then send.', { spoken: true }],
+  ['ARROW route · still', 'A', '[ARROW:83,104,230,190,96,284:to Send:screen1:still] Reply, type, then send.', { spoken: true }],
+  ['SPOTLIGHT', 'A', '[SPOTLIGHT:40,58,318,104:screen1] These three buttons answer her.'],
+  ['CALLOUT', 'B', '[CALLOUT:118,77:Unread messages:screen1] That number is your unread mail.'],
+  ['CALLOUT · two lines', 'B', '[CALLOUT:118,77:3 unread / drops as you read:screen1] Three are unread.'],
+  ['step badges', 'A', '[CIRCLE:83,81,30:Reply:screen1] Click Reply, [BOX:49,114,466,266:Type here:screen1] type, [BOX:44,276,136,322:Send:screen1] then send.'],
+  ['ok', 'A', '[CIRCLE:83,81,30:Reply:screen1:ok] Use Reply.'],
+  ['no', 'A', '[CIRCLE:170,81,32:Reply all:screen1:no] Not Reply all.'],
+  ['warn', 'A', '[BOX:222,63,310,99:Forward:screen1:warn] Careful with Forward.'],
+  ['tip', 'B', '[CIRCLE:42,145,26:Drafts:screen1:tip] Unsent mail waits in Drafts.'],
+  ['stamps + legend', 'A', '[CIRCLE:83,81,30:Reply:screen1:ok] Reply, [CIRCLE:170,81,32:Reply all:screen1:no] not Reply all.'],
+  ['ARROW · no', 'A', '[ARROW:380,20,190,64:not this:screen1:no] Not this one.'],
+  ['zoom', 'B', '[BOX:84,66,128,90:Unread count:screen1:zoom] Three unread mails.'],
+  ['fill', 'B', '[BOX:0,0,245,330:Folders:screen1:fill] Your folders [BOX:246,0,470,330:Messages:screen1:fill] and your messages.'],
+  ['brace', 'D', '[BOX:34,158,95,206:Her sign-off:screen1:brace] That is her sign-off.'],
+  ['link', 'B', '[ARROW:132,77,254,44:one of the 3:screen1:link] That mail is one of the three.'],
+  ['demo', 'B', '[ARROW:330,215,60,179:to Archive:screen1:demo] Drag it onto Archive.', { buddy: true, wait: 4200 }],
+  ['HIGHLIGHT · warn', 'D', '[HIGHLIGHT:30,90,466,118:screen1:warn] Mind the Thursday deadline.'],
+];
+const CELL = { w: 470, h: 350 };
+
+// One background's gallery -> drawings-gallery-{light,dark,busy}.png, with per-mark legibility (core pixels vs the
+// bare cell) and the layout checks summed over its cells.
+async function galleryRuns({ win, js, load, sendSpace, say, out, wait, coreMasks, legibility }, name) {
+  const bg = name === 'dark' ? 'editor' : name, dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'buddy-gallery-'));
+  try {
+    const cells = [], leg = [], sum = { overlaps: 0, covered: 0, crossings: 0, stampOnLabel: 0, busy: 0, legend: true, lens: true };
+    let fresh = true;
+    const order = GALLERY.map((c, i) => i).sort((a, b) => !!GALLERY[a][3]?.buddy - !!GALLERY[b][3]?.buddy); // buddy cells last, each in a fresh page
+    for (const i of order) {
+      const [title, view, text, opt = {}] = GALLERY[i];
+      if (fresh || opt.buddy) { await load(bg, CELL.w, CELL.h); fresh = !!opt.buddy; }
+      const [ox, oy] = bg === 'light' ? GV[view] : [0, 0]; // the editor and the gradient show their top-left: code and text under every mark
+      await js(`fire('marks-clear',{all:true}); setView(${ox}, ${oy}); 0`);
+      await wait(420); await settle(win);
+      const scale = await js('devicePixelRatio'), bare = await win.webContents.capturePage();
+      await sendSpace(bare);
+      const cursor = { x: CELL.w - 30, y: CELL.h - 30 }, { js: fire, total } = playAnswer(text, shotOf(bare, CELL.w, CELL.h, cursor), 0.5);
+      await js(`${opt.buddy ? `fire('cursor', ${JSON.stringify(cursor)});` : ''} fire('state',{mode:'speaking'}); ${fire} 0`);
+      await wait(opt.wait || total + 1300);
+      if (!opt.spoken) { await js(`fire('marks-settle')`); await wait(400); }
+      await settle(win);
+      const img = await win.webContents.capturePage(), r = await sceneChecks(js);
+      for (const k of ['overlaps', 'covered', 'crossings', 'stampOnLabel']) sum[k] += r[k];
+      sum.busy = Math.max(sum.busy, r.busyMax || 0); sum.legend &&= r.legendOk; sum.lens &&= r.lensWhole;
+      if (r.overlaps || r.covered || r.crossings) say(`  gallery ${name} "${title}": ${fmtChecks(r)}`);
+      for (const l of legibility(bare.toBitmap(), img, img.getSize().width, await coreMasks(scale), scale)) leg.push({ ...l, cell: title });
+      const file = path.join(dir, `${i}.png`); fs.writeFileSync(file, img.toPNG());
+      cells[i] = { file, title, tags: tagsOf(text) };
+    }
+    const strokes = leg.filter(r => r.pct != null && r.kind !== 'highlight'), hl = leg.filter(r => r.pct != null && r.kind === 'highlight');
+    const min = strokes.reduce((a, r) => (r.pct < a.pct ? r : a), { pct: 101 }), low = strokes.filter(r => r.pct < 90);
+    say(`drawings-gallery-${name}: ${GALLERY.length} cells, label overlaps ${sum.overlaps}, subject-covered ${sum.covered}, leader crossings ${sum.crossings}, stamps on own label ${sum.stampOnLabel}, lens whole ${sum.lens}, legend rule ok ${sum.legend}, busy overlap of callouts/lenses max ${(sum.busy * 100).toFixed(1)}%; legibility min ${min.pct}% (${min.cell}: ${min.kind}/${min.tone}) over ${strokes.length} marks, < 90 %: ${low.length ? low.map(r => `${r.cell} ${r.kind}/${r.tone} ${r.pct}%`).join(', ') : 'none'}; highlight bars ${hl.map(r => `${r.cell} ${r.pct}%`).join(', ')}`);
+    await sheet(win, dir, cells, 3, out(`drawings-gallery-${name}.png`), name === 'light' ? '#e9eaee' : '#111113', name === 'light' ? '#1f2937' : '#d4d4d8');
+    say('wrote', out(`drawings-gallery-${name}.png`));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+// Every diagram layout, each on its own 640 x 500 editor screen with the cursor in the middle, and a link back from
+// an on-screen brace to the card node that shares its word -> drawings-gallery-layouts.png.
+const GALLERY_LAYOUTS = [
+  ['flow', 'Here is the flow. [SKETCH:Order flow|Open->In progress:assign|In progress->Done:verify|Open->Cancelled]'],
+  ['tree', 'Who does what. [SKETCH:tree|Team|Lead->Design|Lead->Build|Build->Web|Build->Mobile]'],
+  ['timeline', 'Your order. [SKETCH:timeline|Your order|Placed=Mon 3|Packed=Mon 3|Shipped=Tue 4|Delivered=Thu 6]'],
+  ['cycle', 'Round and round. [SKETCH:cycle|PDCA|Plan->Do|Do->Check|Check->Act|Act->Plan]'],
+  ['bars', 'By status. [SKETCH:bars|Orders by status|Open=12|In progress=5|Done=30|Cancelled=3]'],
+  ['compare', 'The two plans. [SKETCH:compare|Free vs Pro|Free=2 apps;Ads;Community help|Pro=Unlimited apps;No ads;Priority support;Sync]'],
+];
+async function layoutGallery({ win, js, load, sendSpace, say, out, wait }) {
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'buddy-layouts-')), cells = [];
+  try {
+    const run = async (text, w, h, cursor) => {
+      await load('editor', w, h);
+      const bare = await win.webContents.capturePage();
+      await sendSpace(bare);
+      const { js: fire, total } = playAnswer(typeof text === 'function' ? await text() : text, shotOf(bare, w, h, cursor), 0.5);
+      await js(`fire('state',{mode:'speaking'}); ${fire} 0`);
+      await wait(total + 2400); await js(`fire('marks-settle')`); await wait(400); await settle(win);
+      return win.webContents.capturePage();
+    };
+    for (const [i, [title, text]] of GALLERY_LAYOUTS.entries()) {
+      const img = await run(text, 640, 500, { x: 320, y: 250 }), file = path.join(dir, `${i}.png`);
+      fs.writeFileSync(file, img.toPNG());
+      const c = await js(`(() => { const C = buddyInk.marks().find(m => m.card).card, rects = C.nodes.flatMap(n => [n, ...(n.points || []), ...(n.dateRect ? [n.dateRect] : [])]);
+        let ov = 0; for (let i = 0; i < rects.length; i++) for (let j = i + 1; j < rects.length; j++) if (buddyLayout.overlapArea(rects[i], rects[j]) > 0) ov++;
+        return { W: C.W, H: C.H, ov, n: C.nodes.length, inside: C.x >= 0 && C.y >= 0 && C.x + C.W <= innerWidth && C.y + C.H <= innerHeight }; })()`);
+      say(`drawings-gallery-layout ${title}: card ${Math.round(c.W)}x${Math.round(c.H)}, ${c.n} nodes, node overlaps ${c.ov}, on screen ${c.inside}`);
+      cells.push({ file, title, tags: tagsOf(text) });
+    }
+    let linkText = '';
+    const img = await run(async () => {
+      const a = await js('codeBlock(6, 9)');
+      return (linkText = `[BOX:${a.x1 - 4},${a.y1},${a.x2 + 4},${a.y2}:Retry loop:screen1:brace] This loop tries again. [SKETCH:How it ends|Fetch->Retry:fails|Retry->Fetch|Fetch->Done:ok] So it either finishes or retries.`);
+    }, 1100, 500, { x: 800, y: 300 });
+    say(`drawings-gallery-layout link back: ${fmtChecks(await sceneChecks(js))}`);
+    const file = path.join(dir, 'link.png'); fs.writeFileSync(file, img.toPNG());
+    cells.push({ file, title: 'link back', tags: tagsOf(linkText), wide: true });
+    await sheet(win, dir, cells, 3, out('drawings-gallery-layouts.png'), '#111113', '#d4d4d8');
+    say('wrote', out('drawings-gallery-layouts.png'));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+// A captioned contact sheet: each cell's capture at 1:1 with its name and tag string under it.
+async function sheet(win, dir, cells, cols, file, bg, fg) {
+  const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+  const html = `<!doctype html><meta charset="utf-8"><style>html,body{margin:0;background:${bg}}body{display:inline-grid;grid-template-columns:repeat(${cols},auto);gap:18px 14px;padding:16px;font:13px/18px Segoe UI,sans-serif}
+    figure{margin:0}img{display:block;border-radius:10px;box-shadow:0 0 0 1px rgba(127,127,127,.28)}.wide{grid-column:span 2}
+    figcaption{padding:7px 2px 0;color:${fg};max-width:var(--w)}b{font-weight:600}code{display:block;margin-top:2px;font:11px/15px Cascadia Mono,Consolas,monospace;opacity:.75;overflow-wrap:anywhere}</style>
+    ${cells.map(c => `<figure${c.wide ? ' class="wide"' : ''}><img src="${path.basename(c.file)}"><figcaption><b>${esc(c.title)}</b><code>${esc(c.tags)}</code></figcaption></figure>`).join('')}`;
+  const page = path.join(dir, 'sheet.html'); fs.writeFileSync(page, html);
+  win.setContentSize(2400, 1200);
+  await win.loadFile(page);
+  const size = await win.webContents.executeJavaScript(`Promise.all([...document.images].map(i => i.decode())).then(() => {
+    document.querySelectorAll('figure').forEach(f => { const i = f.querySelector('img'), w = i.naturalWidth / devicePixelRatio; i.style.width = w + 'px'; f.style.setProperty('--w', w + 'px'); });
+    const b = document.body.getBoundingClientRect(); return { w: Math.ceil(b.width), h: Math.ceil(b.height) }; })`);
+  win.setContentSize(size.w, size.h);
+  await new Promise(r => setTimeout(r, 400)); await settle(win);
+  fs.writeFileSync(file, (await win.webContents.capturePage()).toPNG());
+}
+
+// The four mockups' scenes re-created from real answer text (SPEC §10.10 Task 4): parsed, numbered and mapped like
+// main, played at speech pace, captured at mid-reveal (-mid) and after the reveal (speech done: marks-settle).
+// The live cap (4 marks, SPEC §10.2) holds: the spatial answer names its callout first, so the region map and the
+// lens are what stay up after the reveal.
+const MOCKUP_SCENES = [
+  ['spatial', 'light', () => '[CALLOUT:118,77:3 unread / drops as you read:screen1] You have three unread mails. '
+    + 'The screen has three parts: [BOX:0,0,245,840:Folders:screen1:fill] your folders, [BOX:246,0,576,840:Messages:screen1:fill] the message list '
+    + '[BOX:577,0,1412,840:Reading pane:screen1:fill] and the open mail. [BOX:606,66,868,88:Sender:screen1:zoom] This line says who sent it.'],
+  ['sequence', 'light', () => '[SPOTLIGHT:600,298,1390,565:screen1] Here is how to answer only Dana. [CIRCLE:643,321,27:Reply:screen1:ok] Click Reply, '
+    + '[CIRCLE:730,321,31:Reply all:screen1:no] not Reply all, that writes to everyone. [ARROW:720,392,930,446,684,526:to Send:screen1] Then type your answer and send it.'],
+  ['structure', 'editor', async js => {
+    const [hl, a] = await js('[codeRect(4), codeBlock(6, 9)]');
+    return `[HIGHLIGHT:${hl.x1 - 6},${hl.y1},${hl.x2 + 6},${hl.y2}:screen1] First it fetches the order. [BOX:${a.x1 - 4},${a.y1},${a.x2 + 4},${a.y2}:Retry up to 3x:screen1:brace warn] `
+      + 'If that fails, this loop tries again, waiting longer each time. [SKETCH:How loadOrder works|Fetch->OK?|OK?->Cache it:yes|OK?->Retry:no|Retry->Fetch:up to 3x] Here is the whole flow.';
+  }, '[SKETCH:bars|Wait before each retry|try 1=250|try 2=500|try 3=1000] Each wait doubles: 250, then 500, then 1000 milliseconds.', { x: 1000, y: 330 }],
+];
+async function mockupScenes({ win, js, load, sendSpace, say, out, wait }) {
+  for (const [name, bg, answer, second, cursor = { x: 1180, y: 690 }] of MOCKUP_SCENES) {
+    await load(bg);
+    const bare = await win.webContents.capturePage();
+    await sendSpace(bare);
+    const text = await answer(js), screens = shotOf(bare, 1412, 840, cursor);
+    const { js: fire, total, plan, dropped } = playAnswer(text, screens);
+    await drawTimer(js);
+    await js(`fire('cursor', ${JSON.stringify(cursor)}); fire('state',{mode:'speaking'}); ${fire} 0`);
+    const mid = plan[Math.floor(plan.length / 2)];
+    await wait(mid.at + mid.ms * 0.6);
+    await settle(win); fs.writeFileSync(out(`drawings-${name}-mid.png`), (await win.webContents.capturePage()).toPNG());
+    const rm = await sceneChecks(js);
+    await wait(Math.max(0, total - (mid.at + mid.ms * 0.6)) + 1600);
+    await js(`fire('marks-settle'); fire('state',{mode:'idle'})`); await wait(700);
+    await settle(win); fs.writeFileSync(out(`drawings-${name}.png`), (await win.webContents.capturePage()).toPNG());
+    const ra = await sceneChecks(js), p95 = await drawP95(js);
+    const firsts = plan.filter(s => s.marks.length).map(s => `${s.marks.map(m => m.kind + (m.tone ? `/${m.tone}` : '') + (m.forms ? `/${m.forms.join('+')}` : '')).join('+')} at ${s.at} ms (segMs ${s.ms})`).join('; ');
+    say(`drawings-${name}: ${plan.reduce((n, s) => n + s.marks.length, 0)} marks in ${plan.length} segments (dropped ${dropped}): ${firsts}`);
+    say(`drawings-${name} mid-reveal: ${fmtChecks(rm)}; live ${rm.live}, first-visible ${rm.firstVisible.join('/')} ms after arrival`);
+    say(`drawings-${name} after reveal: ${fmtChecks(ra)}; live ${ra.live}; draw p95 ${p95} ms`);
+    if (second) { // a second question: the new answer clears the first and brings its own card
+      await js(`fire('marks-clear'); fire('state',{mode:'speaking'}); 0`); await wait(400);
+      const s2 = playAnswer(second, screens);
+      await drawTimer(js);
+      await js(`${s2.js} 0`); await wait(s2.total + 2200);
+      await js(`fire('marks-settle'); fire('state',{mode:'idle'})`); await wait(700);
+      await settle(win); fs.writeFileSync(out(`drawings-${name}-2.png`), (await win.webContents.capturePage()).toPNG());
+      say(`drawings-${name} second turn (bars): ${fmtChecks(await sceneChecks(js))}; draw p95 ${await drawP95(js)} ms`);
+    }
+  }
 }

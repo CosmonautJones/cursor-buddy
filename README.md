@@ -160,45 +160,57 @@ Buddy is a chunky dark pointer with a thick white outline (the look of the Windo
 
 ## 🖍️ Drawing on screen
 
-The model embeds visual tags in its answer. Each tag draws while Buddy *says* the sentence it belongs to: when a sentence carries several marks they appear one after another across it (three marks in a 3 s sentence at 0, 0.6 and 1.2 s), each drawn on like a marker and settling with one soft pulse.
+Buddy explains with pictures as well as words. Every drawing appears while Buddy *says* the sentence it belongs to (three marks in a 3 s sentence at 0, 0.6 and 1.2 s), drawn on like a marker, and the caption words that name it ("Click **Reply**") take its colour.
+
+| You want to know | Buddy draws |
+|---|---|
+| Where is it? | flies over and points; circles it; something tiny gets a **magnifier lens** with a crisp crop of your screen, placed in empty space |
+| What should I focus on? | a soft **spotlight**: everything else dims |
+| What are the parts of this screen? | corner brackets and a big name chip per region (folders, list, reading pane) |
+| What are the steps? | big **numbered badges** in the order Buddy says them, or one smooth **route** arrow with chevrons marching along it |
+| What does this do? | a small ring on the thing and a one- or two-line **note** in empty space, with a short line to it |
+| Which ones belong together? | a **curly brace** beside the group with one label |
+| How are these related? | a dotted line with a dot at each end |
+| Right or wrong? Careful? Any tip? | green with a ✓, red **dashed** with a ✗, amber with `!` or a lightbulb; a small legend when two or more meanings show |
+| How do I drag this? | the buddy's pointer **acts the drag out** slowly along the arrow, then comes back |
+| An idea that isn't on screen | a dark **diagram card** in a quiet part of the screen: flow, tree, timeline, cycle, bar chart or side-by-side comparison, with a faint line back to the on-screen thing it explains |
+
+<p align="center"><img src="docs/img/drawings-spatial.png" alt="A mail app mapped into three regions with corner brackets and name chips, the sender line zoomed in a lens" width="820"></p>
+<p align="center"><img src="docs/img/drawings-sequence.png" alt="A spotlight on the reply area: Reply circled green with a check, Reply all dashed red with a cross, a numbered route to Send and a legend" width="820"></p>
+<p align="center"><img src="docs/img/drawings-structure.png" alt="A dark code editor: a highlighted line, an amber brace over a retry loop, and a flow diagram card with a dotted link back to the brace" width="820"></p>
+
+Every stroke is **cased ink** (a coloured core inside a white casing with a soft shadow), so it reads on white pages, dark editors and busy photos. Colours carry meaning and belong to drawings only: blue "look here", green "do this", red "avoid", amber "careful" or a tip, and the region colours. Meaning never depends on colour alone (✓ ✗ ! and dashes). Orange stays yours: it is your ink.
+
+Buddy keeps it calm: at most four marks at once, earlier ones fade back to 55 % while Buddy moves on, and per answer at most 8 marks, one diagram, one spotlight and one lens. Labels, notes, lenses and cards go to empty parts of your screen (Buddy reads where the screenshot has text and icons) and never sit on each other; stamps sit beside what they judge.
+
+In the tags the model writes, an optional last field of one or two **style words** picks the look: `ok` `no` `warn` `tip` (meaning), `zoom` (lens), `fill` (region), `brace` (group), `link` (related), `demo` (act out a drag), `still` (no chevrons). For example `[CIRCLE:640,320,30:Reply:screen1:ok]`.
+
+<details><summary>All drawing tags</summary>
 
 | Tag | What you see |
 |---|---|
-| `[POINT:x,y:label:screenN]` | the buddy flies over on an arc and points, with a label; more POINTs in the same sentence become pins (small dots with labels) |
-| `[CIRCLE:x,y,r:label:screenN]` | a hand-drawn circle |
-| `[ARROW:x1,y1,x2,y2:label:screenN]` | a curved arrow ("drag this here") |
-| `[BOX:x1,y1,x2,y2:label:screenN]` | an outlined region |
-| `[HIGHLIGHT:x1,y1,x2,y2:screenN]` | a yellow marker over text or rows, with a solid edge along the bottom (it reads on dark apps too) |
-| `[UNDERLINE:x1,y1,x2,y2:screenN]` | a wavy underline |
-| `[SPOTLIGHT:x1,y1,x2,y2:label:screenN]` | dims the rest of the screen (40 %) around a rounded, feathered cutout so one region stands out (one at a time) |
-| `[CALLOUT:x,y:note:screenN]` | a small ring on the thing, a short elbow line through empty space and a one- or two-line note (`3 unread / drops as you read`): what something is or does |
-| `[ARROW:x1,y1,…,xn,yn:label:screenN]` | with 3 to 6 points: one smooth route (menu → submenu → item) with small chevrons marching along it while Buddy says it, numbered at its waypoints |
-| `[SKETCH:Title\|A->B:label\|B->C\|D]` | a dark diagram card with boxes and arrows that appear one by one, for ideas that aren't on screen. Start the items with `tree\|`, `timeline\|` (`Shipped=Tue 4`), `cycle\|`, `bars\|` (`Open=12\|Done=30`) or `compare\|` (`Free=2 apps;Ads\|Pro=Unlimited;No ads`) for the other shapes; a node that names an on-screen mark gets a faint dotted line back to it |
+| `[POINT:x,y:label:screenN]` | the buddy flies over and points; more POINTs in one sentence become numbered pins |
+| `[CIRCLE:x,y,r:label:screenN]` `[BOX:x1,y1,x2,y2:label:screenN]` | a hand-drawn ring or outline |
+| `[HIGHLIGHT:x1,y1,x2,y2:screenN]` `[UNDERLINE:x1,y1,x2,y2:screenN]` | a marker with a solid bottom edge, or an underline, for a line of text or code |
+| `[ARROW:x1,y1,x2,y2:label:screenN]` | an arrow; with 3 to 6 points one smooth route (menu → submenu → item) |
+| `[SPOTLIGHT:x1,y1,x2,y2:label:screenN]` | dims the rest of the screen around a rounded, feathered cutout |
+| `[CALLOUT:x,y:note:screenN]` | a note of up to 8 words (`3 unread / drops as you read`: a second line after ` / `) |
+| `[SKETCH:Title\|A->B:label\|C]` | a diagram card; start the items with `tree\|`, `timeline\|` (`Shipped=Tue 4`), `cycle\|`, `bars\|` (`Open=12\|Done=30`) or `compare\|` (`Free=2 apps;Ads\|Pro=Unlimited;No ads`) |
 
-An optional last field of one or two style words changes how a mark reads: `ok` (do this: green with a ✓ stamp), `no` (avoid: red, dashed, ✗ stamp, never numbered as a step), `warn` (careful: amber `!`), `tip` (amber lightbulb); `zoom` (a CIRCLE or BOX on something tiny gets a magnifier lens with a crisp 2-2.5x crop of your screen, placed in empty space), `fill` (a BOX names a screen region: soft corner brackets in a region colour and a big name chip, no border), `brace` (a curly brace beside a group of items with one label), `link` (a headless dotted line joining two related things), `demo` (Buddy acts the drag out: its pointer flies to the start, presses, glides along the path drawing the arrow behind it, lets go and comes back) and `still` (no chevrons). Stamps sit beside their target, never on its label, and when two or more meanings show at once a small legend (`✓ do this  ✗ avoid  ! careful  tip`) appears near the marks. Per answer Buddy draws at most 8 marks, one diagram, one spotlight and one lens.
+</details>
 
-<p align="center"><img src="docs/img/marks-steps-preview.png" alt="Numbered pins, a circle, a spotlight and a sketch" width="700"></p>
+<p align="center"><img src="docs/img/drawings-gallery-dark.png" alt="Gallery of every mark, meaning and style on a dark code editor, each captioned with its tag" width="820"></p>
 
-Every stroke is **cased ink**: a 5 px coloured core inside a white casing with a soft shadow, so it reads on white pages, dark editors and busy photos alike. Colours carry meaning and are reserved for drawings: blue "look here" (the default), green "do this", red "avoid" (always dashed, so it never depends on colour alone), amber "careful" or a tip. Orange stays yours (your ink).
+**Go at your own pace.** Say (hold the hotkey, as always; handled on your PC, no model call):
 
-When an answer points at two or more things, each gets a big numbered badge (1, 2, 3…) in the order Buddy mentions them. Labels sit on Buddy's dark plate with a small colour dot, steer clear of each other and of the marks, and prefer empty parts of your screen: Buddy reads where the screenshot has text and icons and keeps labels and diagram cards off them (a card goes into the largest quiet area near the cursor).
-
-At most four marks are live at once: when Buddy moves on to the next sentence, the earlier marks fade back to 55 % and come back when it finishes; a fifth mark fades out the oldest. In Focus mode or with Windows' reduced-motion setting, marks keep their timing but simply fade in (no drawing-on, pulse or dimming).
-
-Marks clear on your next question, or about 9 s after Buddy goes quiet. While you hold the hotkey they dim to 55 % instead of vanishing, so you can still see what you are asking about. As each mark appears, the caption words that name it ("Click **Reply**") take the mark's colour.
-
-Say (hold the hotkey, as always; handled on your PC, no model call):
-
-- **"show me again"** ("again", "replay that", "one more time"): Buddy replays the last answer that drew, with the same timing.
-- **"keep it"** ("keep that", "pin it", "leave it there"): the marks stay up for up to 10 minutes, ignoring the fade and later answers (they dim while newer marks show).
-- **"clear it"** ("clear the drawings", "never mind", "that's enough"): everything goes, pinned marks too.
+- **"show me again"** ("again", "replay that", "one more time"): Buddy replays the last drawing with the same timing.
+- **"keep it"** ("keep that", "pin it", "leave it there"): the marks stay up for up to 10 minutes, through later answers (they dim while newer marks show).
+- **"clear it"** ("clear the drawings", "never mind", "that's enough"): everything goes, kept marks too.
 - **"next"**: clears the drawings (during a lesson it still means "check my step").
 
-In **Learner** mode marks don't fade on their own: they stay until you do something on screen (Buddy notices the screen changed and settled), say "next", Buddy runs an action, the next answer draws, or 10 minutes pass.
+Otherwise marks clear on your next question or about 9 s after Buddy goes quiet; while you hold the hotkey they dim instead of vanishing, so you can still see what you are asking about. In **Learner** mode they don't fade on their own: they stay until you do something on screen (Buddy notices the screen changed and settled), say "next", Buddy runs an action, the next answer draws, or 10 minutes pass.
 
-When Buddy proposes a drag (DRAG), it acts it out the same way first: an asked drag plays once while the pill waits for your OK; on Autopilot the demo is the glide and the real drag follows it. In Focus mode or with reduced motion there is no glide.
-
-<p align="center"><img src="docs/img/drawings-engine-light.png" alt="Every mark kind in every meaning colour over a mail app" width="700"></p>
+In **Focus** mode, or with Windows' reduced-motion setting, every drawing still appears at its moment, it just fades in: no drawing-on, pulse, chevrons, dimming or acted-out drags. When Buddy proposes a real drag (DRAG) it acts it out first the same way: an asked drag plays once while the pill waits for your OK; on Autopilot the demo is the glide and the real drag follows it.
 
 ### Your ink (tracer)
 
@@ -455,13 +467,13 @@ If something is wrong, Buddy says so next to your cursor when you press the hotk
 ## 🧪 Development
 
 ```powershell
-npm test                              # unit tests: parser and tags, intents, reminders, actions, policy, modes, agents, teach, ink, layout, faces, vault, events, insights, zip, settings, hotkey, status, captions, onboarding, motion
+npm test                              # unit tests: parser and tags, intents, reminders, actions, policy, modes, agents, teach, ink, layout, faces, vault, events, insights, zip, settings, hotkey, status, captions, onboarding, motion, drawings, mapping
 npx electron . --selftest             # Kokoro→Whisper round trip + one real Codex turn, spoken, → test-results/selftest.json (with the 'turn' event it logged)
 #   with BUDDY_SESSION_IDLE_MS=60000 the selftest turn counts as a session: Buddy waits for it to go idle, writes the session note into the vault, then quits (point vaultPath at a test vault first)
 npx electron . --snapshot             # renders onboarding.png and panel-home/tasks/insights/settings.png with live status and a synthetic conversation, never your own (BUDDY_SNAPSHOT_THEME=light writes -light variants; panel-settings-end.png is Settings scrolled down; BUDDY_SNAPSHOT_AGENTS=1 fills the task board and adds panel-tasks-end.png scrolled down; BUDDY_SNAPSHOT_LESSON=1 adds a lesson; snapshots chart an empty temp event log, BUDDY_SNAPSHOT_EVENTS=1 seeds it with sample events, BUDDY_SNAPSHOT_EXPORT=<file.zip> writes the diagnostics zip)
-npx electron scripts/preview/main.js  # renders annotation, numbered-step, user-ink, step-tracker, caption, action-ghost, access-level, plan and agent-strip (board-strip-preview.png) previews, plus buddy-states.png (every state x Cursor/ASCII x dark/light; logs label overlaps and missing glyphs; BUDDY_PREVIEW=states renders only that grid; BUDDY_PREVIEW=drawings renders the drawing engine: every mark in every colour over a light, dark and busy screen (drawings-engine-*.png), a diagram card in quiet space (drawings-sketch-*.png) the reveal/recede frames, the v0.6 primitives from real answer text (drawings-primitives-*.png: regions, callout, stamps and legend, zoom lens, brace, link, route, forms) and every diagram layout (drawings-layouts.png), the learning behaviours (drawings-caption-tint.png, drawings-pinned.png, drawings-demo.png with -press/-glide/-release frames, drawings-drag-asked.png; BUDDY_PREVIEW_ONLY=learning renders just these), and logs label overlaps, legibility, staged timings, the calm capture, draw p95, busy overlap, leader crossings and the legend rule; also risky/edge scenes action-risky-auto, action-edge, plan-edge, caption-edge, and the v0.5 scenes deep-state, step-dots, caption-phrases, highlight-click-asked/-auto, highlight-risky; each scene group runs in a fresh window and the run exits by itself; BUDDY_PREVIEW_SOFTWARE=1 renders without the GPU)
+npx electron scripts/preview/main.js  # renders annotation, numbered-step, user-ink, step-tracker, caption, action-ghost, access-level, plan and agent-strip (board-strip-preview.png) previews, plus buddy-states.png (every state x Cursor/ASCII x dark/light; logs label overlaps and missing glyphs; BUDDY_PREVIEW=states renders only that grid; BUDDY_PREVIEW=drawings renders only the drawings: the gallery of every mark, meaning colour and style word on a mail app, a dark code editor and a busy gradient, each cell captioned with its tag (drawings-gallery-light/-dark/-busy.png) and every diagram layout plus a link back (drawings-gallery-layouts.png), the mockup scenes played from real answer text through the parser and main's mapping (drawings-spatial, -sequence, -structure plus -mid and -structure-2), the reveal/recede/calm/perf frames and the learning behaviours (drawings-caption-tint, -pinned, -demo, -drag-asked); it runs its parts in parallel offscreen windows and logs label overlaps, subject-covered, quiet-rect use, busy overlap, leader crossings, legibility, staged timings, the calm capture and draw p95 to test-results/drawings-log.txt; BUDDY_PREVIEW_ONLY=gallery-light,scenes,... picks parts, engine and primitives re-render the older Task 1-2 sheets); also risky/edge scenes action-risky-auto, action-edge, plan-edge, caption-edge, and the v0.5 scenes deep-state, step-dots, caption-phrases, highlight-click-asked/-auto, highlight-risky; each scene group runs in a fresh window and the run exits by itself; BUDDY_PREVIEW_SOFTWARE=1 renders without the GPU)
 npm run probe                         # Codex streaming latency on a synthetic screenshot
-node scripts/draw-probe.mjs           # checks that the model emits drawing tags
+node scripts/draw-probe.mjs           # eight Codex calls: the model picks fitting drawings (marks for "show me", a sketch, fill regions, ordered reply steps with ok/no, a callout, a zoom, a bars chart, a demo arrow) and never speaks a tag; DRAW_PROBE_ONLY=1,3 re-runs single questions
 npx electron scripts/point-probe/render.js  # renders the dense 3440x1440 pointing fixture → test-results/point-probe/
 node scripts/point-probe.mjs [2]      # pointing accuracy on that fixture: 12 POINTs per Codex call, expects ≥ 11/12 hits
 node scripts/ink-probe.mjs            # one Codex call: orange ink around a row reaches the model

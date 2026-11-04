@@ -121,7 +121,7 @@ test('numberSteps numbers targeting visuals in order only when there are two or 
   const out = numberSteps(segs);
   assert.strictEqual(out[0].point.step, 1);
   assert.deepStrictEqual(out[0].marks.map(m => m.step), [2, undefined]);
-  assert.deepStrictEqual(out[2].marks.map(m => m.step), [3, undefined, 4]);
+  assert.deepStrictEqual(out[2].marks.map(m => m.step), [3, undefined, undefined]); // a spotlight shows no badge: not a step
   assert.strictEqual(segs[0].point.step, undefined); // input untouched
 });
 

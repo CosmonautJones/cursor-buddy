@@ -172,3 +172,18 @@ test('marks.js reads colours only from theme.marks: no hex literal, no user ink'
   assert.deepStrictEqual(src.match(/#[0-9a-fA-F]{3,8}\b/g), null);
   assert.ok(!/F97316/i.test(src));
 });
+
+test('layoutFlow: a back edge (a retry loop) sets no depth and loops under the nodes', () => {
+  const measure = s => s.length * 8.5;
+  const m = { title: 'How loadOrder works', nodes: ['Fetch', 'OK?', 'Cache it', 'Retry'],
+    edges: [{ from: 'Fetch', to: 'OK?' }, { from: 'OK?', to: 'Cache it', label: 'yes' }, { from: 'OK?', to: 'Retry', label: 'no' }, { from: 'Retry', to: 'Fetch', label: 'up to 3x' }] };
+  const L = layoutFlow(m, measure), P = L.pos;
+  assert.ok(P.Fetch.x < P['OK?'].x && P['OK?'].x < P['Cache it'].x, 'Fetch -> OK? -> Cache it left to right');
+  assert.strictEqual(P.Retry.x + P.Retry.w / 2, P['Cache it'].x + P['Cache it'].w / 2, 'Retry shares the column after OK?');
+  assert.deepStrictEqual(L.back, ['Retry->Fetch']);
+  assert.ok(L.loopY > Math.max(...Object.values(P).map(b => b.y + b.h)) && L.loopY < L.H, 'the loop runs under every node, inside the card');
+  assert.ok(L.W <= 560 && L.H <= 420);
+  assert.strictEqual(layoutFlow({ nodes: ['A', 'B'], edges: [{ from: 'A', to: 'B' }] }, measure).loopY, undefined); // no loop: no room for one
+  const first = layoutFlow({ nodes: ['Fetch', 'Retry', 'Done'], edges: [{ from: 'Fetch', to: 'Retry' }, { from: 'Retry', to: 'Fetch' }, { from: 'Fetch', to: 'Done' }] }, measure).pos;
+  assert.ok(first.Retry.y > first.Done.y, 'the loop leaves from the bottom of its column, never through another node');
+});

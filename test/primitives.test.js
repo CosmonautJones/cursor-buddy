@@ -65,6 +65,13 @@ test('region brackets: four L arms of min(28, 18 % of the side), no full border'
   assert.ok(boxes.every(b => b.w < 60 && b.h < 60), 'only the corners are subject boxes');
 });
 
+test('region brackets sit 8 DIPs inside the region: whole at the screen edge, a gap between neighbours', () => {
+  assert.deepStrictEqual(L.regionBox({ x1: 0, y1: 0, x2: 245, y2: 840 }), { x: 8, y: 8, w: 229, h: 824 });
+  const a = L.regionBox({ x1: 0, y1: 0, x2: 245, y2: 840 }), b = L.regionBox({ x1: 246, y1: 0, x2: 576, y2: 840 });
+  assert.ok(b.x - (a.x + a.w) >= 16);
+  assert.deepStrictEqual(L.regionBox({ x1: 10, y1: 10, x2: 30, y2: 26 }), { x: 14, y: 14, w: 12, h: 8 }); // tiny: a quarter of the short side
+});
+
 test('braceSide picks the quiet side; bracePath runs along it with the tip outward', () => {
   const g = busyCols(emptyGrid(), 40, 62); // busy on the right
   const box = { x: 300, y: 200, w: 200, h: 120 };

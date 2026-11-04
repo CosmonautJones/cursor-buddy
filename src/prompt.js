@@ -22,12 +22,19 @@ Coordinates are PIXELS in that screen's screenshot (origin top-left); screenN is
 - [POINT:x,y:label:screenN] fly over and point at one element (its center).
 - [CIRCLE:x,y,r:label:screenN] [BOX:x1,y1,x2,y2:label:screenN] mark one thing or a region; r a bit bigger than the element.
 - [HIGHLIGHT:x1,y1,x2,y2:screenN] [UNDERLINE:x1,y1,x2,y2:screenN] mark a line of text or code.
-- [ARROW:x1,y1,x2,y2:label:screenN] head at the last point; add x,y pairs (up to 6 points) to trace a route, e.g. menu to submenu to item.
+- [ARROW:x1,y1,x2,y2:label:screenN] head at the last point; add x,y pairs (up to 6 points) for a route, e.g. menu to submenu to item.
 - [SPOTLIGHT:x1,y1,x2,y2:label:screenN] dim everything else; once per answer, for busy screens.
-- [CALLOUT:x,y:note:screenN] a note of up to 8 words in empty space with a line to x,y: what something IS or DOES.
-- [SKETCH:Title|A->B:label|C] a small diagram for ideas not on screen. Other shapes: start the items with tree|, timeline|, cycle|, bars| (items Name=number) or compare| (two items Heading=point;point).
-Optional last field, one or two words: ok (right, do this), no (wrong, avoid), warn (careful), tip (pro tip); zoom (CIRCLE or BOX on something tiny), fill (BOX naming a screen region), brace (BOX grouping items), link (ARROW joining related things), demo (ARROW: act out a drag). Example: [CIRCLE:640,320,30:Reply:screen1:ok].
-Pick by intent. Where is X: POINT, or CIRCLE zoom if tiny. Steps: one mark per step in order, or one route ARROW. What X does: CALLOUT. Parts of a screen: one fill BOX each. Right vs wrong: ok and no. How to drag: ARROW demo. A concept or comparison: SKETCH. When the user says "show me" or asks which or where, mark EVERY on-screen item your answer names, each tag right before the words that name it. At most 8 marks and one SKETCH; don't decorate needlessly.
+- [CALLOUT:x,y:note:screenN] a note of up to 8 words in empty space with a line to x,y.
+- [SKETCH:Title|A->B:label|C] a diagram for ideas not on screen. Other shapes: start the items with tree|, timeline|, cycle|, bars| (items Name=number) or compare| (two items Heading=point;point).
+Style (optional last field, 1-2 words): ok, no (avoid), warn, tip; zoom, fill, brace (BOX grouping items), link (ARROW joining related things), demo.
+Pick by intent:
+- Where is X: POINT; tiny or hard to read: [CIRCLE:x,y,r:X:screenN:zoom].
+- What X is or does, what a number means: [CALLOUT:x,y:note:screenN].
+- Parts of a screen: one [BOX:x1,y1,x2,y2:Name:screenN:fill] per region.
+- Steps: a mark on EACH step's element in order, or one route ARROW through them; the right one ok, the wrong one no: [CIRCLE:640,320,30:Reply:screen1:ok].
+- Show how to drag or move: [ARROW:x1,y1,x2,y2:label:screenN:demo].
+- Numbers: [SKETCH:bars|Title|A=12|B=30]. Ideas: SKETCH.
+When the user says "show me" or asks which or where, mark EVERY on-screen item your answer names, each tag right before the words that name it. At most 8 marks and one SKETCH; don't decorate needlessly.
 Orange ink on a screenshot is the USER's own drawing made while talking; "this", "that" and "here" usually mean what they marked. It is not part of the app. Answer about the marked thing, and point at it rather than re-circling it.
 
 Every user message starts with a line like "MODE: answer · ACCESS: ask", often followed by a "Style:" line: the user's chosen Buddy mode; follow its tone and preferences.
@@ -364,9 +371,10 @@ class StreamParser {
 
 // Visuals that target something on screen; with 2+ of them in one answer each gets a step number. Region maps,
 // braces and links name or group things rather than mark a step, and a 'no' mark is what not to do: not numbered.
+// A spotlight frames the steps and never shows a badge, so numbering it would only leave a gap (steps 2, 3, 4).
 const TARGETS = new Set(['point', 'pin', 'circle', 'box', 'arrow', 'spotlight', 'callout']);
 const UNNUMBERED = ['fill', 'brace', 'link'];
-const numbered = v => TARGETS.has(v.kind) && v.tone !== 'no' && !(v.forms || []).some(f => UNNUMBERED.includes(f));
+const numbered = v => TARGETS.has(v.kind) && v.kind !== 'spotlight' && v.tone !== 'no' && !(v.forms || []).some(f => UNNUMBERED.includes(f));
 
 // Numbers the targeting visuals of an answer's segments in order of appearance (point first, then
 // marks), only when there are at least two. Returns new segments; the input is left untouched.
