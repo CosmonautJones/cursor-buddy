@@ -1,6 +1,6 @@
 // Cursor Buddy main process: overlays, push-to-talk hotkey, screen capture and
 // the voice -> vision model -> voice + pointing loop.
-const { app, BrowserWindow, screen, desktopCapturer, ipcMain, protocol, net, session, Tray, Menu, nativeImage, shell, powerMonitor } = require('electron');
+const { app, BrowserWindow, screen, desktopCapturer, ipcMain, protocol, net, session, Tray, Menu, nativeImage, shell, powerMonitor, globalShortcut } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const { pathToFileURL } = require('node:url');
@@ -12,6 +12,8 @@ const { SYSTEM_PROMPT, buildUserText, StreamParser, cleanSpeech, TARGETS } = req
 const { createStore, createHistory } = require('./settings');
 const { createHotkey } = require('./hotkey');
 const { pathLength, inkThumbnail } = require('./ink');
+const { actionPoint, actionLabel, classifyReply, createActLoop, actGoalText } = require('./actions');
+const { createInput } = require('./input');
 
 const ROOT = path.join(__dirname, '..');
 const SELFTEST = process.argv.includes('--selftest');
@@ -36,7 +38,7 @@ else {
   app.on('second-instance', () => { log('second instance -> panel'); if (panel) showPanel(); });
 }
 
-let engine, tray, brain, store, history, ptt, panel, panelLoaded, quitting = false;
+let engine, tray, brain, store, history, ptt, panel, panelLoaded, input, quitting = false;
 const overlays = new Map(); // displayId -> { win, display }
 const status = { codex: 'starting', codexDetail: '', stt: 'loading', tts: 'loading', sttPct: 0, ttsPct: 0, device: '', models: [], voices: [], usage: '' };
 
@@ -270,7 +272,7 @@ let takeOverTimer = null, thinkingTimer = null;
 async function beginListening() {
   const hint = hintFor(status, store.get());
   if (hint) { log(`not ready: ${hint}`); setInk(false); showHint(hint); return; }
-  setInk(true);
+  setInk(act.state !== 'executing'); // never ink while Buddy drives the mouse
   listening = true; cancelled = false; tookOver = false; listenStartedAt = Date.now();
   resumeMode = mode;
   brain.start().catch(() => {});
@@ -285,6 +287,8 @@ function takeOver() {
   tookOver = true;
   turnSeq++;
   currentInk = [];
+  if (act.state === 'proposed') awaitApproval(); // its speech was just cut off; the reply is judged on its transcript
+  else if (act.active() && act.state !== 'awaiting') abortAct('hotkey press');
   toEngine('stop-speech'); clearPoint(); clearMarks(); toOverlays('caption-clear');
   brain.interrupt().catch(() => {});
 }
@@ -319,13 +323,22 @@ ipcMain.on('transcript', async (_e, { text, ms, error, micError, turn }) => {
   if (!text) { toOverlays('ink-clear'); return mode === 'thinking' ? showHint(error ? 'mic or speech model not ready' : "didn't catch that") : null; }
   log(`heard (${ms}ms): ${text}`);
   caption('user', text);
+  if (act.state === 'awaiting') {
+    const reply = classifyReply(text);
+    log(`reply to "${act.action.label}": ${reply}`);
+    if (reply === 'approve') return approveAction('voice');
+    act.dispatch('reject'); endAct();
+    if (reply === 'reject') return say('okay, cancelled');
+  }
   const screens = capture?.turn === turn ? await capture.promise : [];
   if (turn !== turnSeq) return;
   await runTurn(text, screens, turn);
 });
 
-async function runTurn(text, screens, turn) {
+// mode 'act': `text` is the act loop's goal-and-steps text (actGoalText) instead of what the user said.
+async function runTurn(text, screens, turn, mode = 'answer') {
   currentScreens = screens;
+  let offered = false; // an action went to the engine, to be proposed when its segment plays
   const parser = new StreamParser();
   const t0 = Date.now();
   let first = true;
@@ -345,21 +358,31 @@ async function runTurn(text, screens, turn) {
       const point = s.point ? mapPoint(s.point, screens) : null;
       const marks = s.marks.map(m => mapMark(m, screens)).filter(Boolean);
       for (const v of [point, ...marks]) if (v && (v === point || TARGETS.has(v.kind))) number(v);
-      toEngine('speak', { text: s.text, point, marks, turn });
+      const action = s.action && store.get().actions ? mapAction(s.action, screens, mode === 'act' ? act.goal : text) : null;
+      if (action) offered = true;
+      toEngine('speak', { text: s.text, point, marks, turn, ...(action && { action }) });
     }
   };
   try {
-    const prompt = buildUserText(text, history.recent(10), screens);
+    const prompt = buildUserText(text, history.recent(10), screens, mode);
     const r = await brain.ask({ text: prompt, images: screens.map(s => s.url), onDelta: d => emit(parser.push(d)) });
     if (turn !== turnSeq) return;
     emit(parser.end());
+    for (const a of parser.ignored) log(`ignored extra action: ${a.kind}`);
+    if (mode === 'act' && !offered) { // finished (DONE) or nothing left to do: the loop ends with this answer
+      act.dispatch(parser.done != null ? 'finish' : 'noAction');
+      log(`act loop ${act.state} after ${act.steps.length} steps${parser.done ? `: ${parser.done}` : ''}`);
+      endAct();
+      if (parser.done) toEngine('speak', { text: parser.done, point: null, marks: [], turn });
+    }
     if (!firstTurnDone && r.text?.trim()) { firstTurnDone = true; broadcast('first-turn', { text }); }
     toEngine('speak-end', { turn });
     log(`answer (${r.status}, first token ${r.firstDeltaMs}ms, total ${r.totalMs}ms): ${r.text}`);
-    history.add({ user: text, assistant: cleanSpeech(r.text || ''), at: new Date().toISOString() });
+    history.add({ user: mode === 'act' ? `(continuing) ${act.goal}` : text, assistant: cleanSpeech(r.text || ''), at: new Date().toISOString() });
     broadcast('history', history.list());
   } catch (err) {
     log(`turn failed: ${err.message}`);
+    if (mode === 'act') abortAct('turn failed');
     if (turn === turnSeq) { toEngine('stop-speech'); toOverlays('ink-clear'); showHint(turnFailureHint(err)); }
   }
 }
@@ -368,6 +391,7 @@ ipcMain.on('seg-start', (_e, seg) => {
   if (seg.turn !== turnSeq) return;
   if (!listening && mode !== 'speaking') setMode('speaking');
   caption('buddy', seg.text?.trim(), true);
+  if (seg.action) proposeAction(seg.action);
   if (seg.point) {
     clearTimeout(clearPointTimer);
     pointingDisplay = seg.point.displayId; lastCursorKey = '';
@@ -382,6 +406,7 @@ ipcMain.on('seg-start', (_e, seg) => {
 });
 ipcMain.on('speech-done', (_e, { turn } = {}) => {
   if (turn !== turnSeq) return;
+  if (act.state === 'proposed') awaitApproval();
   if (listening) resumeMode = 'idle'; // finished while a new press is still unconfirmed
   else if (mode === 'speaking' || mode === 'thinking') setMode('idle'); // 'thinking': an answer with nothing to say
   else return;
@@ -410,6 +435,110 @@ ipcMain.on('engine-ready', (_e, { name, device }) => {
 });
 ipcMain.on('engine-voices', (_e, voices) => { status.voices = voices; statusChanged(); });
 ipcMain.on('engine-error', (_e, { name, message }) => { status[name] = 'error'; log(`${name} failed: ${message}`); statusChanged(); });
+
+// ---------- computer use ----------
+// One action per answer, shown as a ghost and spoken, executed only after Enter or a spoken yes. Then
+// fresh screenshots and a MODE: act turn for the next step, up to ACT_MAX steps. Esc stops it all.
+const ACT_MAX = 10, ACT_WAIT_MS = 60_000, SETTLE_MS = 700;
+const act = createActLoop({ maxSteps: ACT_MAX });
+let actTimer = null;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+function shortcut(key, on, fn) {
+  if (on && !globalShortcut.isRegistered(key) && !globalShortcut.register(key, fn)) log(`could not register ${key}`);
+  if (!on && globalShortcut.isRegistered(key)) globalShortcut.unregister(key);
+}
+
+// Parsed action -> what the ghost, the log and the helper need. Null when its target is off the screenshots.
+function mapAction(a, screens, goal) {
+  const at = actionPoint(a, screens, p => screen.dipToScreenPoint(p));
+  const pointed = 'x' in a || 'x1' in a;
+  if (pointed && !at) { log(`action ${a.kind} off screen, ignored`); return null; }
+  const cursorDisplay = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  return { ...a, label: actionLabel(a), goal, at, displayId: at ? at.local.displayId : cursorDisplay.id, x: at?.local.x, y: at?.local.y, x2: at?.to?.local.x, y2: at?.to?.local.y };
+}
+
+// Its segment started playing: show the ghost. Approval waits until the speech is over.
+function proposeAction(a) {
+  if (!store.get().actions || !act.dispatch('propose', { action: a, goal: a.goal })) return log(`action ${a.label} not proposed (loop ${act.state})`);
+  const { kind, label, x, y, x2, y2, notches, displayId } = a;
+  toOverlays('action-clear');
+  overlays.get(displayId)?.win.webContents.send('action-pending', { kind, label, x, y, x2, y2, notches, displayId });
+  shortcut('Escape', true, () => abortAct('esc', 'stopped'));
+  log(`action proposed: ${label} (step ${act.steps.length + 1}/${ACT_MAX})`);
+}
+
+function awaitApproval() {
+  if (!act.dispatch('spoken')) return;
+  shortcut('Enter', true, () => approveAction('enter'));
+  shortcut('Escape', true, () => abortAct('esc', 'stopped'));
+  caption('buddy', 'Enter to do it · Esc to cancel');
+  clearTimeout(actTimer);
+  actTimer = setTimeout(() => { if (act.state === 'awaiting') abortAct('no answer in 60 s', 'action cancelled'); }, ACT_WAIT_MS);
+}
+
+function runAction(a) {
+  const p = a.at?.physical;
+  switch (a.kind) {
+    case 'click': return input.click(p);
+    case 'doubleclick': return input.click({ ...p, count: 2 });
+    case 'rightclick': return input.click({ ...p, button: 'right' });
+    case 'type': return input.type(a.text);
+    case 'key': return input.keys(a.vks);
+    case 'scroll': return input.scroll({ ...p, delta: -a.notches * 120 });
+    case 'drag': return input.drag({ x1: p.x, y1: p.y, x2: a.at.to.physical.x, y2: a.at.to.physical.y });
+    default: return Promise.reject(new Error(`unknown action ${a.kind}`));
+  }
+}
+
+async function approveAction(by) {
+  if (act.state === 'proposed') act.dispatch('spoken'); // a spoken yes before the proposal finished playing
+  if (!act.dispatch('approve')) return;
+  const a = act.action;
+  clearTimeout(actTimer);
+  shortcut('Enter', false);
+  toOverlays('action-clear');
+  setInk(false);
+  log(`action ${a.kind} ${a.label} approved by ${by}`);
+  setMode('thinking');
+  try { await runAction(a); } catch (err) {
+    log(`action failed: ${err.message}`);
+    if (act.state === 'executing') { act.dispatch('abort'); endAct(); showHint("couldn't do that"); }
+    return;
+  }
+  if (!act.dispatch('executed', { result: 'done' })) return; // stopped while it ran
+  if (act.state === 'capped') { log('act loop capped'); endAct(); return say(`I've done ${ACT_MAX} steps, want me to keep going?`); }
+  await sleep(SETTLE_MS);
+  if (!act.dispatch('settled')) return;
+  const turn = ++turnSeq;
+  const screens = await captureScreens().catch(err => { log(`capture failed: ${err.message}`); return []; });
+  if (turn !== turnSeq || act.state !== 'observing') return;
+  await runTurn(actGoalText(act.goal, act.steps, ACT_MAX), screens, turn, 'act');
+}
+
+// Shortcuts off and the ghost gone: on every way out of the loop.
+function endAct() {
+  clearTimeout(actTimer);
+  shortcut('Enter', false); shortcut('Escape', false);
+  toOverlays('action-clear');
+}
+
+function abortAct(why, hint) {
+  const was = act.state;
+  if (act.dispatch('abort')) log(`act loop aborted from ${was}: ${why}`);
+  endAct();
+  if (!hint || listening) return;
+  turnSeq++; // drop whatever the loop's turn still produces
+  toEngine('stop-speech'); brain.interrupt().catch(() => {});
+  clearPoint(); clearMarks();
+  showHint(hint);
+}
+
+// A short line outside a model turn ("okay, cancelled").
+function say(text) {
+  toEngine('speak', { text, point: null, marks: [], turn: turnSeq });
+  toEngine('speak-end', { turn: turnSeq });
+}
 
 // ---------- codex supervisor ----------
 // Restarts with backoff on crashes; waits for a recheck when Codex is missing or signed out.
@@ -471,6 +600,7 @@ function onSettingsChange(keys, s) {
   if (has('fast')) brain.serviceTier = s.fast ? 'priority' : null;
   if (has('voice') || has('speed')) toEngine('settings', { voice: s.voice, speed: s.speed });
   if (has('hotkey')) ptt.setCombo(s.hotkey);
+  if (has('actions') && !s.actions) abortAct('actions turned off');
   if (has('captions') || has('alwaysShow')) toOverlays('settings', { captions: s.captions, alwaysShow: s.alwaysShow });
   if (has('launchAtLogin')) {
     const login = { path: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath, args: app.isPackaged ? [] : [ROOT] }; // portable exe runs from a temp copy
@@ -600,6 +730,7 @@ if (primary) app.whenReady().then(async () => {
   ptt = createHotkey(settings.hotkey, { onBegin: beginListening, onEnd: endListening, onCancel: () => { cancelled = true; endListening(); } });
   store.on('change', onSettingsChange);
 
+  input = createInput({ log });
   createEngine();
   if (SELFTEST) setTimeout(() => selftestFailed('timed out waiting for codex, stt and tts'), 180_000);
   if (SNAPSHOT) {
@@ -622,10 +753,10 @@ if (primary) app.whenReady().then(async () => {
     uIOhook.on('keyup', e => ptt.keyup(e.keycode));
     uIOhook.start();
     // Keyups over the lock screen or Ctrl+Alt+Del never reach the hook.
-    for (const ev of ['lock-screen', 'unlock-screen', 'resume']) powerMonitor.on(ev, () => { if (ptt.listening) { cancelled = true; endListening(); } ptt.reset(); setInk(false); });
+    for (const ev of ['lock-screen', 'unlock-screen', 'resume']) powerMonitor.on(ev, () => { if (ptt.listening) { cancelled = true; endListening(); } ptt.reset(); setInk(false); abortAct(ev); });
   }
   log('Cursor Buddy started');
 });
 
 app.on('window-all-closed', e => e.preventDefault());
-app.on('before-quit', () => { quitting = true; try { uIOhook.stop(); } catch {} brain?.stop(); });
+app.on('before-quit', () => { quitting = true; try { uIOhook.stop(); } catch {} brain?.stop(); endAct(); input?.stop(); });

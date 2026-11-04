@@ -2,14 +2,19 @@
 // createOverlays), driven by the PowerShell input helper. Checks the tracer: with ink on, a held
 // Ctrl+Alt plus a left-drag reaches the overlay as an ink stroke and NOT the app beneath, the
 // foreground window stays put and uiohook still sees the hotkey; with ink off clicks go through; the
-// stroke burns into a real capture as orange. MOVES THE REAL MOUSE for a few seconds.
+// stroke burns into a real capture as orange. Then computer use: src/input.js plus actionPoint (real
+// dipToScreenPoint) click, double-click, right-click, type, press keys, scroll and drag widgets under the
+// overlay, the Enter shortcut is swallowed only while registered, and a scripted act loop runs only
+// after an injected Enter. MOVES THE REAL MOUSE AND TYPES for about 15 seconds.
 // Run: npx electron scripts/inject-check/main.js  -> test-results/inject-check.json (exit 0 when all true)
-const { app, BrowserWindow, screen, ipcMain, desktopCapturer, nativeImage } = require('electron');
+const { app, BrowserWindow, screen, ipcMain, desktopCapturer, nativeImage, globalShortcut } = require('electron');
 const path = require('node:path'), fs = require('node:fs');
-const { spawn } = require('node:child_process');
 const { uIOhook, UiohookKey } = require('uiohook-napi');
 const { createHotkey } = require('../../src/hotkey');
 const { pathLength, strokeToImage, inkThumbnail } = require('../../src/ink');
+const { createInput } = require('../../src/input');
+const { actionPoint, actionLabel, createActLoop } = require('../../src/actions');
+const { StreamParser } = require('../../src/prompt');
 
 const ROOT = path.join(__dirname, '..', '..'), OUT = path.join(ROOT, 'test-results');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -20,35 +25,20 @@ function finish(code) {
   fs.writeFileSync(path.join(OUT, 'inject-check.json'), JSON.stringify(result, null, 2));
   console.log(JSON.stringify(result, null, 2));
   try { uIOhook.stop(); } catch {}
-  helper?.kill();
+  globalShortcut.unregisterAll();
+  input.stop();
   app.exit(code ?? (result.ok ? 0 : 1));
 }
-setTimeout(() => { result.error = 'timed out'; finish(2); }, 45_000);
+setTimeout(() => { result.error = 'timed out'; finish(2); }, 90_000);
 
-// Input helper: one JSON line in, one JSON line out, in order.
-let helper = null;
-function startHelper() {
-  helper = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(ROOT, 'src', 'input', 'helper.ps1')], { windowsHide: true });
-  const waiting = []; let buf = '';
-  helper.stdout.on('data', d => {
-    buf += d; let i;
-    while ((i = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (line) waiting.shift()?.(JSON.parse(line)); }
-  });
-  helper.stderr.on('data', d => console.error('[helper]', String(d).trim()));
-  const send = cmd => new Promise((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error(`helper timeout on ${cmd.op}`)), 5000);
-    waiting.push(r => { clearTimeout(t); r.ok === false ? reject(new Error(r.error)) : resolve(r); });
-    helper.stdin.write(JSON.stringify(cmd) + '\n');
-  });
-  return new Promise(resolve => waiting.push(resolve)).then(() => send);
-}
+const input = createInput({ log: m => console.log(`[input] ${m}`) });
 
 app.whenReady().then(async () => {
   try {
     const t0 = Date.now();
-    const sendP = startHelper();
+    const helperUp = input.fg(); // starts the helper while the windows load
     const display = screen.getPrimaryDisplay(), B = display.bounds;
-    const target = new BrowserWindow({ x: B.x + 160, y: B.y + 140, width: 720, height: 420, show: false, title: 'inject-check target' });
+    const target = new BrowserWindow({ x: B.x + 160, y: B.y + 140, width: 960, height: 660, show: false, title: 'inject-check target' });
     target.setMenu(null);
     await target.loadFile(path.join(__dirname, 'target.html'));
     target.show(); target.focus();
@@ -77,7 +67,8 @@ app.whenReady().then(async () => {
     uIOhook.on('keyup', e => { keyups.push(e.keycode); ptt.keyup(e.keycode); });
     uIOhook.start();
 
-    const send = await sendP;
+    await helperUp;
+    const send = input.send;
     result.info.helperStartMs = Date.now() - t0;
     const phys = (x, y) => screen.dipToScreenPoint({ x, y });
     const tb = target.getContentBounds();
@@ -155,6 +146,8 @@ app.whenReady().then(async () => {
       result.info.ink = ink;
       result.checks.compositeIsOrangeNearMappedSpot = near.length >= 9;
     }
+
+    await computerUse({ target, overlay, display });
     finish();
   } catch (err) {
     result.error = err.stack || String(err);
@@ -162,3 +155,108 @@ app.whenReady().then(async () => {
   }
 });
 app.on('window-all-closed', () => {});
+
+// ---------- computer use (Task 3) ----------
+async function computerUse({ target, overlay, display }) {
+  const B = display.bounds, tb = target.getContentBounds();
+  const js = code => target.webContents.executeJavaScript(code);
+  // A screenshot the size captureScreens makes, so actionPoint does the real image px -> DIP -> physical math.
+  const SW = 2048, SH = Math.round(B.height * 2048 / B.width);
+  const screens = [{ display, width: SW, height: SH }];
+  const dip2phys = p => screen.dipToScreenPoint(p);
+  const img = (x, y) => ({ x: Math.round((tb.x - B.x + x) * SW / B.width), y: Math.round((tb.y - B.y + y) * SH / B.height) }); // content DIP -> image px
+  const at = (kind, el, extra = {}) => { const i = img(el.x, el.y); return { kind, x: i.x, y: i.y, screen: 1, ...extra }; };
+  const run = async a => {
+    const p = actionPoint(a, screens, dip2phys);
+    if (a.kind === 'click' || a.kind === 'doubleclick' || a.kind === 'rightclick') return input.click({ ...p.physical, button: a.kind === 'rightclick' ? 'right' : 'left', count: a.kind === 'doubleclick' ? 2 : 1 });
+    if (a.kind === 'scroll') return input.scroll({ ...p.physical, delta: -a.notches * 120 });
+    if (a.kind === 'drag') return input.drag({ x1: p.physical.x, y1: p.physical.y, x2: p.to.physical.x, y2: p.to.physical.y });
+    if (a.kind === 'type') return input.type(a.text);
+    if (a.kind === 'key') return input.keys(a.vks);
+  };
+  result.info.scaleFactor = display.scaleFactor;
+
+  await overlay.webContents.executeJavaScript(`window.__ov = 0; for (const t of ['pointerdown','pointerup','pointermove','click','contextmenu','wheel']) addEventListener(t, () => window.__ov++, true); 0`);
+  const R = await js('rects()');
+  result.info.widgets = R;
+
+  // Each action's effect.
+  await run(at('click', R.btn)); await sleep(250);
+  await run(at('doubleclick', R.dbl)); await sleep(250);
+  await run(at('rightclick', R.ctx)); await sleep(250);
+  const w = await js('({ ...widgets })');
+  result.info.widgetCounts = w;
+  result.checks.actClick = w.button === 1;
+  result.checks.actDoubleClick = w.dblclick === 1;
+  result.checks.actRightClick = w.contextmenu === 1;
+
+  await run(at('click', R.ta)); await sleep(200);
+  const t1 = Date.now();
+  await run({ kind: 'type', text: 'Héllo {}[]' }); await sleep(250);
+  result.info.typeMs = Date.now() - t1;
+  const typed = await js('ta.value');
+  result.info.typed = typed;
+  result.checks.actTypeUnicode = typed === 'Héllo {}[]';
+  await run({ kind: 'key', vks: [0x11, 0x41] }); await sleep(100); // Ctrl+A
+  await run({ kind: 'type', text: 'replaced' }); await sleep(250);
+  result.checks.actCtrlAReplaces = (await js('ta.value')) === 'replaced';
+
+  await run(at('scroll', R.scroller, { notches: 2 })); await sleep(500);
+  result.info.scrollTop = await js('scroller.scrollTop');
+  result.checks.actScroll = result.info.scrollTop > 100;
+
+  const from = img(R.drag.x, R.drag.y), to = img(R.drag.x + 300, R.drag.y);
+  await run({ kind: 'drag', x1: from.x, y1: from.y, x2: to.x, y2: to.y, screen: 1 }); await sleep(250);
+  const left = await js('drag.offsetLeft');
+  result.info.dragMovedDip = left - 8;
+  result.checks.actDrag = Math.abs(left - 8 - 300) <= 12;
+
+  result.info.overlayEvents = await overlay.webContents.executeJavaScript('window.__ov');
+  result.checks.overlayGotNoPointerEvents = result.info.overlayEvents === 0;
+
+  // Enter is swallowed while registered (the act loop's approval key) and reaches the app after unregister.
+  await run(at('click', R.ta)); await sleep(150);
+  await js("ta.value = ''");
+  let enterHits = 0;
+  result.checks.enterRegistered = globalShortcut.register('Enter', () => enterHits++);
+  await input.keys([0x0D]); await sleep(300);
+  result.info.enterHits = enterHits;
+  result.checks.enterSwallowedWhileRegistered = enterHits === 1 && (await js('ta.value')) === '';
+  globalShortcut.unregister('Enter');
+  await input.keys([0x0D]); await sleep(300);
+  result.checks.enterReachesAppAfterUnregister = (await js('ta.value')) === '\n' && enterHits === 1;
+
+  // Scripted act loop with a fake brain: CLICK the textarea -> TYPE -> DONE, each approved by an injected Enter.
+  await js("ta.value = ''; document.activeElement.blur(); 0");
+  const taImg = img(R.ta.x, R.ta.y);
+  const answers = [`I'll click the notes box. [CLICK:${taImg.x},${taImg.y}:notes box:screen1]`, "Now I'll type it. [TYPE:loop ok]", 'All done. [DONE:Typed loop ok into the notes box.]'];
+  const loop = createActLoop({ maxSteps: 10 });
+  const trace = []; let executed = 0, earlyRun = false, summary = null;
+  globalShortcut.register('Escape', () => loop.dispatch('abort'));
+  for (const answer of answers) {
+    const parser = new StreamParser();
+    parser.push(answer); parser.end();
+    if (!parser.action) { loop.dispatch(parser.done != null ? 'finish' : 'noAction'); summary = parser.done; break; }
+    const a = { ...parser.action, label: actionLabel(parser.action) };
+    loop.dispatch('propose', { action: a, goal: 'type loop ok into the notes box' });
+    loop.dispatch('spoken');
+    trace.push(`${loop.state}: ${a.label}`);
+    const approved = new Promise(resolve => globalShortcut.register('Enter', () => { globalShortcut.unregister('Enter'); resolve(); }));
+    await sleep(400); // waiting for approval: nothing may happen yet
+    const [focused, value] = await js('[document.activeElement === ta, ta.value]');
+    if (executed !== loop.steps.length || (a.kind === 'click' && focused) || value !== '') earlyRun = true;
+    await input.keys([0x0D]); // the user presses Enter
+    await approved;
+    if (!loop.dispatch('approve')) break;
+    await run(loop.action); executed++;
+    loop.dispatch('executed', { result: 'done' });
+    await sleep(300);
+    loop.dispatch('settled');
+  }
+  globalShortcut.unregisterAll();
+  result.info.loop = { trace, state: loop.state, steps: loop.steps, summary, value: await js('ta.value') };
+  result.checks.actLoopEndsDone = loop.state === 'done' && loop.steps.length === 2 && summary === 'Typed loop ok into the notes box.';
+  result.checks.actLoopTypedValue = (await js('ta.value')) === 'loop ok';
+  result.checks.actLoopNothingBeforeEnter = !earlyRun;
+  result.checks.shortcutsReleased = !globalShortcut.isRegistered('Enter') && !globalShortcut.isRegistered('Escape');
+}

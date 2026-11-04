@@ -166,6 +166,7 @@ function draw(now) {
   g.clearRect(0, 0, innerWidth, innerHeight);
   buddyInk.draw(now);
   buddyTracer.draw(g, now);
+  buddyGhost.draw(now);
   const capA = captionAlpha(now);
   if (caption && capA <= 0 && mode === 'idle') caption = null;
   // Transient buddy: fade in fast (~150 ms) when a turn starts, out (~300 ms) 1 s after it is fully quiet.
@@ -205,4 +206,5 @@ function draw(now) {
 }
 
 buddyInk.init(g, { bubble, badge, reserve, forget, labelRects, ease, bez });
+buddyGhost.init(g, { bubble, forget, anchor: () => (body.visible ? { x: body.x, y: body.y } : cursor) });
 (function loop(now) { draw(now); requestAnimationFrame(loop); })(performance.now());

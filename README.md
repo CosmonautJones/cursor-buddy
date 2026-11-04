@@ -29,6 +29,7 @@ Hold a key, ask out loud, let go. Buddy looks at your screen, talks back, and po
 - 🗣️ **Talks back while it thinks.** Answers stream token by token and speech starts at the first clause.
 - 👉 **Points and draws.** It flies to buttons, and draws circles, arrows, boxes, highlights, underlines and whiteboard sketches, each timed to the sentence it belongs to.
 - 🖊️ **Draw while you talk.** While the hotkey is held, drag with the left mouse button to circle or underline something ("what is *this*?"). Your ink shows in orange and Buddy sees it.
+- 🖱️ **Does it for you, if you ask.** "Set the filter to Open for me": Buddy shows the click it wants to make, says it, and waits. **Enter** or "yes" runs it, **Esc** stops. Nothing happens without your OK.
 - 💬 **Captions** next to the buddy show what you said and what it's saying.
 - 🧠 **Remembers the thread.** Short text history carries across questions. *Forget conversation* clears it.
 - 💸 **No API key, no per-token bill.** It runs on the ChatGPT plan you already pay for.
@@ -71,7 +72,7 @@ Buddy doesn't call the OpenAI API. It runs OpenAI's own **Codex CLI** in its off
 Guard rails:
 - At boot Buddy calls `account/read` and **refuses to run unless the account type is `chatgpt`**.
 - It strips `OPENAI_API_KEY`, `CODEX_API_KEY` and `OPENAI_BASE_URL` from Codex's environment, so it can never fall back to API-key billing.
-- It forces `forced_login_method=chatgpt` and disables Codex's tools, shell, MCP, web search and history. Buddy can only *see, point and draw*.
+- It forces `forced_login_method=chatgpt` and disables Codex's tools, shell, MCP, web search and history. The model can only *see, point, draw* and *propose* clicks and keystrokes, which Buddy runs only after you approve each one.
 
 That's why sign-in feels effortless. If Codex is already logged in on your PC, Buddy just reuses that session.
 
@@ -103,13 +104,35 @@ While you hold the hotkey, **left-drag anywhere** to circle, underline or scribb
 - Your ink stays while Buddy answers and fades shortly after the marks do. A new question clears it.
 - When you aren't holding the hotkey, the overlay is fully click-through, as before.
 
+## 🖱️ Letting Buddy do it
+
+Buddy explains and points by default, even for "how do I…" questions. It only acts when you ask it to ("do it for me", "click it", "fill this in"), and then **one action at a time, each one approved by you**:
+
+1. Buddy says what it's about to do ("I'll open the status filter.") and shows a **ghost**: a translucent blue cursor with a pulsing dashed ring at the target and a pill like `click Status filter · Enter ✓ · Esc ✕`.
+2. Press **Enter**, or hold the hotkey and say **"yes"** / "do it" / "go ahead". Say "no" or "stop", or press **Esc**, to cancel. Saying anything else cancels and asks that instead.
+3. Buddy clicks or types, waits a moment, takes fresh screenshots and proposes the next step, until it says it's done. It stops after 10 steps and asks before going on.
+
+| Tag | Action |
+|---|---|
+| `[CLICK:x,y:label:screenN]` · `[DOUBLECLICK:…]` · `[RIGHTCLICK:…]` | click the target |
+| `[TYPE:text]` | type into the focused field (unicode is fine, up to 500 characters) |
+| `[KEY:ctrl+s]` | press a key or combo |
+| `[SCROLL:x,y,notches:screenN]` | scroll over a spot (positive = down) |
+| `[DRAG:x1,y1,x2,y2:label:screenN]` | drag from one spot to another |
+| `[DONE:summary]` | the task is finished; Buddy says the summary |
+
+- **Esc stops everything** at any moment while a task runs, and a new question (holding the hotkey and asking something that isn't yes/no) stops it too. A pending action cancels itself after 60 s.
+- While an action waits, Enter and Esc go to Buddy, not to the app in front. They're released as soon as it's approved, cancelled or finished.
+- Buddy never types passwords, card numbers or other secrets, never pays for anything, and labels anything that sends, buys or deletes ("click Send").
+- Don't want it? Turn off **Let Buddy click and type** in the panel and Buddy only talks and points.
+
 ## 🎛️ Control panel
 
 **Left-click the tray icon** to open it. Right-click gives Settings…, Setup…, Open log and Quit.
 
 | | |
 |---|---|
-| <img src="docs/img/panel.png" width="340" alt="control panel"> | **Status:** Codex, ears and voice, plus your plan usage<br>**Model:** anything your plan offers with image input, plus a *Fast* (priority tier) toggle<br>**Voice:** every Kokoro voice, a speed slider and **Preview**<br>**Push-to-talk:** Ctrl+Alt · Right Alt · Ctrl+Space<br>**Display:** captions, *always show buddy*, launch at login<br>**History:** the last 20 exchanges and *Forget conversation* |
+| <img src="docs/img/panel.png" width="340" alt="control panel"> | **Status:** Codex, ears and voice, plus your plan usage<br>**Model:** anything your plan offers with image input, plus a *Fast* (priority tier) toggle<br>**Voice:** every Kokoro voice, a speed slider and **Preview**<br>**Push-to-talk:** Ctrl+Alt · Right Alt · Ctrl+Space<br>**Display:** captions, *always show buddy*, launch at login<br>**Actions:** *Let Buddy click and type (asks every time)*<br>**History:** the last 20 exchanges and *Forget conversation* |
 
 <p align="center"><img src="docs/img/onboarding.png" alt="Welcome checklist" width="520"></p>
 
@@ -145,9 +168,11 @@ flowchart LR
 | `src/codex.js` | `codex app-server` JSON-RPC client: ChatGPT-only, tools off, standby threads, streaming, interrupt |
 | `src/prompt.js` | System prompt, per-turn context and the streaming chunk/tag parser |
 | `src/ink.js` | User ink: DIP→screenshot mapping, burning strokes into the capture, describing them in words |
+| `src/actions.js` | Computer use: key names → virtual keys, screenshot px → physical px, action labels, yes/no replies, the act-loop state machine |
+| `src/input.js` | Runs approved actions through the PowerShell helper (lazy start, queued commands with timeouts, idle shutdown) |
 | `src/engine/` | Hidden window: mic, Whisper and Kokoro Web Workers, gapless playback |
-| `src/overlay/` | Canvas buddy, flight arcs, annotations, sketches, captions, user ink (`tracer.js`) |
-| `src/input/helper.ps1` | PowerShell `SendInput` helper (used by the inject-check harness) |
+| `src/overlay/` | Canvas buddy, flight arcs, annotations, sketches, captions, user ink (`tracer.js`), proposed-action ghost (`ghost.js`) |
+| `src/input/helper.ps1` | PowerShell `SendInput` helper: click, type (unicode), keys, scroll, drag in physical pixels |
 | `src/panel/`, `src/onboarding/` | Control panel and Welcome window |
 | `src/settings.js`, `src/hotkey.js`, `src/status.js` | Settings and history stores, push-to-talk state machine, status hints |
 | `Start-Buddy.cmd` | One-click setup check and launcher (`--check` prints PASS/FAIL only) |
@@ -168,16 +193,17 @@ If something is wrong, Buddy says so next to your cursor when you press the hotk
 ## 🧪 Development
 
 ```powershell
-npm test                              # unit tests: parser, ink, settings, hotkey, status, captions, onboarding
+npm test                              # unit tests: parser, actions, ink, settings, hotkey, status, captions, onboarding
 npx electron . --selftest             # Kokoro→Whisper round trip + one real Codex turn → test-results/selftest.json
 npx electron . --snapshot             # renders the panel and Welcome screenshots with live status
-npx electron scripts/preview/main.js  # renders annotation, numbered-step, user-ink and caption previews (logs label overlaps)
+npx electron scripts/preview/main.js  # renders annotation, numbered-step, user-ink, caption and action-ghost previews (logs label overlaps)
 npm run probe                         # Codex streaming latency on a synthetic screenshot
 node scripts/draw-probe.mjs           # checks that the model emits drawing tags
 npx electron scripts/point-probe/render.js  # renders the dense 3440x1440 pointing fixture → test-results/point-probe/
 node scripts/point-probe.mjs [2]      # pointing accuracy on that fixture: 12 POINTs per Codex call, expects ≥ 11/12 hits
 node scripts/ink-probe.mjs            # one Codex call: orange ink around a row reaches the model
-npx electron scripts/inject-check/main.js  # real input through the real overlay → test-results/inject-check.json (moves your mouse for a few seconds)
+node scripts/act-probe.mjs            # one Codex call: "set the filter to Open for me" in act mode → exactly one CLICK on the select
+npx electron scripts/inject-check/main.js  # real input through the real overlay: tracer ink, every action, Enter swallowing, a scripted act loop → test-results/inject-check.json (moves your mouse and types for ~15 s)
 ```
 
 The product spec and acceptance criteria live in [`docs/SPEC.md`](docs/SPEC.md).
@@ -186,7 +212,7 @@ The product spec and acceptance criteria live in [`docs/SPEC.md`](docs/SPEC.md).
 
 - Screenshots are taken **only on hotkey release** and go only to Codex under your ChatGPT account. Each question uses a fresh ephemeral thread, and the overlay is excluded from captures.
 - The mic opens on first use and closes after 2 minutes idle. Audio is transcribed locally.
-- Buddy never clicks or types. Ctrl+Alt+<key> shortcuts pass through, and holds under 250 ms are ignored.
+- Buddy only clicks or types after you approve that exact action (Enter or "yes"), and you can switch it off in the panel. Ctrl+Alt+<key> shortcuts pass through, and holds under 250 ms are ignored.
 - While the hotkey is held, the overlay takes the mouse so you can draw; let go and clicks reach your apps again (a 2-minute safety timer also lets go).
 - Windows only for now.
 

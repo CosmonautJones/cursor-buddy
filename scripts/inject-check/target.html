@@ -1,12 +1,39 @@
 <!doctype html>
 <html><head><meta charset="utf-8"><title>inject-check target</title>
-<style>body{margin:0;padding:24px;font:18px "Segoe UI",sans-serif;background:#f8fafc;color:#0f172a;user-select:text}p{line-height:1.6}</style></head>
+<style>body{margin:0;padding:24px;font:18px "Segoe UI",sans-serif;background:#f8fafc;color:#0f172a;user-select:text}p{line-height:1.6}
+.row{display:flex;gap:16px;align-items:flex-start;margin-top:12px}
+.pad{width:130px;height:48px;display:grid;place-items:center;background:#e2e8f0;border-radius:8px;user-select:none}
+#btn{width:110px;height:48px;font:inherit}
+#ta{width:260px;height:80px;font:16px Consolas,monospace}
+#scroller{width:150px;height:160px;overflow:auto;background:#fff;border:1px solid #94a3b8}#scroller div{height:900px;background:linear-gradient(#bfdbfe,#1e3a8a)}
+#track{position:relative;width:520px;height:56px;background:#e2e8f0;border-radius:8px}
+#drag{position:absolute;left:8px;top:8px;width:60px;height:40px;background:#2563eb;border-radius:6px;touch-action:none;user-select:none}</style></head>
 <body><h2>Scratch target</h2>
 <p id="text">The quick brown fox jumps over the lazy dog. Selecting this text by dragging would show up in window.getSelection().
 Pack my box with five dozen liquor jugs. How vexingly quick daft zebras jump. Sphinx of black quartz, judge my vow.
 The five boxing wizards jump quickly. Jackdaws love my big sphinx of quartz.</p>
+<div class="row">
+  <button id="btn">Save</button>
+  <div class="pad" id="dbl">double-click</div>
+  <div class="pad" id="ctx">right-click</div>
+  <div id="scroller"><div></div></div>
+</div>
+<div class="row"><textarea id="ta"></textarea><div id="track"><div id="drag"></div></div></div>
 <script>
 window.counts = { pointerdown: 0, mousedown: 0, click: 0, pointermove: 0 };
 for (const k of Object.keys(counts)) document.addEventListener(k, () => counts[k]++, true);
+window.widgets = { button: 0, dblclick: 0, contextmenu: 0 };
+btn.onclick = () => widgets.button++;
+dbl.ondblclick = () => widgets.dblclick++;
+ctx.oncontextmenu = e => { e.preventDefault(); widgets.contextmenu++; };
+let grab = null;
+drag.onpointerdown = e => { grab = { x: e.clientX, left: drag.offsetLeft }; drag.setPointerCapture(e.pointerId); };
+drag.onpointermove = e => { if (grab) drag.style.left = `${grab.left + e.clientX - grab.x}px`; };
+drag.onpointerup = () => { grab = null; };
 window.reset = () => { for (const k of Object.keys(counts)) counts[k] = 0; getSelection().removeAllRanges(); };
+// Centers of the widgets in window-content DIPs.
+window.rects = () => Object.fromEntries(['btn', 'dbl', 'ctx', 'scroller', 'ta', 'drag', 'track'].map(id => {
+  const r = document.getElementById(id).getBoundingClientRect();
+  return [id, { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height, left: r.left }];
+}));
 </script></body></html>

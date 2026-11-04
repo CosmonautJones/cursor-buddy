@@ -37,7 +37,7 @@ function renderStatus() {
 }
 
 function renderSettings() {
-  for (const k of ['fast', 'captions', 'alwaysShow', 'launchAtLogin']) $(k).checked = !!settings[k];
+  for (const k of ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'actions']) $(k).checked = !!settings[k];
   $('speed').value = settings.speed;
   $('speed-val').textContent = `${Number(settings.speed).toFixed(2)}x`;
   for (const r of document.querySelectorAll('input[name=hotkey]')) r.checked = r.value === settings.hotkey;
@@ -55,7 +55,7 @@ $('model').onchange = e => save({ model: e.target.value });
 $('voice').onchange = e => save({ voice: e.target.value });
 $('speed').oninput = e => { $('speed-val').textContent = `${Number(e.target.value).toFixed(2)}x`; };
 $('speed').onchange = e => save({ speed: Number(e.target.value) });
-for (const k of ['fast', 'captions', 'alwaysShow', 'launchAtLogin']) $(k).onchange = e => save({ [k]: e.target.checked });
+for (const k of ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'actions']) $(k).onchange = e => save({ [k]: e.target.checked });
 for (const r of document.querySelectorAll('input[name=hotkey]')) r.onchange = e => save({ hotkey: e.target.value });
 $('preview').onclick = async () => {
   $('preview').disabled = true; $('preview').textContent = 'Speaking…';

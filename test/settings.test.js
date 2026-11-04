@@ -14,6 +14,7 @@ test('defaults when no file, and new keys are written to disk', () => {
   assert.deepStrictEqual(s.get(), DEFAULTS);
   assert.strictEqual(read(dir, 'settings.json').hotkey, 'ctrl-alt');
   assert.strictEqual(DEFAULTS.onboardingDone, false);
+  assert.strictEqual(DEFAULTS.actions, true); // Buddy may click and type, always after asking
 });
 
 test('existing file merges over defaults and unknown keys are dropped', () => {

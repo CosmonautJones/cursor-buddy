@@ -1,5 +1,6 @@
 // System prompt + streaming response parser. Pure functions, unit tested.
 const { inkSentence } = require('./ink');
+const { parseKeys } = require('./actions');
 
 const SYSTEM_PROMPT = `You are Buddy, a friendly AI companion that lives next to the user's mouse cursor on their Windows PC.
 The user holds a hotkey, speaks to you, and you answer OUT LOUD through text-to-speech while seeing their screen(s).
@@ -10,7 +11,7 @@ How to talk:
 - Make your FIRST sentence short (a few words) so your voice can start right away, e.g. "Yep, that's the export menu."
 - Ground every answer in what is actually visible on the screenshots. If you can't see something, say so.
 - If the user asks how to do something in an app, walk them through one step at a time and point at what to click.
-- Never claim you clicked, typed or changed anything. You can only see, point and draw.
+- Never claim an action happened until a later turn shows its result.
 
 Visual tags. Put each tag immediately BEFORE the sentence it illustrates; it appears the moment you start saying that sentence.
 Coordinates are PIXELS in that screen's screenshot image (origin top-left). screenN is the screen number from the image caption.
@@ -24,10 +25,22 @@ Labels are 1-4 words. Be precise.
 - [SPOTLIGHT:x1,y1,x2,y2:label:screenN]  dim everything except this region; use it to focus attention on one region when the screen is busy.
 - [SKETCH:Title|A->B|B->C:edge label|D]  draw a small whiteboard diagram next to the cursor. Items are separated by |; "A->B" is an arrow between boxes, optional ":label" names the arrow, a bare word is a lone box. Max 8 boxes, labels under 4 words. Use it to explain concepts, flows, architectures or comparisons that aren't on screen.
 When to draw: point for "where is X"; circle, box or highlight when showing several things or a region; arrows for steps or relationships between on-screen things; sketch when an illustration would genuinely help. Don't decorate needlessly. Several tags in one answer are fine.
-Orange ink on a screenshot is the USER's own drawing made while talking; "this", "that" and "here" usually mean what they marked. It is not part of the app. Answer about the marked thing, and point at it rather than re-circling it.`;
+Orange ink on a screenshot is the USER's own drawing made while talking; "this", "that" and "here" usually mean what they marked. It is not part of the app. Answer about the marked thing, and point at it rather than re-circling it.
 
-function buildUserText(transcript, history, screens) {
-  const parts = [];
+Every user message starts with a MODE line. Decide what to do in this order:
+1. Explain, point and draw. This is the default, even for "how do I..." questions: show, don't do.
+2. Act only when the user asks you to do it ("do it for me", "click it", "fill this in", "set X for me", "yes do this step"). Use at most ONE action tag per answer, placed right after the short sentence that announces it ("I'll click Save."). It runs only after the user approves it, so never say it is done.
+Action tags (same coordinates and screenN as above; aim at the CENTER of the element):
+- [CLICK:x,y:label:screenN]  [DOUBLECLICK:x,y:label:screenN]  [RIGHTCLICK:x,y:label:screenN]  label names the target, e.g. "Save".
+- [TYPE:text]  types into the focused field (click the field first, in its own step, if it isn't focused). Write \\] for a literal ]. Max 500 characters.
+- [KEY:ctrl+s]  a key or combo joined by +. Names: ctrl alt shift win enter esc tab space backspace delete up down left right home end pageup pagedown f1-f12 a-z 0-9.
+- [SCROLL:x,y,notches:screenN]  scroll with the mouse over x,y; positive notches scroll down, negative up, at most 15.
+- [DRAG:x1,y1,x2,y2:label:screenN]  drag from x1,y1 to x2,y2; label like "report to Archive".
+Never type passwords, card numbers or other secrets, and never make payments. Never send, buy, delete or publish unless the user asked for exactly that, and then say so in the label ("click Send", "click Delete").
+MODE: act continues a task you started: the user text holds the goal, the steps already done and fresh screenshots. Answer with one short sentence plus exactly one action tag for the next step, or with [DONE:short summary] once the goal is reached or cannot be reached.`;
+
+function buildUserText(transcript, history, screens, mode = 'answer') {
+  const parts = [`MODE: ${mode}`];
   if (history.length) {
     parts.push('Recent conversation (oldest first):');
     for (const h of history) parts.push(`User: ${h.user}\nYou: ${h.assistant}`);
@@ -39,12 +52,15 @@ function buildUserText(transcript, history, screens) {
   });
   const ink = inkSentence(screens.map(s => s.ink));
   if (ink) parts.push(ink);
-  parts.push('', `The user just said: "${transcript}"`);
+  parts.push('', mode === 'act' ? transcript : `The user just said: "${transcript}"`);
   return parts.join('\n');
 }
 
-const SHAPES = { POINT: 2, CIRCLE: 3, ARROW: 4, BOX: 4, HIGHLIGHT: 4, UNDERLINE: 4, SPOTLIGHT: 4 };
-const TAG_KINDS = /\[(POINT|CIRCLE|ARROW|BOX|HIGHLIGHT|UNDERLINE|SPOTLIGHT|SKETCH):[^\]]*\]/gi;
+const SHAPES = { POINT: 2, CIRCLE: 3, ARROW: 4, BOX: 4, HIGHLIGHT: 4, UNDERLINE: 4, SPOTLIGHT: 4, CLICK: 2, DOUBLECLICK: 2, RIGHTCLICK: 2, SCROLL: 3, DRAG: 4 };
+const TAG_KINDS = /\[(POINT|CIRCLE|ARROW|BOX|HIGHLIGHT|UNDERLINE|SPOTLIGHT|SKETCH|CLICK|DOUBLECLICK|RIGHTCLICK|TYPE|KEY|SCROLL|DRAG|DONE):(?:\\]|[^\]])*\]/gi;
+const KNOWN_TAG = /^\[\s*(POINT|CIRCLE|ARROW|BOX|HIGHLIGHT|UNDERLINE|SPOTLIGHT|SKETCH|CLICK|DOUBLECLICK|RIGHTCLICK|TYPE|KEY|SCROLL|DRAG|DONE)\s*:/i; // fails to parse -> dropped, not spoken
+// Things Buddy does (only after approval) rather than draws. 'done' ends an act loop.
+const ACTIONS = new Set(['click', 'doubleclick', 'rightclick', 'type', 'key', 'scroll', 'drag', 'done']);
 
 // Returns { kind, ... } for a recognised tag, or null.
 function parseTag(tag) {
@@ -52,6 +68,9 @@ function parseTag(tag) {
   if (!m) return null;
   const kind = m[1].toUpperCase(), body = m[2];
   if (kind === 'SKETCH') return parseSketch(body);
+  if (kind === 'TYPE') { const text = body.replace(/\\]/g, ']'); return text && text.length <= 500 ? { kind: 'type', text } : null; }
+  if (kind === 'KEY') { const keys = body.trim(), vks = parseKeys(keys); return vks ? { kind: 'key', keys, vks } : null; }
+  if (kind === 'DONE') return { kind: 'done', summary: body.trim() };
   const need = SHAPES[kind];
   if (!need) return null;
   const parts = body.split(':').map(s => s.trim());
@@ -66,6 +85,8 @@ function parseTag(tag) {
   const base = { kind: kind.toLowerCase(), label, screen };
   if (kind === 'POINT') return { ...base, x: n[0], y: n[1] };
   if (kind === 'CIRCLE') return { ...base, x: n[0], y: n[1], r: Math.abs(n[2]) };
+  if (kind === 'CLICK' || kind === 'DOUBLECLICK' || kind === 'RIGHTCLICK') return { ...base, x: n[0], y: n[1] };
+  if (kind === 'SCROLL') { const notches = Math.round(n[2]); return notches && Math.abs(notches) <= 15 ? { kind: 'scroll', x: n[0], y: n[1], notches, screen } : null; }
   return { ...base, x1: n[0], y1: n[1], x2: n[2], y2: n[3] };
 }
 
@@ -94,9 +115,10 @@ function cleanSpeech(text) {
 }
 
 // Feed model deltas in; get back speakable segments { text, point, marks } where
-// point/marks are the visuals that should appear when that segment starts playing.
+// point/marks are the visuals that should appear when that segment starts playing. The first action
+// tag of the answer rides on its segment as `action`; later ones land in `ignored`, and [DONE:...] in `done`.
 class StreamParser {
-  constructor() { this.buf = ''; this.pending = []; this.full = ''; this.emitted = 0; }
+  constructor() { this.buf = ''; this.pending = []; this.full = ''; this.emitted = 0; this.action = null; this.pendingAction = null; this.ignored = []; this.done = null; }
 
   push(delta) {
     this.buf += delta;
@@ -121,10 +143,10 @@ class StreamParser {
         continue;
       }
       if (open === -1) break;
-      const close = this.buf.indexOf(']', open);
+      const close = tagEnd(this.buf, open);
       if (close === -1) {
-        // Incomplete tag; wait for more unless it's clearly not a tag.
-        if (!final && this.buf.length - open < 400) break;
+        // Incomplete tag; wait for more unless it's clearly not a tag (TYPE text may run to 500 chars).
+        if (!final && this.buf.length - open < 600) break;
         this.buf = this.buf.slice(0, open) + this.buf.slice(open + 1);
         continue;
       }
@@ -133,15 +155,18 @@ class StreamParser {
       if (visual) {
         // Text before the tag belongs with the previous visuals; flush it first.
         if (head.trim()) this._emit(out, head);
-        this.pending.push(visual);
+        if (visual.kind === 'done') this.done = this.done ?? visual.summary;
+        else if (!ACTIONS.has(visual.kind)) this.pending.push(visual);
+        else if (this.action) this.ignored.push(visual);
+        else this.action = this.pendingAction = visual;
         this.buf = this.buf.slice(close + 1);
       } else {
-        this.buf = this.buf.slice(0, open) + tag.slice(1, -1) + this.buf.slice(close + 1);
+        this.buf = this.buf.slice(0, open) + (KNOWN_TAG.test(tag) ? '' : tag.slice(1, -1)) + this.buf.slice(close + 1);
       }
     }
     if (final) {
       if (this.buf.trim()) this._emit(out, this.buf);
-      else if (this.pending.length) out.push(this._segment(''));
+      else if (this.pending.length || this.pendingAction) out.push(this._segment(''));
       this.buf = ''; this.pending = [];
     }
     return out;
@@ -152,13 +177,15 @@ class StreamParser {
     const point = this.pending.find(v => v.kind === 'point') || null;
     const marks = this.pending.filter(v => v !== point).map(v => (v.kind === 'point' ? { ...v, kind: 'pin' } : v));
     this.pending = [];
-    if (point) { const { kind, ...p } = point; return { text, point: p, marks }; }
-    return { text, point: null, marks };
+    const seg = { text, point: null, marks };
+    if (point) { const { kind, ...p } = point; seg.point = p; }
+    if (this.pendingAction) { seg.action = this.pendingAction; this.pendingAction = null; }
+    return seg;
   }
 
   _emit(out, raw) {
     const text = cleanSpeech(raw);
-    if (!text && !this.pending.length) return;
+    if (!text && !this.pending.length && !this.pendingAction) return;
     out.push(this._segment(text));
     this.emitted++;
   }
@@ -180,6 +207,12 @@ function numberSteps(segments) {
   }));
 }
 
+// Index of the ']' closing the tag that opens at `open`; '\]' inside it is an escaped bracket.
+function tagEnd(s, open) {
+  for (let i = open + 1; i < s.length; i++) if (s[i] === ']' && s[i - 1] !== '\\') return i;
+  return -1;
+}
+
 // Index just past the last sentence terminator followed by whitespace.
 function lastSentenceBoundary(s) {
   let idx = -1;
@@ -195,4 +228,4 @@ function firstClauseBoundary(s) {
   return m ? m[0].length : -1;
 }
 
-module.exports = { SYSTEM_PROMPT, buildUserText, StreamParser, parseTag, cleanSpeech, numberSteps, TARGETS };
+module.exports = { SYSTEM_PROMPT, buildUserText, StreamParser, parseTag, cleanSpeech, numberSteps, TARGETS, ACTIONS };

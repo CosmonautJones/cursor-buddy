@@ -1,7 +1,8 @@
 # Cursor Buddy input helper: reads one JSON command per line on stdin, injects it with SendInput and
 # answers one JSON line. Coordinates are PHYSICAL screen pixels (the caller converts with
 # screen.dipToScreenPoint). Ops: move {x,y} | button {button,down} | click {x,y,button,count}
-# | keys {keys:['ctrl','alt'], down} | fg. Minimal for now; the computer-use task extends it.
+# | type {text} | keys {vks:[...]} (press in order, release in reverse) or {keys:['ctrl','alt'], down}
+# | scroll {x,y,delta} (120 per notch, negative = down) | drag {x1,y1,x2,y2} | fg.
 $ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = [System.Text.Encoding]::UTF8
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -32,7 +33,25 @@ public static class BuddyInput {
     return Mouse(0x0001 | 0x8000 | 0x4000, nx, ny); // MOVE | ABSOLUTE | VIRTUALDESK
   }
   public static uint Key(ushort vk, bool up) {
-    INPUT i = new INPUT(); i.type = 1; i.U.ki.wVk = vk; i.U.ki.dwFlags = up ? 2u : 0u; return Send(i);
+    bool ext = (vk >= 0x21 && vk <= 0x28) || vk == 0x2D || vk == 0x2E || vk == 0x5B; // nav keys, insert, delete, win
+    INPUT i = new INPUT(); i.type = 1; i.U.ki.wVk = vk; i.U.ki.dwFlags = (up ? 2u : 0u) | (ext ? 1u : 0u); return Send(i);
+  }
+  public static uint Wheel(int delta) {
+    INPUT i = new INPUT(); i.type = 0; i.U.mi.dwFlags = 0x0800; i.U.mi.mouseData = unchecked((uint)delta); return Send(i);
+  }
+  // KEYEVENTF_UNICODE down/up per UTF-16 unit, in one SendInput call; newlines and tabs as real keys.
+  public static uint Type(string s) {
+    var list = new System.Collections.Generic.List<INPUT>();
+    foreach (char ch in s) {
+      if (ch == (char)13) continue;
+      for (int up = 0; up < 2; up++) {
+        INPUT i = new INPUT(); i.type = 1;
+        if (ch == (char)10 || ch == (char)9) { i.U.ki.wVk = (ushort)(ch == (char)10 ? 0x0D : 0x09); i.U.ki.dwFlags = up == 1 ? 2u : 0u; }
+        else { i.U.ki.wScan = ch; i.U.ki.dwFlags = 0x0004u | (up == 1 ? 2u : 0u); }
+        list.Add(i);
+      }
+    }
+    return list.Count == 0 ? 0 : SendInput((uint)list.Count, list.ToArray(), Marshal.SizeOf(typeof(INPUT)));
   }
 }
 '@
@@ -53,11 +72,38 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
       'button' { [void][BuddyInput]::Mouse($(if ($c.down) { $b[0] } else { $b[1] }), 0, 0); Reply @{ ok = $true } }
       'click' {
         [void][BuddyInput]::MoveTo([int]$c.x, [int]$c.y)
+        Start-Sleep -Milliseconds 30
         $n = if ($c.count) { [int]$c.count } else { 1 }
         for ($k = 0; $k -lt $n; $k++) { [void][BuddyInput]::Mouse($b[0], 0, 0); [void][BuddyInput]::Mouse($b[1], 0, 0) }
         Reply @{ ok = $true }
       }
+      'type' { [void][BuddyInput]::Type([string]$c.text); Reply @{ ok = $true } }
+      'scroll' {
+        [void][BuddyInput]::MoveTo([int]$c.x, [int]$c.y)
+        Start-Sleep -Milliseconds 30
+        [void][BuddyInput]::Wheel([int]$c.delta)
+        Reply @{ ok = $true }
+      }
+      'drag' {
+        [void][BuddyInput]::MoveTo([int]$c.x1, [int]$c.y1)
+        Start-Sleep -Milliseconds 30
+        [void][BuddyInput]::Mouse($btn.left[0], 0, 0)
+        for ($k = 1; $k -le 12; $k++) {
+          Start-Sleep -Milliseconds 15
+          [void][BuddyInput]::MoveTo([int]($c.x1 + ($c.x2 - $c.x1) * $k / 12), [int]($c.y1 + ($c.y2 - $c.y1) * $k / 12))
+        }
+        Start-Sleep -Milliseconds 30
+        [void][BuddyInput]::Mouse($btn.left[1], 0, 0)
+        Reply @{ ok = $true }
+      }
       'keys' {
+        if ($c.vks) {
+          $codes = @($c.vks | ForEach-Object { [uint16]$_ })
+          foreach ($k in $codes) { [void][BuddyInput]::Key($k, $false) }
+          [array]::Reverse($codes)
+          foreach ($k in $codes) { [void][BuddyInput]::Key($k, $true) }
+          Reply @{ ok = $true }; break
+        }
         $names = @($c.keys); if (-not $c.down) { [array]::Reverse($names) }
         foreach ($k in $names) { [void][BuddyInput]::Key([uint16]$vk[[string]$k], -not $c.down) }
         Reply @{ ok = $true }

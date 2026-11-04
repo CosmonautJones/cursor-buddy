@@ -124,3 +124,80 @@ test('numberSteps numbers targeting visuals in order only when there are two or 
   assert.deepStrictEqual(out[2].marks.map(m => m.step), [3, undefined, 4]);
   assert.strictEqual(segs[0].point.step, undefined); // input untouched
 });
+
+test('parseTag reads action tags', () => {
+  assert.deepStrictEqual(parseTag('[CLICK:120,215:Filter:screen1]'), { kind: 'click', x: 120, y: 215, label: 'Filter', screen: 1 });
+  assert.deepStrictEqual(parseTag('[DOUBLECLICK:5,6:report.pdf:screen2]'), { kind: 'doubleclick', x: 5, y: 6, label: 'report.pdf', screen: 2 });
+  assert.deepStrictEqual(parseTag('[RIGHTCLICK:5,6:file:screen1]'), { kind: 'rightclick', x: 5, y: 6, label: 'file', screen: 1 });
+  assert.deepStrictEqual(parseTag('[SCROLL:400,300,3:screen1]'), { kind: 'scroll', x: 400, y: 300, notches: 3, screen: 1 });
+  assert.deepStrictEqual(parseTag('[SCROLL:400,300,-15:screen2]'), { kind: 'scroll', x: 400, y: 300, notches: -15, screen: 2 });
+  assert.deepStrictEqual(parseTag('[DRAG:1,2,3,4:a to b:screen1]'), { kind: 'drag', x1: 1, y1: 2, x2: 3, y2: 4, label: 'a to b', screen: 1 });
+  assert.deepStrictEqual(parseTag('[KEY:ctrl+s]'), { kind: 'key', keys: 'ctrl+s', vks: [0x11, 0x53] });
+  assert.deepStrictEqual(parseTag('[TYPE:hello: world]'), { kind: 'type', text: 'hello: world' });
+  assert.deepStrictEqual(parseTag('[DONE:Filter set to Open.]'), { kind: 'done', summary: 'Filter set to Open.' });
+});
+
+test('parseTag rejects bad action tags', () => {
+  assert.strictEqual(parseTag('[KEY:ctrl+banana]'), null);
+  assert.strictEqual(parseTag('[SCROLL:1,2,16:screen1]'), null);
+  assert.strictEqual(parseTag('[SCROLL:1,2,0:screen1]'), null);
+  assert.strictEqual(parseTag('[CLICK:12:Save]'), null);
+  assert.strictEqual(parseTag('[DRAG:1,2,3:x]'), null);
+  assert.strictEqual(parseTag('[TYPE:]'), null);
+  assert.strictEqual(parseTag(`[TYPE:${'a'.repeat(501)}]`), null);
+  assert.deepStrictEqual(parseTag(`[TYPE:${'a'.repeat(500)}]`), { kind: 'type', text: 'a'.repeat(500) });
+});
+
+test('TYPE runs to the first unescaped ] and unescapes \]', () => {
+  const out = feed(['Typing it. [TYPE:Héllo {}[\\', ']] and more] Done.']);
+  assert.deepStrictEqual(out.map(s => s.text), ['Typing it.', 'and more] Done.']);
+  assert.deepStrictEqual(out[1].action, { kind: 'type', text: 'Héllo {}[]' });
+  assert.strictEqual(cleanSpeech('a [TYPE:x\\]y] b'), 'a b');
+});
+
+test('an action rides on its segment; only the first counts, later ones are ignored', () => {
+  const p = new StreamParser();
+  const out = [...p.push("I'll click Filter. [CLICK:115,211:Filter:screen1]"), ...p.push(' Then Open. [CLICK:5,6:Open:screen1] [KEY:enter]'), ...p.end()];
+  assert.deepStrictEqual(out[0], seg("I'll click Filter."));
+  assert.deepStrictEqual(out[1].action, { kind: 'click', x: 115, y: 211, label: 'Filter', screen: 1 });
+  assert.strictEqual(out[1].text, 'Then Open.');
+  assert.ok(out.slice(2).every(s => !s.action));
+  assert.deepStrictEqual(p.ignored.map(a => a.kind), ['click', 'key']);
+  assert.strictEqual(p.action.label, 'Filter');
+});
+
+test('a trailing action becomes its own silent segment; DONE is recorded, never spoken', () => {
+  const out = feed(["I'll press save. [KEY:ctrl+s]"]);
+  assert.deepStrictEqual(out[1], { text: '', point: null, marks: [], action: { kind: 'key', keys: 'ctrl+s', vks: [0x11, 0x53] } });
+  const p = new StreamParser();
+  const segs = [...p.push('All set. [DONE:Filter is now Open.]'), ...p.end()];
+  assert.deepStrictEqual(segs.map(s => s.text), ['All set.']);
+  assert.strictEqual(p.done, 'Filter is now Open.');
+  assert.strictEqual(p.action, null);
+});
+
+test('a known tag that fails to parse is dropped, not read aloud', () => {
+  assert.deepStrictEqual(feed(['Pressing it. [KEY:ctrl+banana] Ok.']).map(s => s.text), ['Pressing it.', 'Ok.']);
+});
+
+test('cleanSpeech strips every action tag', () => {
+  assert.strictEqual(cleanSpeech('a [CLICK:1,2:x:screen1] b [DOUBLECLICK:1,2] c [RIGHTCLICK:1,2] d [TYPE:hi] e [KEY:enter] f [SCROLL:1,2,3] g [DRAG:1,2,3,4] h [DONE:ok]'), 'a b c d e f g h');
+});
+
+test('buildUserText starts with the MODE line; act mode passes the goal text through', () => {
+  assert.match(buildUserText('hi', [], []), /^MODE: answer\n/);
+  const t = buildUserText('Goal (what the user asked): "x"', [], [{ width: 10, height: 10 }], 'act');
+  assert.match(t, /^MODE: act\n/);
+  assert.match(t, /\n\nGoal \(what the user asked\): "x"$/);
+  assert.doesNotMatch(t, /The user just said/);
+});
+
+test('SYSTEM_PROMPT has the action ladder and rules', () => {
+  assert.match(SYSTEM_PROMPT, /Never claim an action happened until a later turn shows its result\./);
+  assert.doesNotMatch(SYSTEM_PROMPT, /Never claim you clicked/);
+  assert.match(SYSTEM_PROMPT, /Act only when the user asks you to do it/);
+  assert.match(SYSTEM_PROMPT, /at most ONE action tag per answer/);
+  assert.match(SYSTEM_PROMPT, /Never type passwords, card numbers or other secrets, and never make payments/);
+  assert.match(SYSTEM_PROMPT, /\[DONE:short summary\]/);
+  assert.match(SYSTEM_PROMPT, /Write \\\] for a literal \]/);
+});

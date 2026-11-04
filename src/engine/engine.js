@@ -149,7 +149,7 @@ function schedule() {
     const item = queue.shift();
     const startAt = Math.max(out.currentTime + 0.02, nextStart);
     const myGen = gen;
-    const fireStart = () => { if (myGen === gen) buddy.send('seg-start', { point: item.point, marks: item.marks, text: item.text, turn: item.turn }); };
+    const fireStart = () => { if (myGen === gen) buddy.send('seg-start', { point: item.point, marks: item.marks, action: item.action, text: item.text, turn: item.turn }); };
     if (!item.pcm.length) { // tags only (or a failed synth): still counts until its marks fire
       playing++;
       setTimeout(() => { fireStart(); if (myGen !== gen) return; playing--; maybeDone(); }, Math.max(0, (startAt - out.currentTime) * 1000));

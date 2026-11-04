@@ -77,5 +77,15 @@ app.whenReady().then(async () => {
   await win.webContents.executeJavaScript(`fire('state',{mode:'speaking'}); fire('caption',{role:'user',text:'where do I export this?'}); ${said.map(t => `fire('caption',{role:'buddy',text:${JSON.stringify(t)},append:true});`).join('')}`);
   await new Promise(r => setTimeout(r, 1500));
   await capture(win, 'captions-preview.png');
+
+  // Proposed actions (ghost cursor, dashed ring, pill): click, drag, scroll and typing by the buddy.
+  const ghosts = [['click', { kind: 'click', label: 'click All statuses', x: 115, y: 211 }], ['drag', { kind: 'drag', label: 'drag WO-1044 to Open', x: 122, y: 450, x2: 122, y2: 330 }],
+    ['scroll', { kind: 'scroll', label: 'scroll down 3', x: 300, y: 400, notches: 3 }], ['type', { kind: 'type', label: "type 'Replace bearing'" }]];
+  for (const [name, g] of ghosts) {
+    await win.loadFile(path.join(__dirname, 'preview.html'));
+    await win.webContents.executeJavaScript(`fire('cursor',{x:640,y:300}); fire('state',{mode:'idle'}); fire('action-pending', ${JSON.stringify(g)});`);
+    await new Promise(r => setTimeout(r, 2000));
+    await capture(win, `action-${name}-preview.png`);
+  }
   app.quit();
 });

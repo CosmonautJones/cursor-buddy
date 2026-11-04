@@ -1,0 +1,115 @@
+// Computer use: key parsing, coordinate mapping, labels, spoken replies and the act loop. Pure, unit tested.
+
+// Virtual-key codes for the names the prompt allows in [KEY:...].
+const VK = {
+  ctrl: 0x11, control: 0x11, alt: 0x12, shift: 0x10, win: 0x5B,
+  enter: 0x0D, return: 0x0D, esc: 0x1B, escape: 0x1B, tab: 0x09, space: 0x20, backspace: 0x08, delete: 0x2E, del: 0x2E,
+  up: 0x26, down: 0x28, left: 0x25, right: 0x27, home: 0x24, end: 0x23, pageup: 0x21, pagedown: 0x22,
+};
+for (let i = 1; i <= 12; i++) VK[`f${i}`] = 0x6F + i;
+for (let c = 65; c <= 90; c++) VK[String.fromCharCode(c + 32)] = c;
+for (let d = 0; d <= 9; d++) VK[String(d)] = 0x30 + d;
+const NICE = { ctrl: 'Ctrl', control: 'Ctrl', alt: 'Alt', shift: 'Shift', win: 'Win', esc: 'Esc', escape: 'Esc', pageup: 'PageUp', pagedown: 'PageDown', del: 'Delete' };
+
+// 'ctrl+shift+s' -> [0x11, 0x10, 0x53]; any unknown name (or more than 4 keys) -> null.
+function parseKeys(text) {
+  const names = String(text || '').toLowerCase().split('+').map(s => s.trim());
+  if (!names.length || names.length > 4 || names.some(n => !(n in VK))) return null;
+  return names.map(n => VK[n]);
+}
+const keysLabel = text => String(text).toLowerCase().split('+').map(s => s.trim())
+  .map(n => NICE[n] || (n.length === 1 ? n.toUpperCase() : n[0].toUpperCase() + n.slice(1))).join('+');
+
+const POINTED = new Set(['click', 'doubleclick', 'rightclick', 'scroll', 'drag']);
+
+// Screenshot px -> overlay-local DIP (mapPoint without the clamp) -> absolute DIP -> physical px via
+// Electron's screen.dipToScreenPoint. Drags also get `to`. Null for keyboard actions or off-image points.
+function actionPoint(action, screens, dipToScreenPoint) {
+  if (!POINTED.has(action.kind)) return null;
+  const shot = screens[(action.screen || 1) - 1] || screens[0];
+  if (!shot) return null;
+  const b = shot.display.bounds;
+  const map = (x, y) => {
+    if (!(x >= 0 && y >= 0 && x <= shot.width && y <= shot.height)) return null;
+    const local = { displayId: shot.display.id, x: x * b.width / shot.width, y: y * b.height / shot.height };
+    const p = dipToScreenPoint({ x: Math.round(b.x + local.x), y: Math.round(b.y + local.y) });
+    return { local, physical: { x: Math.round(p.x), y: Math.round(p.y) } };
+  };
+  if (action.kind !== 'drag') return map(action.x, action.y);
+  const from = map(action.x1, action.y1), to = map(action.x2, action.y2);
+  return from && to ? { ...from, to } : null;
+}
+
+// What the ghost pill and the log say: 'click Save', "type 'hello'", 'press Ctrl+S', 'scroll down 3'.
+function actionLabel(a) {
+  const what = a.label || 'here';
+  switch (a.kind) {
+    case 'click': return `click ${what}`;
+    case 'doubleclick': return `double-click ${what}`;
+    case 'rightclick': return `right-click ${what}`;
+    case 'type': return `type '${a.text.length > 40 ? `${a.text.slice(0, 40)}…` : a.text}'`;
+    case 'key': return `press ${keysLabel(a.keys)}`;
+    case 'scroll': return `scroll ${a.notches < 0 ? 'up' : 'down'} ${Math.abs(a.notches)}`;
+    case 'drag': return a.label ? `drag ${a.label}` : 'drag';
+    default: return a.kind;
+  }
+}
+
+// A spoken answer to "shall I?": the earliest yes- or no-word decides; long utterances are new requests.
+const APPROVE = /\b(yes|yeah|yep|yup|do it|go ahead|go for it|ok|okay|sure|confirm|approve|please do)\b/;
+const REJECT = /\b(no|nope|stop|cancel|don'?t|wait|abort|never mind)\b/;
+function classifyReply(text) {
+  const t = String(text || '').toLowerCase().replace(/[’]/g, "'").replace(/[^a-z' ]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!t || t.split(' ').length > 6) return 'other';
+  const a = APPROVE.exec(t), r = REJECT.exec(t);
+  if (a && (!r || a.index < r.index)) return 'approve';
+  return r ? 'reject' : 'other';
+}
+
+// The multi-step act loop. idle -> proposed -> awaiting -> executing -> settling -> observing ->
+// proposed ... -> done | aborted | capped. dispatch() returns false for an event the state ignores.
+const TERMINAL = new Set(['idle', 'done', 'aborted', 'capped']);
+const MOVES = {
+  propose: ['idle', 'done', 'aborted', 'capped', 'observing'],
+  spoken: ['proposed'], approve: ['awaiting'], reject: ['proposed', 'awaiting'],
+  executed: ['executing'], settled: ['settling'], finish: ['observing'], noAction: ['observing'],
+};
+function createActLoop({ maxSteps = 10 } = {}) {
+  let state = 'idle', action = null, goal = '', steps = [];
+  const loop = {
+    get state() { return state; }, get action() { return action; }, get goal() { return goal; },
+    get steps() { return steps.slice(); }, maxSteps,
+    active: () => !TERMINAL.has(state),
+    dispatch(type, data = {}) {
+      if (type === 'abort') { if (TERMINAL.has(state)) return false; state = 'aborted'; action = null; return true; }
+      if (!MOVES[type]?.includes(state)) return false;
+      switch (type) {
+        case 'propose':
+          if (state !== 'observing') { goal = data.goal || ''; steps = []; }
+          action = data.action; state = 'proposed'; break;
+        case 'spoken': state = 'awaiting'; break;
+        case 'approve': state = 'executing'; break;
+        case 'reject': state = 'aborted'; action = null; break;
+        case 'executed':
+          steps.push({ label: action?.label || '', result: data.result || 'done' });
+          action = null; state = steps.length >= maxSteps ? 'capped' : 'settling'; break;
+        case 'settled': state = 'observing'; break;
+        case 'finish': case 'noAction': state = 'done'; break;
+      }
+      return true;
+    },
+  };
+  return loop;
+}
+
+// The user text of a MODE: act turn: the goal, what was done so far and where we are.
+function actGoalText(goal, steps, maxSteps) {
+  return [
+    `Goal (what the user asked): "${goal}"`,
+    'Steps already done (each was approved and executed):',
+    ...(steps.length ? steps.map((s, i) => `${i + 1}. ${s.label}: ${s.result}`) : ['(none yet)']),
+    `Next is step ${steps.length + 1} of ${maxSteps}. Look at the fresh screenshots: if the goal is reached (or cannot be reached), answer with [DONE:short summary]; otherwise one short sentence and exactly one action tag for the next step.`,
+  ].join('\n');
+}
+
+module.exports = { parseKeys, keysLabel, actionPoint, actionLabel, classifyReply, createActLoop, actGoalText, VK };

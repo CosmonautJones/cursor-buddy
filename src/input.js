@@ -1,0 +1,82 @@
+// Mouse and keyboard injection through the persistent PowerShell SendInput helper (src/input/helper.ps1).
+// Started lazily on the first command, one command in flight at a time (5 s timeout each), killed after
+// 60 s idle or on stop(), respawned once if it crashes. Coordinates are physical screen pixels.
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+
+const HELPER = path.join(__dirname, 'input', 'helper.ps1').replace('app.asar', 'app.asar.unpacked');
+
+function createInput({ log = () => {}, timeoutMs = 5000, idleMs = 60_000, helper = HELPER } = {}) {
+  let proc = null, ready = null, waiter = null, idleTimer = null, crashes = 0, chain = Promise.resolve();
+
+  function start() {
+    if (ready) return ready;
+    if (crashes > 1) return Promise.reject(new Error('input helper keeps crashing'));
+    const t0 = Date.now();
+    const p = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', helper], { windowsHide: true });
+    proc = p;
+    let buf = '';
+    p.stdout.setEncoding('utf8');
+    p.stdout.on('data', d => {
+      buf += d; let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+        if (!line) continue;
+        let msg; try { msg = JSON.parse(line); } catch { log(`input helper: ${line}`); continue; }
+        const w = waiter; waiter = null; w?.(msg);
+      }
+    });
+    p.stderr.on('data', d => log(`input helper stderr: ${String(d).trim()}`));
+    p.stdin.on('error', () => {});
+    const gone = why => {
+      if (proc !== p) return;
+      proc = null; ready = null;
+      const w = waiter; waiter = null; w?.({ ok: false, error: `input helper ${why}` });
+    };
+    p.on('error', err => { crashes++; gone(`failed: ${err.message}`); });
+    p.on('exit', code => { if (proc === p) { crashes++; log(`input helper exited (${code})`); } gone(`exited (${code})`); });
+    ready = new Promise((resolve, reject) => {
+      const t = setTimeout(() => { reject(new Error('input helper did not start')); kill(); }, 15_000);
+      waiter = msg => { clearTimeout(t); if (msg.ready) { log(`input helper ready in ${Date.now() - t0}ms`); resolve(); } else reject(new Error(msg.error || 'input helper failed')); };
+    });
+    ready.catch(() => {});
+    return ready;
+  }
+
+  function kill() {
+    clearTimeout(idleTimer);
+    const p = proc; proc = null; ready = null;
+    if (p) { try { p.stdin.end(); p.kill(); } catch {} }
+  }
+
+  async function run(cmd) {
+    await start();
+    const p = proc;
+    const reply = await new Promise(resolve => {
+      const t = setTimeout(() => { if (proc === p) waiter = null; resolve({ ok: false, error: `input helper timed out on ${cmd.op}` }); kill(); }, timeoutMs);
+      waiter = msg => { clearTimeout(t); resolve(msg); };
+      p.stdin.write(JSON.stringify(cmd) + '\n');
+    });
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => { log('input helper idle, stopping'); kill(); }, idleMs);
+    if (reply.ok === false) throw new Error(reply.error || `${cmd.op} failed`);
+    return reply;
+  }
+
+  // Commands queue up behind each other; a failed one doesn't block the next.
+  const send = cmd => { const r = chain.then(() => run(cmd)); chain = r.catch(() => {}); return r; };
+
+  return {
+    send,
+    click: ({ x, y, button = 'left', count = 1 }) => send({ op: 'click', x, y, button, count }),
+    type: text => send({ op: 'type', text }),
+    keys: vks => send({ op: 'keys', vks }),
+    scroll: ({ x, y, delta }) => send({ op: 'scroll', x, y, delta }),
+    drag: ({ x1, y1, x2, y2 }) => send({ op: 'drag', x1, y1, x2, y2 }),
+    fg: () => send({ op: 'fg' }).then(r => r.hwnd),
+    stop: kill,
+    get running() { return !!proc; },
+  };
+}
+
+module.exports = { createInput, HELPER };

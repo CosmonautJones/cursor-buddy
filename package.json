@@ -33,7 +33,8 @@
       "!node_modules/@img/**"
     ],
     "asarUnpack": [
-      "node_modules/uiohook-napi/**"
+      "node_modules/uiohook-napi/**",
+      "src/input/helper.ps1"
     ],
     "directories": {
       "output": "dist"
