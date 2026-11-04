@@ -204,10 +204,10 @@ test('SYSTEM_PROMPT has the action ladder and rules', () => {
 
 test('TASK: title|instructions, escapes, and bad input', () => {
   assert.deepStrictEqual(parseTag('[TASK:rename photos|Prefix every .jpg in this folder with 2024_ using a script.]'),
-    { kind: 'task', title: 'rename photos', instructions: 'Prefix every .jpg in this folder with 2024_ using a script.' });
+    { kind: 'task', title: 'rename photos', instructions: 'Prefix every .jpg in this folder with 2024_ using a script.', tier: 'standard' });
   assert.deepStrictEqual(parseTag('[TASK:fix tests|Run npm test: fix a[0\\] and the a|b case.]'),
-    { kind: 'task', title: 'fix tests', instructions: 'Run npm test: fix a[0] and the a|b case.' });
-  assert.deepStrictEqual(parseTag('[TASK:run npm test]'), { kind: 'task', title: 'run npm test', instructions: 'run npm test' });
+    { kind: 'task', title: 'fix tests', instructions: 'Run npm test: fix a[0] and the a|b case.', tier: 'standard' });
+  assert.deepStrictEqual(parseTag('[TASK:run npm test]'), { kind: 'task', title: 'run npm test', instructions: 'run npm test', tier: 'standard' });
   assert.strictEqual(parseTag('[TASK:|do it]'), null);
   assert.strictEqual(parseTag('[TASK:x|]'), null);
   assert.strictEqual(parseTag(`[TASK:${'t'.repeat(81)}|x]`), null);
@@ -222,7 +222,7 @@ test('TASK is the answer\'s one action, even when long instructions stream in pi
   assert.strictEqual(out[0].text, "I'll hand the cleanup to an agent.");
   const withAction = out.filter(s => s.action);
   assert.strictEqual(withAction.length, 1);
-  assert.deepStrictEqual(withAction[0].action, { kind: 'task', title: 'clean csvs', instructions: long });
+  assert.deepStrictEqual(withAction[0].action, { kind: 'task', title: 'clean csvs', instructions: long, tier: 'standard' });
   assert.deepStrictEqual(p.ignored.map(a => a.kind), ['click']);
   const q = new StreamParser();
   [...q.push('Clicking. [CLICK:1,2:x:screen1] And [TASK:a|b]'), ...q.end()];
@@ -330,7 +330,7 @@ test('the risk flag ! after an action tag name sets risky', () => {
   assert.deepStrictEqual(parseTag('[CLICK!:10,20:Send:screen1]'), { kind: 'click', x: 10, y: 20, label: 'Send', screen: 1, risky: true });
   assert.deepStrictEqual(parseTag('[KEY!:ctrl+enter]'), { kind: 'key', keys: 'ctrl+enter', vks: [0x11, 0x0D], risky: true });
   assert.deepStrictEqual(parseTag('[TYPE!:yes delete it]'), { kind: 'type', text: 'yes delete it', risky: true });
-  assert.deepStrictEqual(parseTag('[TASK!:wipe logs|delete the logs folder]'), { kind: 'task', title: 'wipe logs', instructions: 'delete the logs folder', risky: true });
+  assert.deepStrictEqual(parseTag('[TASK!:wipe logs|delete the logs folder]'), { kind: 'task', title: 'wipe logs', instructions: 'delete the logs folder', tier: 'standard', risky: true });
   assert.strictEqual(parseTag('[DRAG ! :1,2,3,4:x]').risky, true);
   assert.strictEqual(parseTag('[SCROLL!:1,2,3]').risky, true);
   assert.ok(!('risky' in parseTag('[CLICK:10,20:Save]')));
@@ -372,7 +372,7 @@ test('Dev mode: up to maxTasks TASK tags ride together on the last segment; othe
 
   const one = new StreamParser({ maxTasks: 3 }); // a single TASK in Dev mode is a plain task action
   const o = [...one.push('Handing off. [TASK:a|b]'), ...one.end()];
-  assert.deepStrictEqual(o.find(s => s.action).action, { kind: 'task', title: 'a', instructions: 'b' });
+  assert.deepStrictEqual(o.find(s => s.action).action, { kind: 'task', title: 'a', instructions: 'b', tier: 'standard' });
 
   const mixed = new StreamParser({ maxTasks: 3 }); // a screen action first: TASKs are extra actions
   [...mixed.push('Clicking. [CLICK:1,2:x:screen1] [TASK:a|b]'), ...mixed.end()];
@@ -460,4 +460,46 @@ test('recallText and MODE: recall pass the notes through; SYSTEM_PROMPT explains
   assert.match(SYSTEM_PROMPT, /MODE: recall/);
   assert.match(SUMMARIZE_HINT, /2-4 spoken sentences; point at the most important part/);
   assert.match(REPLY_HINT, /\[DRAFT:/);
+});
+
+test('[DEEP] and [DEEP:why]: a deep tag, never spoken', () => {
+  assert.deepStrictEqual(parseTag('[DEEP]'), { kind: 'deep', why: '' });
+  assert.deepStrictEqual(parseTag('[deep: code on screen ]'), { kind: 'deep', why: 'code on screen' });
+  assert.strictEqual(cleanSpeech('Let me think. [DEEP] [DEEP:math]'), 'Let me think.');
+});
+
+test('StreamParser with deep on: the bridge is emitted, then nothing; parser.deep holds the why', () => {
+  const p = new StreamParser({ deep: true });
+  const out = [...p.push('Good one, give me a sec'), ...p.push('ond. [DE'), ...p.push('EP:debugging] Actually the answer is'), ...p.push(' 42.')];
+  assert.deepStrictEqual(out.map(s => s.text), ['Good one, give me a second.']);
+  assert.deepStrictEqual(p.deep, { why: 'debugging' });
+  assert.deepStrictEqual(p.end(), []);
+  const bare = new StreamParser({ deep: true });
+  const segs = [...bare.push('Hmm, let me look at this [DEEP]'), ...bare.end()];
+  assert.deepStrictEqual(segs.map(s => s.text), ['Hmm, let me look at this']);
+  assert.deepStrictEqual(bare.deep, { why: '' });
+});
+
+test('StreamParser with deep off (default): [DEEP] is dropped and the answer goes on', () => {
+  const p = new StreamParser();
+  const out = [...p.push('Sure thing. [DEEP] It is 4.'), ...p.end()];
+  assert.deepStrictEqual(out.map(s => s.text), ['Sure thing.', 'It is 4.']);
+  assert.strictEqual(p.deep, null);
+});
+
+test('TASK tier prefix: quick, standard, deep; none is standard; the risk flag still works', () => {
+  assert.deepStrictEqual(parseTag('[TASK:deep:Refactor parser|Split parse() into modules.]'), { kind: 'task', title: 'Refactor parser', instructions: 'Split parse() into modules.', tier: 'deep' });
+  assert.deepStrictEqual(parseTag('[TASK!:quick:Wipe logs|Delete logs/.]'), { kind: 'task', title: 'Wipe logs', instructions: 'Delete logs/.', tier: 'quick', risky: true });
+  assert.strictEqual(parseTag('[TASK: Standard : fix lint|Run eslint --fix.]').tier, 'standard');
+  assert.deepStrictEqual(parseTag('[TASK:Deep clean folder|Remove temp files.]'), { kind: 'task', title: 'Deep clean folder', instructions: 'Remove temp files.', tier: 'standard' });
+  assert.strictEqual(parseTag('[TASK:deep:|x]'), null);
+});
+
+test('buildUserText: DEEP on/off and ESCALATED on the MODE line', () => {
+  assert.strictEqual(buildUserText('hi', [], [], 'answer', null, { access: 'auto', deep: 'on' }).split('\n')[0], 'MODE: answer · ACCESS: auto · DEEP: on');
+  assert.strictEqual(buildUserText('hi', [], [], 'act', null, { access: 'auto', deep: 'off' }).split('\n')[0], 'MODE: act · ACCESS: auto · DEEP: off');
+  assert.strictEqual(buildUserText('hi', [], [], 'answer', null, { access: 'ask', deep: 'on', escalated: true }).split('\n')[0], 'MODE: answer · ACCESS: ask · DEEP: off · ESCALATED: yes');
+  assert.strictEqual(buildUserText('hi', [], []).split('\n')[0], 'MODE: answer · ACCESS: ask');
+  assert.match(SYSTEM_PROMPT, /\[DEEP\]/);
+  assert.match(SYSTEM_PROMPT, /\[TASK:deep:/);
 });

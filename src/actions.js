@@ -59,7 +59,7 @@ function actionLabel(a) {
     }
     case 'task': {
       const where = a.folder ? ` · in ${a.folder.replace(/[\\/]+$/, '').split(/[\\/]/).pop()}` : '';
-      return a.batch ? `start ${a.batch.length} agents: ${a.batch.map(t => t.title).join(', ')}${where}` : `start agent: ${a.title}${where}`;
+      return a.batch ? `start ${a.batch.length} agents: ${a.batch.map(t => t.title).join(', ')}${where}` : `start agent: ${a.title}${a.tier === 'deep' ? ' · deep' : ''}${where}`;
     }
     case 'plan': return `run plan: ${a.title || 'this task'} (${a.steps.length} step${a.steps.length === 1 ? '' : 's'})`;
     case 'level': return `switch to ${a.name}`;
@@ -88,6 +88,8 @@ function classifyReply(text) {
 // proposed ... -> done | aborted | capped. dispatch() returns false for an event the state ignores.
 // Approving a 'plan' action (Ask once per task) stores it as loop.plan instead of counting as a step;
 // lastStep is the plan step ([STEP:k/n]) of the last executed action. 'level' (a switch to Autopilot) is not a step either.
+// escalateNext: main sets it after a failed or re-planned step so the next MODE: act turn goes to the thinker; a new
+// loop clears it.
 const META = new Set(['plan', 'level']);
 const TERMINAL = new Set(['idle', 'done', 'aborted', 'capped']);
 const MOVES = {
@@ -100,13 +102,13 @@ function createActLoop({ maxSteps = 10 } = {}) {
   const loop = {
     get state() { return state; }, get action() { return action; }, get goal() { return goal; },
     get steps() { return steps.slice(); }, maxSteps, get plan() { return plan; }, get lastStep() { return lastStep; },
-    active: () => !TERMINAL.has(state),
+    active: () => !TERMINAL.has(state), escalateNext: false,
     dispatch(type, data = {}) {
       if (type === 'abort') { if (TERMINAL.has(state)) return false; state = 'aborted'; action = null; return true; }
       if (!MOVES[type]?.includes(state)) return false;
       switch (type) {
         case 'propose':
-          if (state !== 'observing') { goal = data.goal || ''; steps = []; plan = null; lastStep = 0; }
+          if (state !== 'observing') { goal = data.goal || ''; steps = []; plan = null; lastStep = 0; loop.escalateNext = false; }
           action = data.action; state = 'proposed'; break;
         case 'spoken': state = 'awaiting'; break;
         case 'approve': state = 'executing'; break;

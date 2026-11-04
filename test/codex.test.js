@@ -64,3 +64,40 @@ test('userMcpOff: every MCP server table in the user config is switched off, sub
   assert.deepStrictEqual(userMcpOff(cfg), { node_repl: { enabled: false }, 'my server': { enabled: false }, kali: { enabled: false } });
   assert.deepStrictEqual(userMcpOff(''), {});
 });
+
+test('ask: per-call model, effort and serviceTier override the talk brain; the result names the model', async () => {
+  const { b, starts } = fakeBrain();
+  b.ready = Promise.resolve();
+  const turns = [];
+  const base = b.request;
+  b.request = (method, params) => method === 'turn/start' ? (turns.push(params), Promise.resolve({ turn: { id: `u${turns.length}` } })) : base(method, params);
+  const line = (method, params) => b._onLine(JSON.stringify({ method, params: { threadId: b.active.threadId, ...params } }));
+  const p1 = b.ask({ text: 'q', images: [], onDelta: () => {}, model: 'gpt-6.1-sol', effort: 'medium', serviceTier: null });
+  await new Promise(r => setImmediate(r));
+  line('item/agentMessage/delta', { delta: 'Hi.' });
+  line('turn/completed', { turn: { status: 'completed' } });
+  const r1 = await p1;
+  assert.deepStrictEqual([turns[0].model, turns[0].effort, 'serviceTier' in turns[0]], ['gpt-6.1-sol', 'medium', false]);
+  assert.strictEqual(r1.model, 'gpt-6.1-sol');
+  const p2 = b.ask({ text: 'q', images: [], onDelta: () => {} });
+  await new Promise(r => setImmediate(r));
+  assert.deepStrictEqual([turns[1].model, turns[1].effort, turns[1].serviceTier], ['gpt-6-luna', 'low', 'priority']);
+  line('item/agentMessage/delta', { delta: 'Let me think. [DEEP]' });
+  await b.interrupt();
+  const r2 = await p2;
+  assert.deepStrictEqual([r2.status, r2.model, typeof r2.firstDeltaMs, typeof r2.totalMs], ['interrupted', 'gpt-6-luna', 'number', 'number']);
+  assert.ok(starts.length >= 2);
+});
+
+test('talk brain: the user model is checked against the catalog, the Fast tier only when listed', () => {
+  const { normCatalog } = require('../src/brains');
+  const { b } = fakeBrain();
+  b.catalog = normCatalog([{ id: 'gpt-6.1-sol', isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: 'low' }], serviceTiers: [{ id: 'priority' }] },
+    { id: 'gpt-6-luna', supportedReasoningEfforts: [{ reasoningEffort: 'low' }], serviceTiers: [] }]);
+  b.setModel('gpt-9-gone');
+  assert.deepStrictEqual([b.model, b.effort, b.serviceTier], ['gpt-6-luna', 'low', null]); // luna lists no tier here
+  b.setModel('gpt-6.1-sol');
+  assert.deepStrictEqual([b.model, b.serviceTier], ['gpt-6.1-sol', 'priority']);
+  b.setFast(false);
+  assert.strictEqual(b.serviceTier, null);
+});

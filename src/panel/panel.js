@@ -39,6 +39,7 @@ function renderStatus() {
   $('mascot-face').textContent = problem ? '(×_×)' : waiting.length ? '(◔_◔)' : '(•‿•)';
   $('mascot').classList.toggle('bad', problem);
   fillSelect($('model'), status.models || [], settings.model);
+  renderBrains();
   // The vault in use (the setting, or the auto-detected default), or why there is none.
   const vaultText = !settings.vaultMemory ? 'off' : status.vault || (settings.vaultPath ? `not found: ${settings.vaultPath}` : 'not found');
   $('vault-path').textContent = vaultText; $('vault-path').title = status.vault || settings.vaultPath || '';
@@ -47,8 +48,20 @@ function renderStatus() {
   fillSelect($('voice'), status.voices || [], settings.voice, v => VOICE_NAMES[v] ? `${VOICE_NAMES[v]} (${v})` : v);
 }
 
+// Brains: each role is Automatic (the model Buddy picked from your plan, in brackets) or one of the plan's models.
+const BRAIN_SELECTS = { thinkModel: 'think', agentQuickModel: 'quick', agentStandardModel: 'standard', agentDeepModel: 'deep' };
+function renderBrains() {
+  const b = status.brains || {};
+  for (const [key, role] of Object.entries(BRAIN_SELECTS)) {
+    fillSelect($(key), ['', ...(status.models || [])], settings[key] || '', v => v || (b[role] ? `Automatic (${b[role]})` : 'Automatic'));
+  }
+  $('thinkModel').disabled = !settings.thinkDeeper;
+  $('brains-note').textContent = settings.thinkDeeper && b.talk && b.think && b.talk === b.think
+    ? 'Think deeper needs a different model than Talk.' : 'Deeper models use more of your ChatGPT plan.';
+}
+
 function renderSettings() {
-  for (const k of ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'agentNetwork', 'vaultMemory']) $(k).checked = !!settings[k];
+  for (const k of ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'agentNetwork', 'vaultMemory', 'thinkDeeper']) $(k).checked = !!settings[k];
   $('access').value = settings.access; $('access').dataset.level = settings.access;
   $('access-note').textContent = ACCESS_NOTES[settings.access] || '';
   $('mode').value = settings.mode;
@@ -83,9 +96,13 @@ function taskItem(t) {
   const head = el('div', 'head');
   head.append(el('span', `chip ${t.status}`, t.status), Object.assign(el('span', 'title', t.title), { title: t.title }), el('span', 'time muted', t.startedAt ? elapsed(t) : ''));
   const ended = !['queued', 'running'].includes(t.status);
+  const brainTag = t.model ? `${t.tier || 'standard'} · ${t.model}` : t.tier && t.tier !== 'standard' ? t.tier : '';
   const meta = [folderName(t.folder), t.filesChanged ? `${t.filesChanged} file${t.filesChanged === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ');
   li.append(head);
-  if (!(ended && expanded.has(t.id))) li.append(Object.assign(el('div', 'last', t.status === 'done' && t.summary ? t.summary : t.last), { title: t.folder })); // expanded: the detail shows it in full
+  const row = el('div', 'last-row'); // the last line (expanded: the detail shows it in full) and the brain it runs on
+  if (!(ended && expanded.has(t.id))) row.append(Object.assign(el('span', 'last', t.status === 'done' && t.summary ? t.summary : t.last), { title: t.folder }));
+  if (brainTag) row.append(Object.assign(el('span', 'brain', brainTag), { title: t.model ? `${t.tier || 'standard'} tier, runs on ${t.model}` : `${t.tier} tier` }));
+  if (row.childNodes.length) li.append(row);
   const acts = el('div', 'acts');
   acts.append(el('span', 'meta', meta));
   if (!ended) acts.append(taskButton('Cancel', () => buddy.invoke('agents:cancel', t.id)));
@@ -205,6 +222,11 @@ function renderInsights(a) {
   stacked('ins-lessons', lsParts, stepTotal ? `${passRate}% of ${stepTotal} steps passed` : 'none');
   $('ins-lessons-legend').innerHTML = legend(lsParts);
   $('ins-lessons-sum').textContent = stepTotal ? `${passRate}% pass · ${stepTotal} steps` : 'no lessons yet';
+  // Brains: turns and first-audio p50 per model, how often talk handed off, agent runs per tier.
+  const br = a.brains || { models: [], tiers: {} }, topTurns = br.models[0]?.turns || 1;
+  $('ins-brains').innerHTML = br.models.length ? br.models.map(m => `<li><span class="name" title="${esc(m.name)}">${esc(m.name)}</span><span class="meter"><i style="width:${Math.round(m.turns / topTurns * 100)}%"></i></span><span class="n">${m.turns} · ${secs(m.p50)}</span></li>`).join('') : '<li class="muted">none yet</li>';
+  const tierRuns = ['quick', 'standard', 'deep'].filter(k => br.tiers?.[k]).map(k => `${br.tiers[k]} ${k}`).join(', ');
+  $('ins-brains-sum').textContent = [br.escalationRate != null && `${Math.round(br.escalationRate * 100)}% thought deeper`, tierRuns && `agents ${tierRuns}`].filter(Boolean).join(' · ');
   // Rankings.
   const top1 = a.categories[0]?.count || 1;
   $('ins-cats').innerHTML = a.categories.length ? a.categories.map(c => `<li><span class="name">${esc(c.name)}</span><span class="meter"><i style="width:${Math.round(c.count / top1 * 100)}%"></i></span><span class="n">${c.count}</span></li>`).join('') : '<li class="muted">none yet</li>';
@@ -247,7 +269,8 @@ $('model').onchange = e => save({ model: e.target.value });
 $('voice').onchange = e => save({ voice: e.target.value });
 $('speed').oninput = e => { $('speed-val').textContent = `${Number(e.target.value).toFixed(2)}x`; };
 $('speed').onchange = e => save({ speed: Number(e.target.value) });
-for (const k of ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'agentNetwork', 'vaultMemory']) $(k).onchange = e => save({ [k]: e.target.checked });
+for (const k of ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'agentNetwork', 'vaultMemory', 'thinkDeeper']) $(k).onchange = e => save({ [k]: e.target.checked });
+for (const k of Object.keys(BRAIN_SELECTS)) $(k).onchange = e => save({ [k]: e.target.value });
 $('access').onchange = e => save({ access: e.target.value });
 $('mode').onchange = e => save({ mode: e.target.value });
 $('buddyStyle').onchange = e => save({ buddyStyle: e.target.value });

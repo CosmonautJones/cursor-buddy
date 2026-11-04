@@ -12,7 +12,9 @@ const { findCodex } = require('./codex');
 
 // The measured safe flag set (docs/SPEC.md 7.2/7.6). --ignore-user-config is mandatory: with the user's
 // own config loaded the agent escaped the sandbox through an MCP tool. The prompt goes on stdin ('-').
-function buildExecArgs({ folder, network = false }) {
+// model + effort (both or neither, from brains.pick): -m and the model_reasoning_effort config key; without them
+// the plan's default model runs. Never a service tier: agents are background work.
+function buildExecArgs({ folder, network = false, model = '', effort = '' }) {
   return [
     'exec', '--json', '--skip-git-repo-check', '--ephemeral', '--ignore-user-config', '--ignore-rules',
     '-s', 'workspace-write', '-C', folder,
@@ -22,7 +24,9 @@ function buildExecArgs({ folder, network = false }) {
     '-c', 'web_search="disabled"', '-c', 'history.persistence="none"',
     // workspace-write also opens %TEMP% and /tmp by default; keep the agent to the chosen folder only.
     '-c', 'sandbox_workspace_write.exclude_tmpdir_env_var=true', '-c', 'sandbox_workspace_write.exclude_slash_tmp=true',
-    '-c', 'allow_login_shell=false', '-', // no login shell: the agent's PowerShell skips the user's profile
+    '-c', 'allow_login_shell=false', // no login shell: the agent's PowerShell skips the user's profile
+    ...(model && effort ? ['-m', model, '-c', `model_reasoning_effort=${JSON.stringify(effort)}`] : []),
+    '-',
   ];
 }
 
@@ -87,7 +91,7 @@ function unwrapShell(cmd) {
 const codexBackend = {
   id: 'codex',
   exe: () => findCodex(),
-  args: task => buildExecArgs({ folder: task.folder, network: task.network }),
+  args: task => buildExecArgs({ folder: task.folder, network: task.network, model: task.model, effort: task.effort }),
   env: agentEnv,
   prompt: task => agentPrompt(task.title, task.instructions, task.folder),
   parseEvent,
@@ -164,8 +168,8 @@ function firstSentences(text, n = 2) {
   return String(text || '').replace(/\s+/g, ' ').trim().split(/(?<=[.!?])\s/).slice(0, n).join(' ');
 }
 
-const PUBLIC = ['id', 'title', 'folder', 'status', 'startedAt', 'endedAt', 'last', 'summary', 'filesChanged', 'files', 'backend'];
-const SAVED = [...PUBLIC, 'instructions', 'network'];
+const PUBLIC = ['id', 'title', 'folder', 'status', 'startedAt', 'endedAt', 'last', 'summary', 'filesChanged', 'files', 'backend', 'tier', 'model'];
+const SAVED = [...PUBLIC, 'instructions', 'network', 'effort'];
 const MAX_FILES = 50;
 
 // Runs at most maxRunning agents at once and queues the rest. Emits 'update' with a task's public view
@@ -183,17 +187,18 @@ class AgentManager extends EventEmitter {
 
   list() { return this.tasks.map(view); }
   // A task with its instructions (for Retry), or null.
-  get(id) { const t = this.tasks.find(x => x.id === id); return t ? { ...view(t), instructions: t.instructions, network: t.network } : null; }
+  get(id) { const t = this.tasks.find(x => x.id === id); return t ? { ...view(t), instructions: t.instructions, network: t.network, effort: t.effort } : null; }
 
   setMaxRunning(n) { this.maxRunning = n; this._pump(); }
 
-  // folder must already be validated. Returns the task id.
-  start({ title, instructions, folder, network = false }) {
-    const t = { id: `a${++this.seq}`, title: clip(title, 80) || 'task', instructions, folder, network, backend: this.backend.id, status: 'queued', startedAt: null, endedAt: null, last: 'queued', summary: '', child: null, timer: null, completed: false, fileSet: new Set(), files: [], filesChanged: 0 };
+  // folder must already be validated. tier/model/effort: frozen when it was approved (model '' = the plan default).
+  // Returns the task id.
+  start({ title, instructions, folder, network = false, tier = 'standard', model = '', effort = '' }) {
+    const t = { id: `a${++this.seq}`, title: clip(title, 80) || 'task', instructions, folder, network, tier, model: model || '', effort: effort || '', backend: this.backend.id, status: 'queued', startedAt: null, endedAt: null, last: 'queued', summary: '', child: null, timer: null, completed: false, fileSet: new Set(), files: [], filesChanged: 0 };
     this.tasks.push(t);
     const done = this.tasks.filter(x => !['queued', 'running'].includes(x.status));
     while (this.tasks.length > this.keep && done.length) this.tasks.splice(this.tasks.indexOf(done.shift()), 1);
-    this.log(`agent ${t.id} queued: ${t.title} in ${folder}${network ? ' (network on)' : ''}`);
+    this.log(`agent ${t.id} queued: ${t.title} in ${folder}${network ? ' (network on)' : ''} [${tier}${model ? ` ${model} ${effort}` : ', plan default model'}]`);
     this._emit(t);
     this._save();
     this._pump();
@@ -295,7 +300,7 @@ function loadTasks(file) {
     const o = {}; for (const k of SAVED) o[k] = t[k];
     o.files = Array.isArray(o.files) ? o.files.filter(f => typeof f === 'string').slice(0, MAX_FILES) : [];
     o.filesChanged = Number(o.filesChanged) || o.files.length;
-    o.backend ||= 'codex'; o.summary ||= ''; o.last ||= '';
+    o.backend ||= 'codex'; o.summary ||= ''; o.last ||= ''; o.tier ||= 'standard'; o.model ||= ''; o.effort ||= '';
     if (o.status === 'queued' || o.status === 'running') Object.assign(o, { status: 'cancelled', last: 'Buddy was closed', endedAt: o.endedAt || o.startedAt || null });
     return o;
   });

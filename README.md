@@ -87,6 +87,30 @@ Guard rails:
 
 That's why sign-in feels effortless. If Codex is already logged in on your PC, Buddy just reuses that session.
 
+### 🧠 How Buddy picks a brain
+
+Buddy uses more than one model, chosen per job from the models **your** plan lists (`model/list`, checked at every start; a plan with fewer models just falls back to the closest one it has):
+
+- **Talk** (default `gpt-6-luna`, low effort, Fast tier) answers every question first. Speed is the product.
+- **Think deeper.** When a question genuinely needs careful reasoning (explaining code or a dense document on screen, planning, math, debugging, comparing options), Talk says one short sentence like "Let me think that through properly." and hands the *same* question and screenshots to the **thinker** (default `gpt-6.1-sol`, medium effort), whose answer Buddy speaks and draws as usual. "Where is…", quick facts, small talk and actions never escalate. Esc or a new question cancels it; it happens at most once per question.
+- **Act steps** stay on Talk; after a step fails or the plan changes, the next step goes to the thinker once.
+- **Agent tasks** carry a tier: *quick* (`gpt-6-luna`, medium) for small mechanical edits or a short script, *standard* (`gpt-6.1-sol`, medium) for most work, *deep* (`gpt-6-astra`, high) for architecture, tricky debugging or large refactors. The model is fixed when you approve the task, shows on its task-board card, and deep tasks say so on their pill.
+
+```mermaid
+flowchart LR
+  Q[You ask] --> L[Talk: Luna, low effort, Fast]
+  L -->|easy| A[Speak + draw]
+  L -->|"bridge sentence + [DEEP]"| T[Thinker: same question, same screenshots]
+  T --> A
+  L -->|"[TASK:tier:...]"| G{tier}
+  G -->|quick| GL[codex exec, Luna, medium]
+  G -->|standard| GS[codex exec, Sol, medium]
+  G -->|deep| GA[codex exec, Astra, high]
+  L -->|act step| S[Luna step] -->|failed or replanned| T2[next step on the thinker, once]
+```
+
+Change any of them in **Settings → Brains** (Automatic, or any model your plan lists), or switch *Think deeper when needed* off. **Deeper models use more of your ChatGPT plan's allowance**, and a thought-through answer takes longer to start (measured: Luna's bridge in about 2 s, the thinker's first words 8–10 s after it). Every turn's model, whether it escalated and its first-audio time land in the local event log and the Insights tab's **Brains** card.
+
 ## 🙂 The buddy
 
 Buddy is a chunky dark pointer with a thick white outline (the look of the Windows 11 "Cursors Concept Dark" set), so it stays legible on light and dark pages. A small monospace face beside it shows what it is doing:
@@ -214,6 +238,8 @@ For work inside files (editing code, running commands, digging through a folder,
 | Tag | Action |
 |---|---|
 | `[TASK:short title\|full instructions]` | start a background agent in your work folder (counts as the answer's one action; in Dev mode up to 3 per answer) |
+| `[TASK:quick:…]` · `[TASK:deep:…]` | the same with a tier: the agent runs on the tier's model and effort (`codex exec -m <model> -c model_reasoning_effort=…`; see *How Buddy picks a brain*) |
+| `[DEEP]` | a short bridge sentence, then the question goes to the thinker (never spoken) |
 
 How it's sandboxed (measured on Windows with codex-cli 0.162):
 - `codex exec --sandbox workspace-write -C <your folder>` with `windows.sandbox="unelevated"` and `sandbox_workspace_write.exclude_tmpdir_env_var/exclude_slash_tmp=true`: writes inside the folder work, writes elsewhere (including `%TEMP%`, which workspace-write otherwise opens) are denied. Measured with codex-cli 0.166.
@@ -295,7 +321,7 @@ Turn it off with the **Vault memory** toggle. When the event log has anything fr
 
 Buddy keeps an append-only event log at `%APPDATA%\cursor-buddy\events\events-YYYY-MM-DD.jsonl` (one file per day, rotated to `.1` at 2 MB, files older than 30 days or past 20 MB in total deleted). Nothing is sent anywhere.
 
-- **What is logged:** per turn the speech-to-text time, time to first token and to first audio (from the key release), total time, model, mode, access level, how many points and marks it drew, and a coarse question category (where-is, how-to, explain, act, delegate, teach, remember, reminder, summarize, reply, clipboard, recall, chit-chat, other). Per action its kind and outcome (proposed, approved by Enter or voice, rejected, auto, blocked with a reason kind, stopped, failed) and the risk flag. Agent starts and ends (duration, outcome, how many files changed), lesson steps (pass, fail, abandon), Codex restarts, rate limits and error codes, level and mode changes, and feature use (ink, spotlight, sketch, lesson, agent, vault remember, export).
+- **What is logged:** per turn the speech-to-text time, time to first token and to first audio (from the key release), total time, model, which brain answered and whether Talk handed off (with the bridge's and the thinker's first-audio times), mode, access level, how many points and marks it drew, and a coarse question category (where-is, how-to, explain, act, delegate, teach, remember, reminder, summarize, reply, clipboard, recall, chit-chat, other). Per action its kind and outcome (proposed, approved by Enter or voice, rejected, auto, blocked with a reason kind, stopped, failed) and the risk flag. Agent starts (tier and model) and ends (duration, outcome, how many files changed), lesson steps (pass, fail, abandon), Codex restarts, rate limits and error codes, level and mode changes, and feature use (ink, spotlight, sketch, lesson, agent, vault remember, export).
 - **What is never logged:** what you said, what Buddy answered, action labels, typed text, task titles, folder paths or screenshots. Each event type has a field whitelist; only numbers, booleans and single-word enums pass.
 - **Insights tab:** turns per day (14 days), first-audio p50/p90, action outcomes, agent outcomes with median duration, lesson pass rate, top question categories and feature chips over the last 30 days, all inline SVG with a text summary per chart.
 - **Export diagnostics…** (Insights tab) saves `cursor-buddy-diagnostics-YYYYMMDD.zip` with `buddy.log` minus every transcript line (`heard`, `answer`, `reply to`, `lesson start`, raw agent output; action labels, agent titles and lesson goals cut to `[redacted]`), the event files, and `settings.json` with folder paths blanked.
@@ -306,7 +332,7 @@ Buddy keeps an append-only event log at `%APPDATA%\cursor-buddy\events\events-YY
 
 | | |
 |---|---|
-| <img src="docs/img/panel-home.png" width="340" alt="Home tab: status, access level, mode, lesson and conversation"> | **Home:** Codex, ears and voice status plus your plan usage, the **Access level** and **Mode** selectors, the current lesson's checklist with Stop, and the last 20 exchanges with *Forget conversation*<br>**Tasks:** the agents' work folder, *Agents at once*, *Allow network*, and the task board (Cancel, Open folder, View summary, Retry)<br>**Insights:** 30 days of turns, first-audio latency, actions, agents, lessons, question categories and feature use, plus **Export diagnostics…**<br>**Settings:** model (plus a *Fast* priority-tier toggle), voice with speed and **Preview**, push-to-talk key (Ctrl+Alt · Right Alt · Ctrl+Space), **Buddy style**, captions, *always show buddy*, launch at login, **Memory** (vault memory toggle, vault folder with Choose…, Open profile), and Run setup again · Open log · Quit |
+| <img src="docs/img/panel-home.png" width="340" alt="Home tab: status, access level, mode, lesson and conversation"> | **Home:** Codex, ears and voice status plus your plan usage, the **Access level** and **Mode** selectors, the current lesson's checklist with Stop, and the last 20 exchanges with *Forget conversation*<br>**Tasks:** the agents' work folder, *Agents at once*, *Allow network*, and the task board (Cancel, Open folder, View summary, Retry)<br>**Insights:** 30 days of turns, first-audio latency, actions, agents, lessons, question categories and feature use, plus **Export diagnostics…**<br>**Settings:** **Brains** (Talk model, *Fast replies*, *Think deeper when needed* and its model, a model per agent tier), voice with speed and **Preview**, push-to-talk key (Ctrl+Alt · Right Alt · Ctrl+Space), **Buddy style**, captions, *always show buddy*, launch at login, **Memory** (vault memory toggle, vault folder with Choose…, Open profile), and Run setup again · Open log · Quit |
 
 <p align="center"><img src="docs/img/panel-settings.png" alt="Settings tab" width="340"></p>
 
@@ -320,7 +346,7 @@ Buddy keeps an append-only event log at `%APPDATA%\cursor-buddy\events\events-YY
 | Warm everything | Codex starts with the app (~1 s, state kept in `%APPDATA%\cursor-buddy\codex-state`), and a fresh thread is always pre-created |
 | Models pre-warmed | Whisper small.en and Kokoro-82M load on WebGPU at launch |
 | Parallel capture | Screenshots are taken while Whisper transcribes |
-| Fast defaults | `gpt-6-luna`, low reasoning effort, `priority` service tier |
+| Fast defaults | `gpt-6-luna`, low reasoning effort, `priority` service tier; only hard questions go to a slower thinker |
 | Interruptible | Hold the hotkey again to cut off speech and the in-flight turn |
 
 ## 🏗️ Architecture
@@ -389,6 +415,7 @@ node scripts/point-probe.mjs [2]      # pointing accuracy on that fixture: 12 PO
 node scripts/ink-probe.mjs            # one Codex call: orange ink around a row reaches the model
 node scripts/act-probe.mjs            # one Codex call: "set the filter to Open for me" in act mode → exactly one CLICK on the select
 node scripts/helper-probe.mjs         # three Codex calls: a reply on the webmail fixture → one DRAFT and no CLICK, a messy clipboard → one CLIPBOARD markdown table, a recall turn over sample notes → no tags (npx electron scripts/helper-probe/render.js re-renders the fixture)
+node scripts/deep-probe.mjs           # eight Codex calls: three easy questions answered by Talk, three hard ones handed off with a short bridge and [DEEP], two of those answered by the thinker without [DEEP]; prints first-delta and total ms per model
 node scripts/plan-probe.mjs           # two Codex calls: the same request at Ask once per task (act-plan and answer turns) → one PLAN, no action tag
 node scripts/make-icon.js tray        # regenerates the tray icons (rounded pointer) with the access-level badge (assets/tray-<level>.png); no argument / 256 write icon.png / icon-256.png
 node scripts/teach-probe.mjs          # three Codex calls: a lesson plan that points at the filter, a check that fails on the unchanged screen, a check that passes on a rendered "done" screen

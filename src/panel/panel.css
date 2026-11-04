@@ -82,7 +82,9 @@ input[type=range] { width: 160px; }
 #agent-tasks .head { display: flex; align-items: center; gap: 6px; min-width: 0; }
 #agent-tasks .title { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #agent-tasks .time { flex: none; font: 11px var(--font-mono); }
-#agent-tasks .last { color: var(--muted); margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#agent-tasks .last-row { display: flex; align-items: baseline; gap: 8px; margin-top: 1px; min-width: 0; }
+#agent-tasks .last { flex: 1; min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#agent-tasks .brain { flex: none; margin-left: auto; font: 10.5px var(--font-mono); color: var(--muted); white-space: nowrap; }
 #agent-tasks .acts { display: flex; align-items: center; gap: 4px; margin-top: 4px; min-width: 0; }
 #agent-tasks .meta { flex: 1; min-width: 0; font: 10.5px var(--font-mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #agent-tasks button { flex: none; padding: 0 7px; font-size: 11px; min-height: 20px; }
@@ -146,6 +148,9 @@ footer button { flex: 1; }
 .ranked .meter { height: 6px; background: var(--surface-2); border-radius: 3px; overflow: hidden; }
 .ranked .meter i { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
 .ranked .n { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+#brains select { width: 196px; }
+.ranked.brains li { grid-template-columns: 92px 1fr 86px; }
+.ranked.brains .n { white-space: nowrap; }
 .chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .export-row { flex: none; margin-top: auto; }
 .export-row .note { margin: 0; }

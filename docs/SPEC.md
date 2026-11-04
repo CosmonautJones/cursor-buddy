@@ -878,6 +878,15 @@ flowchart LR
   L -->|act step| S[Luna step] -->|failed or replanned| T2[next step on the thinker, once]
 ```
 
+**As built (Task 1, 2026-11-04).** Where the build differs from or adds to the design above:
+- `[DEEP]` has no separator, so `TAG_KINDS` and `KNOWN_TAG` got a bare-`[DEEP]` alternative and `parseTag` checks it first. `StreamParser({deep: true})` honors it (emits the bridge, sets `parser.deep = {why}`, then emits nothing); every other parser drops the tag silently, so a thinker or act turn that still writes `[DEEP]` just keeps talking. `buildUserText` adds `DEEP:`/`ESCALATED:` only when given (main always passes them).
+- The talk brain is resolved inside `CodexBrain` with `pick('talk')` once `model/list` is in (`setModel` / new `setFast`), so `serviceTier` is sent only when the model lists `priority`. An interrupted turn now resolves with `firstDeltaMs` and `totalMs` too (the hand-off latency).
+- Escalation: when the bridge is queued main sends `speak-end` for it and keeps `deepWait = {turn, esc}`; a `speech-done` for that turn while `deepWait` is set only switches the buddy to `deep` (faces.js draws it as `thinking` until Task 3). The engine echoes the segment's `brain` in `seg-start`, which is how `deepFirstAudioMs` is told apart from the bridge's `firstAudioMs`.
+- The `turn` event of an escalated turn names the thinker as `model` with `brain: think`, `firstAudioMs` = `bridgeAudioMs` (the bridge), `deepFirstAudioMs` from the key release; `firstTokenMs`/`totalMs` are the thinker's own turn. Insights' per-model p50 uses `deepFirstAudioMs` for escalated turns; the escalation rate counts `kind: answer` turns.
+- Act loop: only screen actions (click, double/right click, type, key, scroll, drag) get the one extra step after a failure; a failed agent start, paste or copy still ends the loop, and a refusal (password field) always does. "Re-planned" means a new `[PLAN]` proposed while a plan is approved, or a step that does not match the approved plan.
+- `status.brains` (the resolved model per role) feeds the panel's "Automatic (model)" labels; `buddy.log` gets one `brains: talk …, think …, agents quick … / standard … / deep …` line per change, and says when Think deeper is off because Talk and Think resolve to the same model. The task card shows `tier · model` at the right of its last line.
+- Measured with `node scripts/deep-probe.mjs` (Luna low + priority, Sol medium + priority, synthetic 1200x760 screenshots): easy turns answered with first delta 2.4–3.5 s; hard ones handed off with a 6–7-word bridge after a 1.6–2.2 s first delta (hand-off complete 1.8–2.5 s); the thinker's first delta 8.1–9.9 s, total 9.8–16.5 s. Routing 6/6, thinker 2/2 without `[DEEP]`, on two runs.
+
 ### 9.4 Design language refresh (static surfaces)
 
 Kept: the cursor-set identity (§8.3): ink `#1F1F1F` pointer, thick paper `#F9F9F9` outline, soft drop shadow, the face pill, ASCII style, Segoe UI Variable + Cascadia Mono, dark first with a light set.

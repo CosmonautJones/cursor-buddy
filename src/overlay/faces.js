@@ -15,6 +15,7 @@
     if (awaiting) return 'awaiting';
     if (acting) return 'acting';
     if (mode === 'listening' || mode === 'thinking') return mode;
+    if (mode === 'deep') return 'thinking'; // thinking deeper: drawn as thinking for now
     if (mode === 'speaking') return pointing ? 'pointing' : 'speaking';
     if (pointing) return 'pointing';
     if (teaching) return 'teaching';

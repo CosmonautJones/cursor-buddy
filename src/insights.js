@@ -36,8 +36,27 @@ function aggregate(events, now = Date.now()) {
   return {
     days, turns: events.filter(e => e.type === 'turn').length,
     latency: { p50: pct(all, 50), p90: pct(all, 90), series },
-    actions, agents, lessons, categories: ranked(cats).slice(0, 6), features: ranked(feats),
+    actions, agents, lessons, categories: ranked(cats).slice(0, 6), features: ranked(feats), brains: brainStats(events),
   };
+}
+
+// Brains (SPEC §9.3): turns and first-audio p50 per answering model (an escalated turn counts for the thinker, at
+// the time its own first audio played), the escalation rate of turns that could escalate, agent runs per tier.
+function brainStats(events) {
+  const per = {}, tiers = { quick: 0, standard: 0, deep: 0 };
+  let answers = 0, escalated = 0;
+  for (const e of events) {
+    if (e.type === 'agent' && e.phase === 'start' && e.tier in tiers) tiers[e.tier]++;
+    if (e.type !== 'turn' || !e.model) continue;
+    const m = per[e.model] ||= { turns: 0, ms: [] };
+    m.turns++;
+    const ms = e.escalated ? e.deepFirstAudioMs : e.firstAudioMs;
+    if (Number.isFinite(ms)) m.ms.push(ms);
+    if ((e.kind || 'answer') === 'answer') { answers++; if (e.escalated) escalated++; }
+  }
+  const models = Object.entries(per).map(([name, m]) => ({ name, turns: m.turns, p50: median(m.ms) }))
+    .sort((a, b) => b.turns - a.turns || (a.name < b.name ? -1 : 1));
+  return { models, escalated, escalationRate: answers ? escalated / answers : null, tiers };
 }
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
@@ -70,12 +89,15 @@ function sampleEvents(now = Date.now(), days = 14) {
     for (let i = 0; i < turns; i++) {
       const at = Math.min(now - 1000, base.getTime() + i * 1_800_000 + Math.floor(rnd() * 600_000));
       const tok = 900 + Math.floor(rnd() * 900);
-      out.push({ at, type: 'turn', data: { transcriptMs: 300 + Math.floor(rnd() * 500), firstTokenMs: tok, firstAudioMs: tok + 500 + Math.floor(rnd() * (d < 5 ? 600 : 1400)), totalMs: tok + 1500, model: 'gpt-6-luna', mode: 'buddy', access: 'ask', points: Math.floor(rnd() * 2), marks: Math.floor(rnd() * 3), category: pick(cats), kind: 'answer' } });
+      const turn = { transcriptMs: 300 + Math.floor(rnd() * 500), firstTokenMs: tok, firstAudioMs: tok + 500 + Math.floor(rnd() * (d < 5 ? 600 : 1400)), totalMs: tok + 1500, model: 'gpt-6-luna', mode: 'buddy', access: 'ask', points: Math.floor(rnd() * 2), marks: Math.floor(rnd() * 3), category: pick(cats), kind: 'answer', brain: 'talk', escalated: false };
+      if (turn.category === 'explain' && i % 2 === 0) Object.assign(turn, { model: 'gpt-6.1-sol', brain: 'think', escalated: true, bridgeAudioMs: turn.firstAudioMs, deepFirstAudioMs: turn.firstAudioMs + 3000 + tok * 2, totalMs: turn.totalMs + 6000 });
+      out.push({ at, type: 'turn', data: turn });
       if (rnd() < 0.35) out.push({ at: at + 4000, type: 'action', data: { kind: pick(['click', 'type', 'key', 'scroll']), outcome: pick(['approved', 'approved', 'approved', 'auto', 'rejected', 'blocked']), access: 'ask', risky: rnd() < 0.15 } });
       if (rnd() < 0.2) out.push({ at: at + 2000, type: 'feature', data: { name: pick(['ink', 'spotlight', 'sketch', 'ink', 'vault-remember']) } });
     }
     if (d % 4 === 1) {
       out.push({ at: base.getTime() + 3_600_000, type: 'feature', data: { name: 'agent' } });
+      out.push({ at: base.getTime() + 3_610_000, type: 'agent', data: { phase: 'start', backend: 'codex', tier: d % 8 === 1 ? 'deep' : 'standard', model: d % 8 === 1 ? 'gpt-6-astra' : 'gpt-6.1-sol' } });
       out.push({ at: base.getTime() + 3_700_000, type: 'agent', data: { phase: 'end', outcome: d === 5 ? 'failed' : 'done', durationMs: 40_000 + Math.floor(rnd() * 200_000), filesChanged: Math.floor(rnd() * 6), cancelled: false, backend: 'codex' } });
     }
     if (d % 5 === 2) {

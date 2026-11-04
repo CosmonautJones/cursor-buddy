@@ -86,6 +86,10 @@
       <svg id="ins-lat" class="chart" viewBox="0 0 352 44" role="img" aria-labelledby="ins-lat-title"><title id="ins-lat-title">Time to first audio per day, p50 and p90</title></svg>
     </section>
     <section class="card">
+      <div class="row"><h2>Brains</h2><span id="ins-brains-sum" class="muted sum"></span></div>
+      <ol id="ins-brains" class="ranked brains" aria-label="Turns and first audio p50 per model"></ol>
+    </section>
+    <section class="card">
       <div class="row"><h2>Actions</h2><span id="ins-act-sum" class="muted sum"></span></div>
       <svg id="ins-act" class="chart bar" viewBox="0 0 352 12" role="img" aria-labelledby="ins-act-title" preserveAspectRatio="none"><title id="ins-act-title">Action outcomes</title></svg>
       <div id="ins-act-legend" class="legend"></div>
@@ -122,9 +126,16 @@
 </div>
 
 <div class="tab" id="tab-settings" role="tabpanel" hidden>
-  <section class="card">
-    <div class="row"><label for="model">Model</label><select id="model"></select></div>
-    <div class="row"><label for="fast">Fast tier <span class="muted">(uses more allowance)</span></label><input type="checkbox" id="fast"></div>
+  <section class="card" id="brains">
+    <h2>Brains</h2>
+    <div class="row"><label for="model">Talk</label><select id="model"></select></div>
+    <div class="row"><label for="fast">Fast replies</label><input type="checkbox" id="fast"></div>
+    <div class="row"><label for="thinkDeeper">Think deeper when needed</label><input type="checkbox" id="thinkDeeper"></div>
+    <div class="row"><label for="thinkModel">Think deeper with</label><select id="thinkModel"></select></div>
+    <div class="row"><label for="agentQuickModel">Quick agent tasks</label><select id="agentQuickModel"></select></div>
+    <div class="row"><label for="agentStandardModel">Agent tasks</label><select id="agentStandardModel"></select></div>
+    <div class="row"><label for="agentDeepModel">Deep agent tasks</label><select id="agentDeepModel"></select></div>
+    <div class="muted note" id="brains-note">Deeper models use more of your ChatGPT plan.</div>
   </section>
 
   <section class="card">

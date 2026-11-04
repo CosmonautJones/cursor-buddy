@@ -225,3 +225,22 @@ test('actionLabel: paste and copy count lines', () => {
   assert.strictEqual(actionLabel({ kind: 'paste', text: 'Hi\nthere\n' }), 'paste the draft (2 lines)');
   assert.strictEqual(actionLabel({ kind: 'copy', text: 'one' }), 'copy the result (1 line)');
 });
+
+test('act loop: escalateNext is a flag main sets; a new loop clears it, the next step keeps it', () => {
+  const loop = createActLoop();
+  assert.strictEqual(loop.escalateNext, false);
+  loop.dispatch('propose', { action: { kind: 'click', label: 'Save' }, goal: 'g' });
+  loop.escalateNext = true;
+  loop.dispatch('spoken'); loop.dispatch('approve'); loop.dispatch('executed', { result: 'failed: helper error' }); loop.dispatch('settled');
+  assert.deepStrictEqual(loop.steps, [{ label: 'Save', result: 'failed: helper error' }]);
+  loop.dispatch('propose', { action: { kind: 'click', label: 'Save' } }); // from observing: same loop
+  assert.strictEqual(loop.escalateNext, true);
+  loop.dispatch('abort');
+  loop.dispatch('propose', { action: { kind: 'click', label: 'Open' }, goal: 'new' });
+  assert.strictEqual(loop.escalateNext, false);
+});
+
+test('actionLabel: the deep tier shows on an agent approval, other tiers do not', () => {
+  assert.strictEqual(actionLabel({ kind: 'task', title: 'Refactor parser', tier: 'deep', folder: 'D:/w/proj' }), 'start agent: Refactor parser · deep · in proj');
+  assert.strictEqual(actionLabel({ kind: 'task', title: 'Rename files', tier: 'quick' }), 'start agent: Rename files');
+});

@@ -8,10 +8,13 @@ const DEFAULTS = {
   hotkey: 'ctrl-alt', captions: true, alwaysShow: true, launchAtLogin: false, onboardingDone: false,
   agentFolder: '', agentNetwork: false, agentMaxRunning: 2, access: 'auto', mode: 'buddy', buddyStyle: 'cursor',
   vaultMemory: true, vaultPath: '',
+  // Brains (SPEC §9.3): `model` above is the Talk model. '' = automatic (brains.pick checks the plan's model list).
+  thinkModel: '', thinkDeeper: true, agentQuickModel: '', agentStandardModel: '', agentDeepModel: '',
 };
 const HOTKEYS = ['ctrl-alt', 'right-alt', 'ctrl-space'];
 const ACCESS = ['look', 'ask', 'plan', 'auto'], MODES = ['buddy', 'learner', 'dev', 'focus'], STYLES = ['cursor', 'ascii'];
-const BOOLS = ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'onboardingDone', 'agentNetwork', 'vaultMemory'];
+const BOOLS = ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'onboardingDone', 'agentNetwork', 'vaultMemory', 'thinkDeeper'];
+const BRAIN_MODELS = ['thinkModel', 'agentQuickModel', 'agentStandardModel', 'agentDeepModel'];
 
 function normalize(obj) {
   let src = obj && typeof obj === 'object' ? obj : {};
@@ -27,6 +30,7 @@ function normalize(obj) {
   if (!HOTKEYS.includes(out.hotkey)) out.hotkey = DEFAULTS.hotkey;
   if (typeof out.agentFolder !== 'string') out.agentFolder = '';
   if (typeof out.vaultPath !== 'string') out.vaultPath = '';
+  for (const k of BRAIN_MODELS) if (typeof out[k] !== 'string') out[k] = '';
   const running = Math.round(Number(out.agentMaxRunning));
   out.agentMaxRunning = Number.isFinite(running) ? Math.max(1, Math.min(3, running)) : DEFAULTS.agentMaxRunning;
   if (!ACCESS.includes(out.access)) out.access = DEFAULTS.access;

@@ -8,6 +8,7 @@ const { pathToFileURL } = require('node:url');
 const { spawn, execFile } = require('node:child_process');
 const { uIOhook, UiohookKey } = require('uiohook-napi');
 const { CodexBrain, backoffMs } = require('./codex');
+const { pick, routeTurn } = require('./brains');
 const { hintFor, micHint, turnFailureHint, usageLine, panelBounds } = require('./status');
 const { SYSTEM_PROMPT, buildUserText, StreamParser, cleanSpeech, TARGETS, recallText, SUMMARIZE_HINT, REPLY_HINT } = require('./prompt');
 const { createStore, createHistory } = require('./settings');
@@ -245,7 +246,10 @@ function beginTurnStat(turn, kind, extra = {}) {
 function flushTurnStat() {
   const t = turnStat; turnStat = null;
   if (!t?.ended) return null;
-  const ev = { transcriptMs: t.transcriptMs, firstTokenMs: t.firstTokenMs, firstAudioMs: t.firstAudioMs, totalMs: t.totalMs, model: t.model, mode: t.mode, access: t.access, points: t.points, marks: t.marks, category: t.category, kind: t.kind, failed: !!t.failed };
+  const ev = { transcriptMs: t.transcriptMs, firstTokenMs: t.firstTokenMs, firstAudioMs: t.firstAudioMs, totalMs: t.totalMs, model: t.model, mode: t.mode, access: t.access, points: t.points, marks: t.marks, category: t.category, kind: t.kind, failed: !!t.failed,
+    brain: t.brain || 'talk', escalated: !!t.escalated, ...(t.escalated && { bridgeAudioMs: t.firstAudioMs, deepFirstAudioMs: t.deepFirstAudioMs }) };
+  const ms = v => (v == null ? '-' : `${v}ms`);
+  log(t.escalated ? `turn escalated: bridge ${ms(t.firstAudioMs)}, deep ${t.model} first audio ${ms(t.deepFirstAudioMs)}` : `turn ${ev.brain} ${t.model} first audio ${ms(t.firstAudioMs)}`);
   track('turn', ev);
   return ev;
 }
@@ -350,6 +354,7 @@ function takeOver() {
   if (act.state === 'proposed' && !unasked) awaitApproval(); // its speech was just cut off; the reply is judged on its transcript
   else if (act.active() && (act.state !== 'awaiting' || unasked)) abortAct('hotkey press');
   toEngine('stop-speech'); clearPoint(); clearMarks(); toOverlays('caption-clear');
+  endDeep();
   brain.interrupt().catch(() => {});
 }
 
@@ -435,15 +440,19 @@ async function helperOpts(text) {
 // user said; opts.goal is the goal of an act loop this turn starts. Teach modes pass the lesson as opts.lesson.
 // Helpers (helperOpts) pass opts.clipboard / clipboardLines, opts.hint and opts.captionHold.
 let captionHold = null; // {turn, ms}: this turn's captions stay up ms after it goes quiet
+// opts.brain: 'think' sends the turn to the thinker (an act step after trouble, or opts.escalated: the thinker's
+// answer after talk said [DEEP]; it reuses the turn's number, stats and captions).
 async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
   currentScreens = screens;
   let offered = false; // an action went to the engine, to be proposed when its segment plays
-  const buddyMode = modeFor(store.get().mode);
-  if (mode === 'answer') taskQueue = []; // a new request: tasks of an earlier batch are no longer offered
-  const parser = new StreamParser({ maxTasks: mode === 'answer' ? buddyMode.maxTasks : 1 }); // Dev mode: several TASKs
+  const settingsNow = store.get(), buddyMode = modeFor(settingsNow.mode);
+  const role = opts.brain === 'think' ? 'think' : 'talk', use = brainFor(role, settingsNow);
+  const canDeep = !opts.escalated && routeTurn({ mode, escalate: true, deepOn: deepOn(settingsNow) }) === 'think';
+  if (mode === 'answer' && !opts.escalated) taskQueue = []; // a new request: tasks of an earlier batch are no longer offered
+  const parser = new StreamParser({ maxTasks: mode === 'answer' ? buddyMode.maxTasks : 1, deep: canDeep }); // Dev mode: several TASKs
   const t0 = Date.now();
   captionHold = opts.captionHold ? { turn, ms: opts.captionHold } : null;
-  beginTurnStat(turn, mode, voiceStat?.turn === turn ? { transcriptMs: voiceStat.transcriptMs, start: voiceStat.start, category: voiceStat.category } : {});
+  if (!opts.escalated) beginTurnStat(turn, mode, voiceStat?.turn === turn ? { transcriptMs: voiceStat.transcriptMs, start: voiceStat.start, category: voiceStat.category } : {});
   let first = true;
   // Step badges (numberSteps, but incremental): numbering starts once a second targeting visual
   // arrives, and the first one is numbered after the fact with 'mark-step'.
@@ -484,15 +493,24 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
         openAgentCard();
       }
       if (action) offered = true;
-      toEngine('speak', { text: speech, point, marks, turn, ...(action && { action }) });
+      toEngine('speak', { text: speech, point, marks, turn, brain: role, ...(action && { action }) });
     }
   };
   try {
     const handoffs = mode === 'answer' && store.get().mode === 'dev' ? devHandoffs() : [];
-    const prompt = buildUserText(text, history.recent(10), screens, mode, opts.lesson, { access: store.get().access, style: buddyMode.styleLine, handoffs, clipboard: opts.clipboard ?? null, hint: opts.hint || '' });
-    const r = await brain.ask({ text: prompt, images: screens.map(s => s.url), onDelta: d => emit(parser.push(d)) });
+    const prompt = buildUserText(text, history.recent(10), screens, mode, opts.lesson, { access: store.get().access, style: buddyMode.styleLine, handoffs, clipboard: opts.clipboard ?? null, hint: opts.hint || '', deep: canDeep ? 'on' : 'off', escalated: !!opts.escalated });
+    let handedOff = false, streaming = false;
+    const onDelta = d => {
+      if (opts.escalated && !streaming) { streaming = true; deepEscOff(); } // the deep answer is here: Esc is the app's again
+      emit(parser.push(d));
+      if (parser.deep && !handedOff) { handedOff = true; brain.interrupt().catch(() => {}); } // no need to hear the rest
+    };
+    const r = await brain.ask({ text: prompt, images: screens.map(s => s.url), onDelta,
+      ...(use && { model: use.model, effort: use.effort, serviceTier: use.serviceTier }), ...(opts.escalated && { timeoutMs: DEEP_TIMEOUT_MS }) });
     if (turn !== turnSeq) return;
-    if (turnStat?.turn === turn) Object.assign(turnStat, { firstTokenMs: r.firstDeltaMs, totalMs: r.totalMs, model: brain.model, ended: true });
+    if (parser.deep) return escalate(text, screens, turn, mode, opts, parser.deep, r);
+    if (turnStat?.turn === turn) Object.assign(turnStat, { firstTokenMs: r.firstDeltaMs, totalMs: r.totalMs, model: r.model || brain.model, brain: role, ended: true });
+    if (opts.escalated) endDeep();
     emit(parser.end());
     for (const a of parser.ignored) log(`ignored extra action: ${a.kind}`);
     // Ask once per task: a [PLAN] instead of an action is offered for one approval of the whole task.
@@ -519,16 +537,77 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
     const code = String(err.code || (typeof err.info === 'string' && err.info) || 'unknown');
     track('error', { where: 'turn', code });
     if (/rate limited/.test(turnFailureHint(err))) track('codex', { rateLimited: true, code });
-    if (turnStat?.turn === turn) { Object.assign(turnStat, { failed: true, ended: true, model: brain.model }); flushTurnStat(); }
+    if (turnStat?.turn === turn) { Object.assign(turnStat, { failed: true, ended: true, model: use?.model || brain.model, brain: role }); flushTurnStat(); }
+    if (opts.escalated) endDeep();
     if (mode === 'act' || mode === 'act-plan' || act.state === 'proposed' || act.state === 'awaiting') abortAct('turn failed'); // no speech-done will come
     if (mode === 'act-plan' && lesson.state === 'doing') lessonEvent('actionCancelled');
     if (mode.startsWith('teach-')) lessonFailed();
-    if (turn === turnSeq) { toEngine('stop-speech'); toOverlays('ink-clear'); showHint(turnFailureHint(err), 2500, true); }
+    if (turn === turnSeq) { toEngine('stop-speech'); toOverlays('ink-clear'); opts.escalated ? deepFailed() : showHint(turnFailureHint(err), 2500, true); }
   }
 }
 
+// ---------- brains (SPEC §9.3) ----------
+// Talk (Luna, fast) answers first; when it says a bridge sentence plus [DEEP], the thinker answers the same question
+// with the same screenshots on the same turn. Agent tiers pick the model codex exec runs. Every pick is checked
+// against the plan's model list (brain.catalog), so fewer models just means a fallback.
+const TIER_SETTING = { quick: 'agentQuickModel', standard: 'agentStandardModel', deep: 'agentDeepModel' };
+const DEEP_TIMEOUT_MS = 120_000, DEEP_LIMIT_MS = 180_000, DEEP_FAIL = "I couldn't finish thinking that through.";
+function brainFor(role, s = store.get()) {
+  const chosen = role === 'talk' ? s.model : role === 'think' ? s.thinkModel : s[TIER_SETTING[role]];
+  return pick(role, brain?.catalog, { chosen, fast: s.fast });
+}
+// Think deeper needs a model of its own: talk asking itself again buys nothing.
+function deepOn(s = store.get()) {
+  const t = brainFor('talk', s), k = brainFor('think', s);
+  return !!(s.thinkDeeper && t && k && t.model !== k.model);
+}
+// The resolved model per role, for the panel's "Automatic (…)" labels and one log line per change.
+let brainsLogged = '';
+function refreshBrains() {
+  const s = store.get(), b = { deepOn: deepOn(s) };
+  for (const role of ['talk', 'think', 'quick', 'standard', 'deep']) b[role] = brainFor(role, s)?.model || '';
+  status.brains = b;
+  const line = `brains: talk ${b.talk || '-'}, think ${b.think || '-'}${b.deepOn ? '' : s.thinkDeeper ? ' (same model as talk: think deeper off)' : ' (think deeper off)'}, agents quick ${b.quick || '-'}, standard ${b.standard || '-'}, deep ${b.deep || '-'}`;
+  if (line !== brainsLogged) { brainsLogged = line; log(line); }
+}
+
+// deepWait: {turn, esc}: a deep answer is coming for this turn (esc: Escape is ours until it starts streaming).
+let deepWait = null;
+function escalate(text, screens, turn, turnMode, opts, deep, r) {
+  log(`deep: ${r.model || brain.model} handed off after ${r.firstDeltaMs ?? '-'}ms, asking ${brainFor('think')?.model}`);
+  log(`answer (handed off${deep.why ? `, why: ${deep.why}` : ''}): ${r.text}`); // the why stays in buddy.log (redacted on export), never in events
+  if (turnStat?.turn === turn) Object.assign(turnStat, { escalated: true, brain: 'think' });
+  deepWait = { turn, esc: !act.active() };
+  if (deepWait.esc) shortcut('Escape', true, () => {
+    if (deepWait?.turn !== turn) return;
+    log('deep: cancelled by Esc');
+    turnSeq++; endDeep(); brain.interrupt().catch(() => {});
+    toEngine('stop-speech'); toOverlays('ink-clear'); showHint('okay, stopped');
+  });
+  toEngine('speak-end', { turn }); // the bridge plays out; its speech-done shows the 'deep' state
+  if (mode !== 'speaking') setMode('deep');
+  clearTimeout(thinkingTimer);
+  thinkingTimer = setTimeout(() => {
+    if (deepWait?.turn !== turn || turn !== turnSeq) return;
+    log('deep watchdog: no answer in time');
+    turnSeq++; endDeep(); brain.interrupt().catch(() => {});
+    toEngine('stop-speech'); toOverlays('ink-clear'); deepFailed();
+  }, DEEP_LIMIT_MS);
+  return runTurn(text, screens, turn, turnMode, { ...opts, brain: 'think', escalated: true });
+}
+function deepEscOff() {
+  if (!deepWait?.esc) return;
+  deepWait.esc = false;
+  if (!act.active()) shortcut('Escape', false);
+}
+function endDeep() { deepEscOff(); deepWait = null; }
+function deepFailed() { setMode('idle'); say(DEEP_FAIL); }
+
 ipcMain.on('seg-start', (_e, seg) => {
-  if (seg.audio && turnStat?.turn === seg.turn && turnStat.firstAudioMs == null) turnStat.firstAudioMs = Date.now() - turnStat.start;
+  if (seg.audio && turnStat?.turn === seg.turn) {
+    if (turnStat.escalated && seg.brain === 'think') turnStat.deepFirstAudioMs ??= Date.now() - turnStat.start; // the thinker's first audio
+    else turnStat.firstAudioMs ??= Date.now() - turnStat.start; // talk's (on an escalated turn: the bridge)
+  }
   if (seg.turn !== turnSeq) return;
   if (!listening && mode !== 'speaking') setMode('speaking');
   caption('buddy', seg.text?.trim(), true, captionHold?.turn === seg.turn ? captionHold.ms : 0);
@@ -546,11 +625,12 @@ ipcMain.on('seg-start', (_e, seg) => {
   }
 });
 ipcMain.on('speech-done', (_e, { turn } = {}) => {
+  if (deepWait?.turn === turn && turn === turnSeq) { if (mode === 'speaking' || mode === 'thinking') setMode('deep'); return; } // the bridge is done; the deep answer is still coming
   if (turnStat?.turn === turn && turnStat.ended) flushTurnStat();
   if (turn !== turnSeq) return;
   if (act.state === 'proposed') awaitApproval();
   if (listening) resumeMode = 'idle'; // finished while a new press is still unconfirmed
-  else if (mode === 'speaking' || mode === 'thinking') setMode('idle'); // 'thinking': an answer with nothing to say
+  else if (mode === 'speaking' || mode === 'thinking' || mode === 'deep') setMode('idle'); // 'thinking'/'deep': an answer with nothing to say
   else return;
   clearTimeout(clearPointTimer);
   if (pointingDisplay) clearPointTimer = setTimeout(clearPoint, 2500);
@@ -585,6 +665,7 @@ ipcMain.on('engine-error', (_e, { name, message }) => { status[name] = 'error'; 
 // every level. Ask once per task: a 'plan' action is approved once, then plan steps run shown.
 const ACT_MAX = 20, ACT_WAIT_MS = 60_000, SETTLE_MS = 700, SHOWN_MS = 600, FOCUS_MS = 1000;
 const META_KINDS = new Set(['plan', 'level']); // approvals of something else (a plan, a switch to Autopilot): always asked
+const RETRY_KINDS = new Set(['click', 'doubleclick', 'rightclick', 'type', 'key', 'scroll', 'drag']); // a failed one gets one more step
 const act = createActLoop({ maxSteps: ACT_MAX });
 let actTimer = null, enterArmTimer = null, actProposedAt = 0;
 const ENTER_ARM_MS = 400;
@@ -601,7 +682,10 @@ function mapAction(a, screens, goal) {
   const pointed = 'x' in a || 'x1' in a;
   if (pointed && !at) { log(`action ${a.kind} off screen, ignored`); return null; }
   const cursorDisplay = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
-  if (a.kind === 'task') a = { ...a, folder: store.get().agentFolder, network: store.get().agentNetwork }; // what gets approved
+  if (a.kind === 'task') { // what gets approved, including the model its tier resolves to now (none: the plan default)
+    const tier = a.tier || 'standard', b = brainFor(tier);
+    a = { ...a, folder: store.get().agentFolder, network: store.get().agentNetwork, tier, model: b?.model || '', effort: b?.effort || '' };
+  }
   return { ...a, label: actionLabel(a), goal, at, displayId: at ? at.local.displayId : cursorDisplay.id, x: at?.local.x, y: at?.local.y, x2: at?.to?.local.x, y2: at?.to?.local.y };
 }
 
@@ -613,6 +697,7 @@ function proposeAction(a) {
   const risk = META_KINDS.has(a.kind) ? { risky: false, why: '' } : riskOf(a, act.goal);
   const matches = !a.replanned && stepMatches(a.step, act.plan, act.lastStep);
   a.decision = META_KINDS.has(a.kind) ? 'ask' : decide({ level, kind: a.kind, risky: risk.risky, planApproved: !!act.plan, stepMatches: matches });
+  if (act.plan && (a.kind === 'plan' || (!META_KINDS.has(a.kind) && !matches))) act.escalateNext = true; // re-planned, or off the plan
   a.risk = risk;
   if (a.decision === 'block') { audit('action', { outcome: 'blocked', label: a.label, why: LEVEL_NAMES[level], kind: a.kind, reason: 'look', access: level, risky: risk.risky }); act.dispatch('abort'); endAct(); return; }
   if (a.kind !== 'level') track('action', { outcome: 'proposed', kind: a.kind, decision: a.decision, risky: risk.risky, access: level });
@@ -735,16 +820,23 @@ async function approveAction(by) {
   setMode('thinking');
   const escKey = a.kind === 'key' && a.vks.includes(0x1B);
   if (escKey) shortcut('Escape', false); // our own hotkey would swallow the approved Esc before the app sees it
+  let failed = null; // a screen action that failed once: recorded, and the next step goes to the thinker
   try { await runAction(a); } catch (err) {
     log(`action failed: ${err.message}`);
-    if (!/^refused/.test(err.message)) track('action', { outcome: 'failed', kind: a.kind, risky: !!a.risk?.risky, access: store.get().access });
-    if (act.state === 'executing') { taskQueue = []; act.dispatch('abort'); endAct(); showHint(err.hint || "couldn't do that", 2500, true); }
-    return;
+    const refused = /^refused/.test(err.message);
+    if (!refused) track('action', { outcome: 'failed', kind: a.kind, risky: !!a.risk?.risky, access: store.get().access });
+    const again = /^failed/.test(act.steps.at(-1)?.result || ''); // a second failure in a row ends the loop
+    if (refused || again || !RETRY_KINDS.has(a.kind)) {
+      if (act.state === 'executing') { taskQueue = []; act.dispatch('abort'); endAct(); showHint(err.hint || "couldn't do that", 2500, true); }
+      return;
+    }
+    failed = String(err.message || 'error').replace(/\s+/g, ' ').slice(0, 60);
   } finally {
     if (escKey && act.active()) shortcut('Escape', true, () => abortAct('esc', 'stopped'));
   }
   if (!META_KINDS.has(a.kind)) sessionCount(a.kind === 'task' ? 'agents' : 'actions');
-  if (!act.dispatch('executed', { result: a.kind === 'task' ? 'agent started' : 'done' })) return; // stopped while it ran
+  if (!act.dispatch('executed', { result: failed ? `failed: ${failed}` : a.kind === 'task' ? 'agent started' : 'done' })) return; // stopped while it ran
+  if (failed) { act.escalateNext = true; log('act: step failed, one more try on the thinker'); }
   if (a.kind === 'task') { // it runs in the background; a Dev mode batch offers its next task
     act.dispatch('settled'); act.dispatch('finish'); endAct(); setMode('idle');
     caption('buddy', a.batch ? `agents: started ${a.batch.map(t => t.title).join(', ')}` : `agent: started ${a.title}`);
@@ -762,7 +854,10 @@ async function approveAction(by) {
   const turn = ++turnSeq;
   const screens = await captureScreens().catch(err => { log(`capture failed: ${err.message}`); return []; });
   if (turn !== turnSeq || act.state !== 'observing') return;
-  await runTurn(actGoalText(act.goal, act.steps, ACT_MAX, act.plan), screens, turn, 'act');
+  const thinker = routeTurn({ mode: 'act', afterTrouble: act.escalateNext }) === 'think';
+  act.escalateNext = false;
+  if (thinker) log(`act: step ${act.steps.length + 1} on the thinker (${brainFor('think')?.model})`);
+  await runTurn(actGoalText(act.goal, act.steps, ACT_MAX, act.plan), screens, turn, 'act', thinker ? { brain: 'think' } : {});
 }
 
 // Shortcuts off and the ghost gone: on every way out of the loop.
@@ -949,7 +1044,7 @@ const agentFolderProblem = (folder = store.get().agentFolder) => validateAgentFo
 function startAgent(a) {
   const folder = a.folder, network = !!a.network && store.get().agentNetwork, why = agentFolderProblem(folder);
   if (why) return Promise.reject(new Error(`agent folder: ${why}`));
-  agents.start({ title: a.title, instructions: a.instructions, folder, network });
+  agents.start({ title: a.title, instructions: a.instructions, folder, network, tier: a.tier, model: a.model, effort: a.effort });
   track('feature', { name: 'agent' });
   return Promise.resolve();
 }
@@ -1029,7 +1124,7 @@ async function reviewLastAgent(said, turn) {
 
 const agentsTracked = new Set();
 function onAgentUpdate(u) {
-  if (u.status === 'running' && !agentsTracked.has(`${u.id}:start`)) { agentsTracked.add(`${u.id}:start`); audit('agent', { phase: 'start', backend: u.backend }); }
+  if (u.status === 'running' && !agentsTracked.has(`${u.id}:start`)) { agentsTracked.add(`${u.id}:start`); audit('agent', { phase: 'start', backend: u.backend, tier: u.tier, model: u.model || undefined }); }
   if (['done', 'failed', 'cancelled'].includes(u.status) && !agentsTracked.has(`${u.id}:end`)) {
     agentsTracked.add(`${u.id}:end`);
     audit('agent', { phase: 'end', outcome: u.status, durationMs: u.startedAt ? u.endedAt - u.startedAt : 0, filesChanged: u.filesChanged || 0, cancelled: u.status === 'cancelled', backend: u.backend });
@@ -1076,7 +1171,7 @@ ipcMain.handle('agents:retry', (_e, id) => {
   if (act.active() || listening || mode !== 'idle') return { error: 'Buddy is busy, try again in a moment' }; // a turn may still propose its own action
   log(`agent ${id} retry requested`);
   taskQueue = [];
-  const a = { kind: 'task', title: t.title, instructions: t.instructions, folder: t.folder, network: t.network, goal: `retry the agent task ${t.title}`, displayId: screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id };
+  const a = { kind: 'task', title: t.title, instructions: t.instructions, folder: t.folder, network: t.network, tier: t.tier, model: t.model, effort: t.effort, goal: `retry the agent task ${t.title}`, displayId: screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id };
   offerTask(a, `Retry ${t.title}? Press Enter to start it.`, `Retrying ${t.title}.`);
   return {};
 });
@@ -1283,7 +1378,7 @@ function setCodex(state, detail = '') {
 function startCodex() {
   clearTimeout(codexRetryTimer); codexRetryTimer = null;
   setCodex(codexAttempt ? 'restarting' : 'starting');
-  brain.start().then(() => { codexReadyAt = Date.now(); status.models = brain.models; setCodex('ready', brain.model); maybeSelftest(); }, codexFailed);
+  brain.start().then(() => { codexReadyAt = Date.now(); status.models = brain.models; refreshBrains(); setCodex('ready', brain.model); maybeSelftest(); }, codexFailed);
 }
 function codexFailed(err) {
   if (codexReadyAt && Date.now() - codexReadyAt >= 60_000) codexAttempt = 0;
@@ -1328,8 +1423,13 @@ ipcMain.handle('app:quit', () => app.quit());
 // Every setting applies live.
 function onSettingsChange(keys, s) {
   const has = k => keys.includes(k);
-  if (has('model')) { brain.setModel(s.model); if (status.codex === 'ready') { status.codexDetail = brain.model; statusChanged(); } }
-  if (has('fast')) brain.serviceTier = s.fast ? 'priority' : null;
+  if (has('model')) brain.setModel(s.model);
+  if (has('fast')) brain.setFast(s.fast);
+  if (['model', 'fast', 'thinkModel', 'thinkDeeper', ...Object.values(TIER_SETTING)].some(has)) {
+    refreshBrains();
+    if (status.codex === 'ready') status.codexDetail = brain.model;
+    statusChanged();
+  }
   if (has('voice') || has('speed')) toEngine('settings', { voice: s.voice, speed: s.speed });
   if (has('hotkey')) ptt.setCombo(s.hotkey);
   if (has('access')) {
@@ -1513,12 +1613,12 @@ async function preparePanelSnapshot() {
     const now = Date.now();
     const sample = [
       { id: 's1', title: 'rename trip photos', folder: 'D:\\Photos', status: 'done', startedAt: now - 64_000, endedAt: now - 41_000, last: '', summary: 'Renamed 214 photos with the date first and kept scripts/rename.ps1.', files: ['scripts\\rename.ps1', 'README.md'], filesChanged: 2 },
-      { id: 's2', title: 'fix failing tests', folder: 'D:\\code\\app', status: 'running', startedAt: now - 19_000, endedAt: null, last: 'running npm test', summary: '', files: [], filesChanged: 0 },
+      { id: 's2', title: 'fix failing tests', folder: 'D:\\code\\app', status: 'running', startedAt: now - 19_000, endedAt: null, last: 'running npm test', summary: '', files: [], filesChanged: 0, tier: 'deep', model: 'gpt-6-astra' },
       { id: 's3', title: 'update the changelog', folder: 'D:\\code\\app', status: 'running', startedAt: now - 7_000, endedAt: null, last: 'edited 1 file', summary: '', files: ['CHANGELOG.md'], filesChanged: 1 },
       { id: 's4', title: 'clean up csv exports', folder: 'D:\\data', status: 'queued', startedAt: null, endedAt: null, last: 'queued', summary: '', files: [], filesChanged: 0 },
       { id: 's5', title: 'download the reports', folder: 'D:\\data', status: 'failed', startedAt: now - 300_000, endedAt: now - 290_000, last: 'failed: network is off for agents', summary: '', files: [], filesChanged: 0 },
       { id: 's6', title: 'tidy the notes folder', folder: 'D:\\notes', status: 'cancelled', startedAt: now - 900_000, endedAt: now - 880_000, last: 'Buddy was closed', summary: '', files: [], filesChanged: 0 },
-    ].map(t => ({ backend: 'codex', ...t }));
+    ].map(t => ({ backend: 'codex', tier: 'standard', model: 'gpt-6.1-sol', ...t }));
     await panel.webContents.executeJavaScript(`setTasks(${JSON.stringify(sample)}); expandTask('s1');`);
   }
   if (process.env.BUDDY_SNAPSHOT_REMINDERS) { // sample reminders (in memory), to check the Reminders card

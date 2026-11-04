@@ -294,7 +294,7 @@ test('AgentManager persists tasks; queued and running ones load as cancelled', a
     assert.strictEqual(list[1].last, 'Buddy was closed');
     assert.deepStrictEqual(list[0].files, ['x.txt']);
     assert.strictEqual(list[0].summary, 'All tests pass. Nothing changed. Bye.');
-    assert.deepStrictEqual(m2.get(a), { ...list[0], instructions: 'first', network: true });
+    assert.deepStrictEqual(m2.get(a), { ...list[0], instructions: 'first', network: true, effort: '' });
     assert.strictEqual(m2.get('nope'), null);
     assert.strictEqual(m2.start({ title: 'four', instructions: 'x', folder: 'D:\\w' }), 'a4'); // ids keep counting
     m2.cancelAll(); m.cancelAll();
@@ -343,4 +343,35 @@ test('gitDiff runs only read-only git commands; reviewText truncates to 8 KB or 
   assert.match(long, /^Review what the background agent changed for the task "fix tests" \(done\)\.\nIts summary: Fixed it\.\n\n/);
   assert.match(long, /… \(truncated at 8 KB: review what is shown\)$/);
   assert.ok(long.length < 8300);
+});
+
+test('buildExecArgs: -m and model_reasoning_effort only with both values, before the stdin dash', () => {
+  const args = buildExecArgs({ folder: 'D:\\x', model: 'gpt-6-astra', effort: 'high' });
+  assert.strictEqual(args[args.indexOf('-m') + 1], 'gpt-6-astra');
+  assert.ok(args.includes('model_reasoning_effort="high"'));
+  assert.strictEqual(args.at(-1), '-');
+  assert.ok(args.indexOf('-m') < args.length - 1);
+  for (const partial of [{ model: 'gpt-6-astra' }, { effort: 'high' }, { model: '', effort: '' }, {}]) {
+    const a = buildExecArgs({ folder: 'D:\\x', ...partial });
+    assert.ok(!a.includes('-m') && !a.some(x => /model_reasoning_effort/.test(x)), JSON.stringify(partial));
+  }
+  for (const a of buildExecArgs({ folder: 'D:\\x', network: true, model: 'gpt-6-astra', effort: 'high' })) assert.ok(!/danger|bypass|service_tier/i.test(a), a);
+});
+
+test('AgentManager: the frozen tier, model and effort reach codex exec and persist', async () => {
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'cb-agents-')), file = path.join(dir, 'agents.json');
+  const children = [];
+  const m = new AgentManager({ exe: () => 'codex.exe', spawnFn: fakeSpawn(children), kill: () => {}, file });
+  try {
+    const id = m.start({ title: 'Refactor', instructions: 'x', folder: 'D:\\w', tier: 'deep', model: 'gpt-6-astra', effort: 'high' });
+    m.start({ title: 'Plain', instructions: 'y', folder: 'D:\\w' });
+    assert.strictEqual(children[0].args[children[0].args.indexOf('-m') + 1], 'gpt-6-astra');
+    assert.ok(children[0].args.includes('model_reasoning_effort="high"'));
+    assert.ok(!children[1].args.includes('-m'));
+    assert.deepStrictEqual(m.list().map(t => [t.tier, t.model]), [['deep', 'gpt-6-astra'], ['standard', '']]);
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8')).tasks[0];
+    assert.deepStrictEqual([saved.tier, saved.model, saved.effort], ['deep', 'gpt-6-astra', 'high']);
+    const again = new AgentManager({ exe: () => 'codex.exe', spawnFn: fakeSpawn([]), kill: () => {}, file }).get(id);
+    assert.deepStrictEqual([again.tier, again.model, again.effort], ['deep', 'gpt-6-astra', 'high']);
+  } finally { m.cancelAll(); fs.rmSync(dir, { recursive: true, force: true }); }
 });

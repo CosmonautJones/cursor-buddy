@@ -70,3 +70,24 @@ test('sampleEvents is deterministic, in range and aggregates to something charta
   assert.ok(a.turns > 40 && a.days.filter(d => d.turns).length >= 12);
   assert.ok(a.categories.length === 6 && a.features.length >= 3 && a.agents.done > 0 && a.lessons.pass > 0);
 });
+
+test('aggregate.brains: turns and first-audio p50 per model, escalation rate, agent runs per tier', () => {
+  const at = new Date(2026, 10, 4, 12).getTime(), t = new Date(at).toISOString();
+  const ev = [
+    { t, type: 'turn', model: 'gpt-6-luna', kind: 'answer', firstAudioMs: 1000 },
+    { t, type: 'turn', model: 'gpt-6-luna', kind: 'answer', firstAudioMs: 2000 },
+    { t, type: 'turn', model: 'gpt-6-luna', kind: 'act', firstAudioMs: 3000 },
+    { t, type: 'turn', model: 'gpt-6.1-sol', kind: 'answer', escalated: true, brain: 'think', firstAudioMs: 1500, bridgeAudioMs: 1500, deepFirstAudioMs: 7000 },
+    { t, type: 'agent', phase: 'start', tier: 'deep', model: 'gpt-6-astra' },
+    { t, type: 'agent', phase: 'start', tier: 'quick' },
+    { t, type: 'agent', phase: 'end', outcome: 'done' },
+  ];
+  const b = aggregate(ev, at).brains;
+  assert.deepStrictEqual(b.models, [{ name: 'gpt-6-luna', turns: 3, p50: 2000 }, { name: 'gpt-6.1-sol', turns: 1, p50: 7000 }]);
+  assert.strictEqual(b.escalated, 1);
+  assert.strictEqual(b.escalationRate, 1 / 3);
+  assert.deepStrictEqual(b.tiers, { quick: 1, standard: 0, deep: 1 });
+  assert.deepStrictEqual(aggregate([], at).brains, { models: [], escalated: 0, escalationRate: null, tiers: { quick: 0, standard: 0, deep: 0 } });
+  const sample = aggregate(sampleEvents(at).map(e => ({ t: new Date(e.at).toISOString(), type: e.type, ...e.data })), at).brains;
+  assert.ok(sample.models.some(m => m.name === 'gpt-6.1-sol') && sample.escalated > 0, 'the snapshot sample shows escalations');
+});

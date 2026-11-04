@@ -142,3 +142,9 @@ test('redactLog cuts the task title out of an agent note name; session note name
   assert.ok(!/layoffs|Sam/.test(out));
   assert.deepStrictEqual(out.split('\n'), [`${ts} vault write [redacted]`, `${ts} vault write agent a1 note ok`, `${ts} vault write 2026-11-04 1200 Cursor Buddy - session.md ok (quit)`]);
 });
+
+test('turn keeps brain, escalated and both latencies; agent keeps tier and model; the why never lands', () => {
+  const t = sanitizeEvent('turn', { brain: 'think', escalated: true, bridgeAudioMs: 1710.4, deepFirstAudioMs: 6900, model: 'gpt-6.1-sol', why: 'explaining the code on screen', deepWhy: 'code' });
+  assert.deepStrictEqual(t, { bridgeAudioMs: 1710, deepFirstAudioMs: 6900, model: 'gpt-6.1-sol', brain: 'think', escalated: true });
+  assert.deepStrictEqual(sanitizeEvent('agent', { phase: 'start', tier: 'deep', model: 'gpt-6-astra', title: 'Refactor parser' }), { phase: 'start', tier: 'deep', model: 'gpt-6-astra' });
+});

@@ -131,3 +131,17 @@ test('vault memory: on by default with an auto-detected path; vaultPath must be 
   assert.strictEqual(normalize({ vaultPath: 'D:\Vault' }).vaultPath, 'D:\Vault');
   assert.strictEqual(normalize({ vaultPath: 42 }).vaultPath, '');
 });
+
+test('brains: Talk stays `model`; think and agent tier models default to automatic; Think deeper on', () => {
+  const { normalize } = createStore(tmp());
+  assert.strictEqual(DEFAULTS.model, 'gpt-6-luna');
+  for (const k of ['thinkModel', 'agentQuickModel', 'agentStandardModel', 'agentDeepModel']) {
+    assert.strictEqual(DEFAULTS[k], '', k);
+    assert.strictEqual(normalize({ [k]: 'gpt-6-astra' })[k], 'gpt-6-astra', k);
+    assert.strictEqual(normalize({ [k]: 7 })[k], '', k);
+    assert.strictEqual(normalize({ [k]: null })[k], '', k);
+  }
+  assert.strictEqual(DEFAULTS.thinkDeeper, true);
+  assert.strictEqual(normalize({ thinkDeeper: 0 }).thinkDeeper, false);
+  assert.strictEqual(normalize({ model: 'gpt-6.1-sol' }).model, 'gpt-6.1-sol'); // no migration
+});

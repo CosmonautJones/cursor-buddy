@@ -7,6 +7,7 @@ const { join } = require('node:path');
 const { tmpdir, homedir } = require('node:os');
 const { createInterface } = require('node:readline');
 const { EventEmitter } = require('node:events');
+const { normCatalog, pick } = require('./brains');
 
 // Errors carry a code: NOT_INSTALLED, NOT_SIGNED_IN, EXITED or TIMEOUT.
 function codexError(code, message) { return Object.assign(new Error(message), { code }); }
@@ -63,11 +64,13 @@ function readUserConfig(env = process.env) {
 
 class CodexBrain extends EventEmitter {
   // stateDir: Codex's sqlite_home and cwd. It must persist: a fresh one makes `initialize` take ~17 s.
+  // model/effort/serviceTier: the talk brain until model/list is in, then pick('talk') with model as the user's choice.
   constructor({ systemPrompt, model = 'gpt-6-luna', effort = 'low', serviceTier = 'priority', stateDir = join(tmpdir(), 'cursor-buddy-codex'), turnTimeoutMs = 60_000, log = () => {} }) {
     super();
     Object.assign(this, { systemPrompt, model, effort, serviceTier, stateDir, turnTimeoutMs, log });
+    this.wantModel = model; this.fast = serviceTier != null;
     this.child = null; this.pending = new Map(); this.nextId = 1;
-    this.ready = null; this.standby = null; this.active = null; this.models = [];
+    this.ready = null; this.standby = null; this.active = null; this.models = []; this.catalog = [];
     this.memory = '';
   }
 
@@ -101,9 +104,10 @@ class CodexBrain extends EventEmitter {
     const acct = await this.request('account/read', { refreshToken: false });
     if (acct.account?.type !== 'chatgpt') throw codexError('NOT_SIGNED_IN', 'Codex is not signed in with ChatGPT. Run `codex login` and pick "Sign in with ChatGPT".');
     const list = await this.request('model/list', { limit: 100 });
-    this.models = list.data.filter(m => !m.hidden && (m.inputModalities || ['image']).includes('image')).map(m => m.model || m.id);
-    if (!this.models.includes(this.model)) this.model = list.data.find(m => m.isDefault)?.model || this.models[0];
-    this.log(`codex ready in ${Date.now() - t0}ms, model=${this.model}`);
+    this.catalog = normCatalog(list.data);
+    this.models = this.catalog.map(m => m.id);
+    this._resolveTalk();
+    this.log(`codex ready in ${Date.now() - t0}ms, model=${this.model} effort=${this.effort} tier=${this.serviceTier || 'none'}`);
     this._prepareStandby();
   }
 
@@ -151,7 +155,7 @@ class CodexBrain extends EventEmitter {
     } else if (msg.method === 'turn/completed') {
       this.active = null;
       const status = msg.params.turn?.status;
-      status === 'completed' || status === 'interrupted' ? a.resolve({ text: a.text, status, firstDeltaMs: a.firstDeltaAt ? a.firstDeltaAt - a.startedAt : null, totalMs: Date.now() - a.startedAt })
+      status === 'completed' || status === 'interrupted' ? a.resolve({ text: a.text, status, model: a.model, firstDeltaMs: a.firstDeltaAt ? a.firstDeltaAt - a.startedAt : null, totalMs: Date.now() - a.startedAt })
         : a.reject(Object.assign(new Error(msg.params.turn?.error?.message || `Turn ${status}`), { info: msg.params.turn?.error?.codexErrorInfo }));
       this._release(a.threadId);
     }
@@ -196,26 +200,27 @@ ${memory}` : this.systemPrompt,
 
   _release(threadId) { this.request('thread/unsubscribe', { threadId }).catch(() => {}); }
 
-  // Streams a reply. onDelta(text) is called for each chunk.
-  async ask({ text, images, onDelta }) {
+  // Streams a reply. onDelta(text) is called for each chunk. model/effort/serviceTier/timeoutMs override the talk
+  // brain for this turn only (measured: turn/start with another model on the warm standby thread works, §9.2).
+  async ask({ text, images, onDelta, model = this.model, effort = this.effort, serviceTier = this.serviceTier, timeoutMs = this.turnTimeoutMs }) {
     if (this.active) await this.interrupt();
     const threadId = await this._takeThread();
     const startedAt = Date.now();
     const done = new Promise((resolve, reject) => {
-      this.active = { threadId, onDelta, resolve, reject, startedAt, text: '', firstDeltaAt: 0, turnId: null };
+      this.active = { threadId, onDelta, resolve, reject, startedAt, text: '', firstDeltaAt: 0, turnId: null, model };
     });
     const active = this.active;
     // No delta for turnTimeoutMs: give up on the turn instead of thinking forever.
     let timer;
-    const arm = () => { clearTimeout(timer); timer = setTimeout(() => { if (this.active !== active) return; active.reject(codexError('TIMEOUT', 'Codex turn timed out')); this.interrupt(); }, this.turnTimeoutMs); };
+    const arm = () => { clearTimeout(timer); timer = setTimeout(() => { if (this.active !== active) return; active.reject(codexError('TIMEOUT', 'Codex turn timed out')); this.interrupt(); }, timeoutMs); };
     const onDeltaArmed = active.onDelta;
     active.onDelta = d => { arm(); onDeltaArmed(d); };
     arm();
     done.then(() => clearTimeout(timer), () => clearTimeout(timer));
     const input = [{ type: 'text', text }, ...images.map(url => ({ type: 'image', url }))];
     const res = await this.request('turn/start', {
-      threadId, input, model: this.model, effort: this.effort,
-      ...(this.serviceTier ? { serviceTier: this.serviceTier } : {}),
+      threadId, input, model, effort,
+      ...(serviceTier ? { serviceTier } : {}),
     });
     active.turnId = res?.turn?.id;
     return done;
@@ -225,7 +230,7 @@ ${memory}` : this.systemPrompt,
     const a = this.active;
     if (!a) return;
     this.active = null;
-    a.resolve({ text: a.text, status: 'interrupted' });
+    a.resolve({ text: a.text, status: 'interrupted', model: a.model, firstDeltaMs: a.firstDeltaAt ? a.firstDeltaAt - a.startedAt : null, totalMs: Date.now() - a.startedAt });
     if (a.turnId) await this.request('turn/interrupt', { threadId: a.threadId, turnId: a.turnId }, 5000).catch(() => {});
     this._release(a.threadId);
   }
@@ -233,10 +238,20 @@ ${memory}` : this.systemPrompt,
   // Plan usage snapshot (account/rateLimits/read), or null if unavailable.
   rateLimits() { return this.request('account/rateLimits/read', { excludeResetCreditDetails: true }).catch(() => null); }
 
+  // The talk brain: the user's model (setModel) and Fast setting (setFast), checked against the catalog.
+  _resolveTalk() {
+    const t = pick('talk', this.catalog, { chosen: this.wantModel, fast: this.fast });
+    if (t) Object.assign(this, { model: t.model, effort: t.effort, serviceTier: t.serviceTier });
+    else Object.assign(this, { model: this.wantModel, serviceTier: this.fast ? 'priority' : null });
+  }
+
   setModel(model) {
-    this.model = model;
+    this.wantModel = model;
+    this._resolveTalk();
     this._replaceStandby();
   }
+
+  setFast(on) { this.fast = !!on; this._resolveTalk(); }
 
   // text: the vault memory block ('' for none). The next question gets a thread that has it.
   setMemory(text) {

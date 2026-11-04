@@ -28,6 +28,7 @@ test('faceFor: no glyph outside Cascadia Mono + Segoe UI Symbol coverage (no ᴗ
 test('buddyState: priority of errors, approvals and acting over the turn', () => {
   assert.strictEqual(buddyState({}), 'idle');
   assert.strictEqual(buddyState({ mode: 'listening' }), 'listening');
+  assert.strictEqual(buddyState({ mode: 'deep' }), 'thinking'); // thinking deeper (SPEC §9.3) until its own look
   assert.strictEqual(buddyState({ mode: 'thinking', teaching: true }), 'thinking');
   assert.strictEqual(buddyState({ mode: 'speaking' }), 'speaking');
   assert.strictEqual(buddyState({ mode: 'speaking', pointing: true }), 'pointing');
