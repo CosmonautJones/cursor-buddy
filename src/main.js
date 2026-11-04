@@ -764,7 +764,7 @@ let lookCardTimer = null;
 function showTextCard(a, state) {
   const n = lineCount(a.text), paste = a.kind === 'paste';
   const title = paste ? `Draft · ${n} line${n === 1 ? '' : 's'}` : `Clipboard · ${a.before != null ? `${a.before} → ` : ''}${n} line${n === 1 ? '' : 's'}`;
-  const foot = state === 'look' ? `Look only · not ${paste ? 'pasted' : 'copied'}` : state === 'auto' ? `${paste ? 'pasting' : 'copying'} · Esc ✕` : `Enter ✓ ${paste ? 'paste it' : 'copy it'} · Esc ✕`;
+  const foot = state === 'look' ? `Look only · not ${paste ? 'pasted' : 'copied'}` : state === 'auto' ? `${paste ? 'Pasting' : 'Copying'} · Esc Cancel` : `Enter ${paste ? 'Paste' : 'Copy'} · Esc Cancel`;
   const displayId = a.displayId ?? screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id;
   overlays.get(displayId)?.win.webContents.send('plan-pending', { title, lines: a.text.split('\n'), foot, tone: state, mono: !paste });
   clearTimeout(lookCardTimer);

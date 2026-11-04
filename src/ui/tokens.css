@@ -30,11 +30,11 @@
   --danger: #FF6666;
   --warn: #FFB224;
   --user-ink: #F97316;
-  /* Level colors: only the level indicator uses them */
-  --level-look: #9AA0A6;
-  --level-ask: #3A8DFF;
-  --level-plan: #A78BFA;
-  --level-auto: #FFB224;
+  /* Level colors: one hue (faint, muted, accent); only the level indicator uses them */
+  --level-look: #6E6E6E;
+  --level-ask: #A3A3A3;
+  --level-plan: #3A8DFF;
+  --level-auto: #3A8DFF;
   /* Depth */
   --shadow-1: 0 1px 2px rgb(0 0 0 / .20), 0 2px 8px rgb(0 0 0 / .18);
   --shadow-2: 0 1px 3px rgb(0 0 0 / .24), 0 12px 32px rgb(0 0 0 / .32);

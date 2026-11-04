@@ -21,7 +21,7 @@ let caption = null;  // {role, phrases: [{text, t0}], updatedAt, hold, leaveAt}:
 let lesson = null;   // {state, goal, step, total, title, done[]} while a lesson runs
 let steps = null;    // {done, total} during an Autopilot or approved-plan loop (step dots under the face)
 let idleAt = 0, quietSince = -Infinity, bodyAlpha = 1, lastNow = 0;
-let levelChangedAt = -Infinity, deepSince = 0, lastState = 'idle', capSide = 0, pillDX = 31;
+let levelChangedAt = -Infinity, modeChangedAt = -Infinity, faceX = null, flipX = 1, flipY = 1, deepSince = 0, lastState = 'idle', capSide = 0, pillDX = 31;
 const bars = new Array(5).fill(0), BAR_W = [0.55, 0.8, 1, 0.8, 0.55];
 const CAPTION_HOLD = 6000, CAPTION_FADE = 400, OUT = T.motion.out, CAPTION_OUT = 160, AUTO_TAG_MS = 5000, RELEASE_MS = 700;
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
@@ -56,6 +56,7 @@ buddy.on('state', s => {
 });
 buddy.on('settings', s => {
   if (s.access && s.access !== settings.access) levelChangedAt = performance.now();
+  if (s.mode && s.mode !== settings.mode) modeChangedAt = performance.now();
   settings = { ...settings, ...s };
   if (!settings.alwaysShow && bodyAlpha === 1 && mode === 'idle') bodyAlpha = 0;
 });
@@ -164,16 +165,18 @@ function pointerPath(s = 1, d = 0) {
   g.closePath();
 }
 // Ink fill, 2.5 px paper outline, soft drop shadow.
-function drawPointer(x, y, { scale = 1, angle = REST, alpha = 1 } = {}) {
-  g.save(); g.translate(x, y); g.rotate(angle); g.globalAlpha *= alpha; g.lineJoin = 'round';
+// fx/fy -1: mirrored about the tip (near the right / bottom screen edge the body points inward).
+function drawPointer(x, y, { scale = 1, angle = REST, alpha = 1, fx = 1, fy = 1 } = {}) {
+  g.save(); g.translate(x, y); g.rotate(angle); g.scale(fx, fy); g.globalAlpha *= alpha; g.lineJoin = 'round';
   pointerPath(scale);
   g.shadowColor = T.shadow; g.shadowBlur = 6; g.shadowOffsetY = 2; g.fillStyle = T.ink; g.fill();
   g.shadowColor = 'transparent'; g.strokeStyle = T.paper; g.lineWidth = 2.5; g.stroke();
   g.restore();
 }
-// World position of a point given in pointer coordinates.
+// World position of a point given in pointer coordinates (mirrored with the pointer near an edge).
 function onPointer(px, py, angle = body.angle, s = body.scale) {
   const c = Math.cos(angle), sn = Math.sin(angle);
+  px *= flipX; py *= flipY;
   return { x: body.x + (px * c - py * sn) * s, y: body.y + (px * sn + py * c) * s };
 }
 
@@ -230,7 +233,7 @@ function plate(x, y, w, h, r = T.radius.m) {
   g.restore();
 }
 
-// One line of parts on a plate: {text, color, weight, size} | {dot: color} | {key: 'Enter ✓'} (a keycap) | {sp: px}.
+// One line of parts on a plate: {text, color, weight, size} | {dot: color} | {key: 'Enter'} (a keycap) | {sp: px}.
 const KEY_H = 18;
 function partWidth(p) {
   if (p.sp) return p.sp;
@@ -337,7 +340,7 @@ function captionGroup(x, y, alpha, capA, now, below) {
   const W = Math.max(cw, tw), H = ch + th + (ch && th ? 6 : 0);
   const avoid = [...labelRects(), ...buddyInk.obstacles(), buddyBox, ...(plan && window.buddyPlanRect ? [window.buddyPlanRect] : [])];
   const away = target ? { x: target.x, y: target.y } : buddyGhost.target();
-  const r = buddyLayout.placeCaption({ x, y: y + below }, { w: W, h: H }, avoid, bounds(), away, capSide);
+  const r = buddyLayout.placeCaption({ x, y: y + below, ...(faceX != null && { rx: faceX }) },{ w: W, h: H }, avoid, bounds(), away, capSide);
   capSide = r.side;
   if (track) {
     window.buddyTrackerRect = { x: r.x, y: r.y, w: tw, h: th };
@@ -365,34 +368,35 @@ function captionGroup(x, y, alpha, capA, now, below) {
 }
 
 // Access level, always on the buddy: a ring OUTSIDE the paper outline with a 2 px gap, so the cursor-set
-// silhouette is never recolored: look thin gray, ask accent, plan double violet, auto dashed amber (turning only
-// while an action runs). path(d) traces the outline pushed out by d px.
+// silhouette is never recolored. One hue: look thin faint, ask muted, plan a double accent ring, auto a solid
+// accent ring that dashes and turns only while an action runs. path(d) traces the outline pushed out by d px.
 const RING_GAP = 1.25 + 2; // half the 2.5 px paper outline, then the gap
-const RINGS = { look: [[1.5, 0]], ask: [[2, 0]], plan: [[1.5, 0], [1.5, 3.5]], auto: [[2, 0, true]] };
+const RINGS = { look: [[1.5, 0]], ask: [[1.5, 0]], plan: [[1.5, 0], [1.5, 3.5]], auto: [[2, 0, true]] };
 function levelRing(path, lvl, now) {
   if (!RINGS[lvl]) return;
   g.save(); g.lineJoin = 'round'; g.strokeStyle = T.levels[lvl]; g.shadowColor = 'rgba(0,0,0,0.35)'; g.shadowBlur = 2;
   for (const [w, off, dash] of RINGS[lvl]) {
     path(RING_GAP + off + w / 2);
-    if (dash) { g.setLineDash([4, 3]); g.lineDashOffset = flags.acting && !calm() ? -now / 45 : 0; }
+    if (dash && flags.acting) { g.setLineDash([4, 3]); g.lineDashOffset = calm() ? 0 : -now / 45; }
     g.lineWidth = w; g.stroke(); g.setLineDash([]);
   }
   g.restore();
 }
-// The AUTO tag shows while acting and for 5 s after a level change (with the dashed ring it keeps Autopilot visible, §8.2).
-const showAuto = now => settings.access === 'auto' && (flags.acting || now - levelChangedAt < AUTO_TAG_MS);
+// The AUTO tag shows while acting and for 5 s after a level change (with the accent ring it keeps Autopilot
+// visible, §8.2); never while a step waits, so a risky step shows only its red.
+const showAuto = now => settings.access === 'auto' && !flags.awaiting && (flags.acting || now - levelChangedAt < AUTO_TAG_MS);
 function autoChip(x, cy) {
-  g.save(); g.font = MONO(9, '700');
-  const w = g.measureText('AUTO').width + 8;
-  g.fillStyle = T.levels.auto; g.beginPath(); g.roundRect(x, cy - 7, w, 14, 4); g.fill();
-  g.fillStyle = T.ink; g.textBaseline = 'middle'; g.fillText('AUTO', x + 4, cy + 0.5);
+  g.save(); g.font = UI(10, '600');
+  const w = g.measureText('AUTO').width + 10;
+  g.fillStyle = rgba(T.accent, 0.18); g.beginPath(); g.roundRect(x, cy - 8, w, 16, 8); g.fill();
+  g.fillStyle = T.accent; g.textBaseline = 'middle'; g.fillText('AUTO', x + 5, cy + 0.5);
   g.restore();
   return w;
 }
-const autoChipW = () => { g.save(); g.font = MONO(9, '700'); const w = g.measureText('AUTO').width + 8; g.restore(); return w; };
-// The mode letter in a small ink badge at the pointer's tail, only when the mode is not Buddy.
-function modeBadge(p) {
-  if (!settings.badge || settings.mode === 'buddy') return;
+const autoChipW = () => { g.save(); g.font = UI(10, '600'); const w = g.measureText('AUTO').width + 10; g.restore(); return w; };
+// The mode letter in a small ink badge at the pointer's tail, for 5 s after the mode changes (never for Buddy).
+function modeBadge(p, now) {
+  if (!settings.badge || settings.mode === 'buddy' || now - modeChangedAt > AUTO_TAG_MS) return;
   g.save();
   g.beginPath(); g.arc(p.x, p.y, 7.5, 0, Math.PI * 2);
   g.fillStyle = T.ink; g.fill(); g.strokeStyle = T.paper; g.lineWidth = 1.5; g.stroke();
@@ -405,11 +409,13 @@ function modeBadge(p) {
 // while it waits. A text card (a draft to paste, a clipboard result) has plan.lines instead: wrapped, at most
 // CARD_ROWS rows; plan.mono (clipboard results, often tables) keeps each line as it is in Cascadia Mono.
 const CARD_ROWS = 14, STEP_ROWS = 3;
-// 'Enter ✓ paste it · Esc ✕' -> keycap parts while it waits; without waiting only the words ('pasting').
+// One keycap grammar everywhere: '[Enter] Paste  [Esc] Cancel', the keycap holds only the key name and the verb
+// follows in muted caption type. 'Enter Paste · Esc Cancel' -> keycap parts while it waits; without waiting only
+// the words ('Pasting').
 function footParts(foot, waits) {
   const out = [];
   for (const part of String(foot || '').split(' · ')) {
-    const key = /^(Enter ✓|Esc ✕)\s*(.*)$/.exec(part);
+    const key = /^(Enter|Esc)(?: [✓✕])?(?:\s+(.*))?$/.exec(part);
     if (key && !waits) continue;
     if (out.length) out.push({ sp: 12 });
     if (key) { out.push({ key: key[1] }); if (key[2]) out.push({ sp: 6 }, { text: key[2], size: 12, color: T.muted }); }
@@ -440,7 +446,7 @@ function planCard(x, y, now, alpha) {
     });
   }
   const waits = !plan.lines || plan.tone === 'ask';
-  const foot = plan.lines ? footParts(plan.foot, waits) : [{ key: 'Enter ✓' }, { sp: 6 }, { text: 'Run all', size: 12, color: T.muted }, { sp: 12 }, { key: 'Esc ✕' }];
+  const foot = plan.lines ? footParts(plan.foot, waits) : footParts('Enter Run all · Esc Cancel', true);
   g.font = UI(15, '600'); let w = g.measureText(head).width;
   g.font = bodyFont; rows.forEach(r => { w = Math.max(w, ind + g.measureText(r).width); });
   w = Math.max(w, partsWidth(foot)) + pad * 2;
@@ -477,10 +483,11 @@ function boardPill(text, alpha) {
 // ---------- the character ----------
 // Motifs from the cursor set, drawn at the pointer's top right (or the plate's corner).
 // busyArc: 'busy', a dark track with a sweeping accent arc; period in ms per turn.
-function busyArc(cx, cy, r, now, w = 3, period = 1130) {
+// track: the full circle under the arc (the big thinking ring uses a faint accent, calm on light pages too).
+function busyArc(cx, cy, r, now, w = 3, period = 1130, track = 'rgba(20,20,20,0.32)') {
   const a = calm() ? -Math.PI / 2 : (now / period) * Math.PI * 2;
   g.save(); g.lineCap = 'round';
-  g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.strokeStyle = 'rgba(20,20,20,0.32)'; g.lineWidth = w + 1; g.stroke();
+  g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.strokeStyle = track; g.lineWidth = w + 1; g.stroke();
   g.beginPath(); g.arc(cx, cy, r, a, a + Math.PI * 1.1); g.strokeStyle = T.accent; g.lineWidth = w; g.stroke();
   g.restore();
 }
@@ -530,32 +537,31 @@ function shimmer(path, x, w, now, period) {
 
 // The face pill: Cascadia Mono 12 px, paper on the plate (no outline); listening carries the waveform, the
 // AUTO tag rides at its end. flip {right, y}: where it goes instead when it would run off the right edge.
+// Thinking deeper: 'thinking deeper' trails the face in muted caption type for its first 1.5 s.
 function facePill(x, y, face, state, now, dt, flip) {
   g.save(); g.font = MONO(12);
   const listening = state === 'listening', auto = showAuto(now), tw = g.measureText(face).width, h = 22;
-  const w = tw + 16 + (listening ? WAVE_W + 6 : 0) + (auto ? autoChipW() + 6 : 0);
-  if (flip && x + w > innerWidth - 8) { x = flip.right - w; y = flip.y; }
+  const deepA = state === 'deep' && now - deepSince < 1500 ? 1 - Math.max(0, (now - deepSince - 1200) / 300) : 0;
+  const deepParts = [{ text: 'thinking deeper', size: 12, color: T.muted }], deepW = deepA ? partsWidth(deepParts) + 8 : 0;
+  g.font = MONO(12);
+  const w = tw + 16 + (listening ? WAVE_W + 6 : 0) + (auto ? autoChipW() + 6 : 0) + deepW;
+  if (flip && (flip.force || x + w > innerWidth - 8)) { x = flip.right - w; y = flip.y; }
   const top = y - h / 2, path = () => { g.beginPath(); g.roundRect(x, top, w, h, h / 2); };
   plate(x, top, w, h, h / 2);
   g.font = MONO(12); g.fillStyle = state === 'blocked' ? T.danger : T.paper; g.textBaseline = 'middle'; g.fillText(face, x + 8, y + 1);
   let cx = x + 8 + tw + 6;
   if (listening) { waveform(cx, y, now, dt); cx += WAVE_W + 6; }
-  if (auto) autoChip(cx, y);
+  if (auto) { autoChip(cx, y); cx += autoChipW() + 6; }
+  if (deepA) { g.save(); g.globalAlpha *= deepA; drawParts(deepParts, cx + 2, y); g.restore(); }
   if (state === 'thinking' || state === 'deep') shimmer(path, x, w, now, state === 'deep' ? 2000 : 1200);
   g.restore();
   return { x, y: top, w, h };
 }
 
-// Under the face: 'thinking deeper' for the first 1.5 s of that state, then the step dots of an Autopilot or
-// approved-plan loop (done filled, the current one a pulsing ring, '+n' past 10). Returns the rows' bottom.
+// Under the face: the step dots of an Autopilot or approved-plan loop (done filled, the current one a pulsing
+// ring, '+n' past 10). Returns the rows' bottom.
 function underFace(x, y, state, now) {
   let bottom = y;
-  if (state === 'deep' && now - deepSince < 1500) {
-    const a = 1 - Math.max(0, (now - deepSince - 1200) / 300);
-    const parts = [{ text: 'thinking deeper', size: 12, color: T.muted }], w = partsWidth(parts) + 20, h = 22;
-    g.save(); g.globalAlpha *= a; plate(x, bottom + 4, w, h, h / 2); drawParts(parts, x + 10, bottom + 4 + h / 2); g.restore();
-    bottom += 4 + h;
-  }
   if (steps) {
     const n = Math.min(10, Math.max(steps.total, steps.done + 1)), more = Math.max(steps.total, steps.done + 1) - n;
     g.save(); g.font = UI(11, '600');
@@ -611,29 +617,35 @@ function drawCharacter(state, now, dt, alpha) {
     if (state === 'thinking' || state === 'deep') shimmer(platePath, r.x, r.w, now, state === 'deep' ? 2000 : 1200);
     let low = r.y + r.h;
     if (still) {
-      modeBadge({ x: r.x - 2, y: r.y + r.h + 2 });
+      modeBadge({ x: r.x - 2, y: r.y + r.h + 2 }, now);
       if (state === 'thinking' || state === 'deep') { disc(r.x + r.w, r.y, 7, T.ink); busyArc(r.x + r.w, r.y, 4, now, 2.2, state === 'deep' ? 2000 : 1130); }
       else motif(state, { x: r.x + r.w, y: r.y }, now);
       low = underFace(r.x, r.y + r.h + 2, state, now);
     }
-    buddyBox = { x: r.x - 12, y: r.y - 12, w: r.w + 24, h: low - r.y + 24 };
+    faceX = r.x;
+    buddyBox ={ x: r.x - 12, y: r.y - 12, w: r.w + 24, h: low - r.y + 24 };
   } else {
     const sc = body.scale * (state === 'idle' && still && !calm() ? M.breath(now) : 1);
+    // Near the right or bottom edge the pointer mirrors about its tip, so its body (and badges) point inward.
+    flipX = x + 30 > innerWidth - 2 ? -1 : 1; flipY = y + 34 > innerHeight - 2 ? -1 : 1;
     const c = onPointer(PTR_C[0] * sc / body.scale, PTR_C[1] * sc / body.scale);
-    if (still) { g.save(); g.translate(x, y); g.rotate(body.angle); levelRing(d => pointerPath(sc, d), settings.access, now); g.restore(); }
-    drawPointer(x, y, { scale: sc, angle: body.angle });
-    // 'busy' (thinking): a ring concentric with the pointer's center, clear of the outline and the level ring;
-    // thinking deeper turns slower on a wider ring.
-    const ringR = still && state === 'thinking' ? 25 : still && state === 'deep' ? 29 : 0;
-    if (ringR) busyArc(c.x, c.y, ringR, now, 2.5, state === 'deep' ? 2000 : 1130);
+    if (still) { g.save(); g.translate(x, y); g.rotate(body.angle); g.scale(flipX, flipY); levelRing(d => pointerPath(sc, d), settings.access, now); g.restore(); }
+    drawPointer(x, y, { scale: sc, angle: body.angle, fx: flipX, fy: flipY });
+    // 'busy' (thinking): a thin ring concentric with the pointer's center, clear of the outline and the level
+    // ring, on a faint accent track; thinking deeper turns slower on a slightly wider ring.
+    const ringR = still && state === 'thinking' ? 23 : still && state === 'deep' ? 26 : 0;
+    if (ringR) busyArc(c.x, c.y, ringR, now, 1.5, state === 'deep' ? 2000 : 1130, rgba(T.accent, 0.2));
     const wantDX = ringR ? PTR_C[0] + ringR + 8 : 31;
     pillDX = calm() ? wantDX : pillDX + (wantDX - pillDX) * Math.min(1, dt / 90);
-    let box = { x: x - 12, y: y - 12, w: 41, h: 50 };
+    let box = { x: Math.min(x, x + 29 * flipX) - 12, y: Math.min(y, y + 38 * flipY) - 12, w: 41, h: 50 };
     if (ringR) box = { x: c.x - ringR - 3, y: c.y - ringR - 3, w: ringR * 2 + 6, h: ringR * 2 + 6 };
     if (still) {
-      modeBadge(onPointer(-4, 29));
-      motif(state, onPointer(20, 0), now);
-      const pill = facePill(x + pillDX, y + 13, face, state, now, dt, { right: x - 8, y: y - 18 }); // flipped: up-left of the tip
+      modeBadge(onPointer(-4, 29), now);
+      motif(state, onPointer(23, -3), now); // clear of the 2.5 px paper outline
+      // Beside the pointer; mirrored to its left when the pointer is (or the pill would run off the right edge).
+      const py = y + 13 * flipY;
+      const pill = facePill(x + pillDX, py, face, state, now, dt, { right: x - pillDX, y: py, force: flipX < 0 });
+      faceX = pill.x > x ? pill.x : null;
       const low = underFace(pill.x, pill.y + pill.h, state, now);
       const left = Math.min(box.x, pill.x), right = Math.max(box.x + box.w, pill.x + pill.w), top = Math.min(box.y, pill.y);
       box = { x: left, y: top, w: right - left, h: Math.max(box.y + box.h, low) - top };
@@ -688,7 +700,7 @@ function drawScene(now) {
 
 buddyInk.init(g, { bubble, badge, reserve, forget, labelRects, ease, bez });
 buddyGhost.init(g, {
-  pill, forget, reserve, box: () => buddyBox, arrived, calm, anchor: () => (body.visible ? { x: body.x, y: body.y } : cursor),
+  pill, forget, reserve, box: () => buddyBox, arrived, calm, captioned: () => !!caption && !caption.leaveAt && caption.role === 'buddy', anchor: () => (body.visible ? { x: body.x, y: body.y } : cursor),
   fly: p => pointAt({ ...p, action: true }), release: () => { if (target?.action) releaseAt = performance.now() + RELEASE_MS; },
 });
 (function loop(now) { draw(now); requestAnimationFrame(loop); })(performance.now());

@@ -1,12 +1,13 @@
 // A proposed action (SPEC §9.5): the buddy itself flies to the target, the target gets a soft highlight (a 2 px
 // accent ring at 70 % with an 18 % fill, scaling in 0.9 -> 1, fading 200 ms after the action), and a pill says
-// what it will do in plain words ('Send', "Type 'hello'"). Keycaps 'Enter ✓ · Esc ✕' only on a pill that waits;
-// a risky one gets a small danger dot, 'needs your OK' and a danger ring, nothing else red. Drags keep a dashed
+// what it will do in plain words ('Send', "Type 'hello'"). Keycaps [Enter] [Esc] only on a pill that waits; an
+// unasked step with its phrase in the caption shows no pill at all. A risky one gets a small danger dot and a
+// danger ring (the spoken question asks), nothing else red. Drags keep a dashed
 // path arrow, scrolls keep chevrons; typing and key presses show just the pill by the buddy. Drawing only: the
 // overlay stays click-through. Loaded after layout.js and before overlay.js, which calls buddyGhost.draw each
 // frame before the buddy and buddyGhost.label after it, so the pill avoids where the buddy is this frame.
 (function () {
-  let g, pill, forget, reserve, anchor, box, fly, release, arrived, calm, ghost = null, leaving = null, placedFor = null;
+  let g, pill, forget, reserve, anchor, box, fly, release, arrived, calm, captioned, ghost = null, leaving = null, placedFor = null;
   const clear = fade => { forget(k => k === 'ghost' || k.startsWith('ghost-target'), fade); placedFor = null; };
   const targeted = a => !!a && !(a.kind === 'type' || a.kind === 'key' || a.x == null);
 
@@ -67,7 +68,7 @@
   }
 
   window.buddyGhost = {
-    init(ctx, helpers) { g = ctx; ({ pill, forget, reserve, anchor, box, fly, release, arrived, calm } = helpers); },
+    init(ctx, helpers) { g = ctx; ({ pill, forget, reserve, anchor, box, fly, release, arrived, calm, captioned } = helpers); },
     active: () => !!ghost,
     target: () => (targeted(ghost) ? { x: ghost.x, y: ghost.y } : null),
     // The target highlight (and the one fading out). Its area is reserved so no label covers it.
@@ -88,11 +89,12 @@
       const t = targeted(ghost);
       if (t && !arrived()) return;
       const th = buddyTheme;
+      // An unasked step whose phrase is on screen needs no pill: the highlight and the caption name it.
+      if (!ghost.waits && t && captioned()) { forget(k => k === 'ghost', true); placedFor = null; return; }
       const parts = [
         ...(ghost.risky ? [{ dot: th.danger }] : []),
         { text: ghost.text || ghost.label, weight: '600' },
-        ...(ghost.risky ? [{ sp: 8 }, { text: 'needs your OK', color: th.muted }] : []),
-        ...(ghost.waits ? [{ sp: 12 }, { key: 'Enter ✓' }, { sp: 4 }, { key: 'Esc ✕' }] : []),
+        ...(ghost.waits ? [{ sp: 12 }, { key: 'Enter' }, { sp: 4 }, { key: 'Esc' }] : []),
       ];
       const b = box();
       if (placedFor && (Math.abs(b.x - placedFor.x) > 2 || Math.abs(b.y - placedFor.y) > 2 || Math.abs(b.w - placedFor.w) > 2)) forget(k => k === 'ghost', 'move');

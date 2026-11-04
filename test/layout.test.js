@@ -73,6 +73,10 @@ test('placeCaption: below right by default, keeps off the target ring and stays 
   // at the right edge: never off screen
   const edge = placeCaption({ x: 980, y: 600 }, size, [], bounds);
   assert.ok(edge.x >= 8 && edge.x + 300 <= 992 && edge.y >= 8 && edge.y + 60 <= 642, JSON.stringify(edge));
+  // rx: the right-hand side lines up with the face plate; the left-hand side is unchanged
+  assert.deepStrictEqual([placeCaption({ x: 300, y: 200, rx: 331 }, size, [], bounds).x], [331]);
+  const left = placeCaption({ x: 500, y: 200, rx: 531 }, size, [{ x: 520, y: 100, w: 400, h: 250 }], bounds);
+  assert.strictEqual(left.x, 500 - 18 - 300);
 });
 
 test('placeCaption: prefers the side away from the target, and keeps its side on a tie', () => {

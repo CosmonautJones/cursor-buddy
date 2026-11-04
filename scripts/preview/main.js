@@ -161,6 +161,10 @@ async function actionScenes(win) {
     const labels = await win.webContents.executeJavaScript('buddyLabels()');
     console.log(`${name}: labels ${JSON.stringify(labels.map(r => [Math.round(r.x), Math.round(r.y), Math.round(r.w), Math.round(r.h)]))} label overlaps ${labels.filter((a, i) => labels.some((b, j) => j > i && rectsHit(a, b))).length}`);
     await logPiles(win, name);
+    // The pointer (tip + its body, mirrored near an edge) must lie inside the canvas.
+    const ptr = await win.webContents.executeJavaScript('({ x: body.x, y: body.y, fx: flipX, fy: flipY, w: innerWidth, h: innerHeight })');
+    const xs = [ptr.x, ptr.x + 19 * ptr.fx], ys = [ptr.y, ptr.y + 26 * ptr.fy];
+    console.log(`${name}: pointer inside canvas ${Math.min(...xs) >= 0 && Math.max(...xs) <= ptr.w && Math.min(...ys) >= 0 && Math.max(...ys) <= ptr.h} (flip ${ptr.fx},${ptr.fy})`);
   }
 }
 
@@ -204,7 +208,7 @@ async function cardScenes(win) {
   const draftTag = parseTag("[DRAFT:Hi Dana,\n\nThanks for organizing! I'll be there on Friday at 7 at Lucia's. Looking forward to it.\n\nBest,\nTravis]");
   await win.webContents.executeJavaScript(`fire('settings',{access:'ask',mode:'buddy',badge:'B'}); fire('cursor',{x:330,y:420}); fire('state',{mode:'speaking'});
     fire('caption',{role:'buddy',text:"Here's a draft."});
-    fire('plan-pending', ${JSON.stringify({ title: 'Draft · 6 lines', lines: draftTag.text.split('\n'), foot: 'Enter ✓ paste it · Esc ✕', tone: 'ask' })});`);
+    fire('plan-pending', ${JSON.stringify({ title: 'Draft · 6 lines', lines: draftTag.text.split('\n'), foot: 'Enter Paste · Esc Cancel', tone: 'ask' })});`);
   await new Promise(r => setTimeout(r, 1500));
   await capture(win, 'helper-draft-preview.png');
   await win.loadFile(path.join(__dirname, 'preview.html'));
@@ -282,9 +286,9 @@ async function v05Scenes(win) {
     crops.push((await win.webContents.capturePage({ x: 380, y: 300, width: 360, height: 130 })).toDataURL());
   }
   await win.loadURL(`data:text/html,${encodeURIComponent(`<meta charset="utf-8"><body style="margin:0;background:#888;font:12px Segoe UI;color:#eee;display:grid;grid-template-columns:repeat(3,360px);gap:4px">
-    ${dots.map(([n], i) => `<div><img src="${crops[i]}" style="display:block"><div style="padding:2px 4px;background:#222">${n}</div></div>`).join('')}</body>`)}`);
+    ${dots.map(([n], i) => `<div><img src="${crops[i]}" style="display:block"><div style="padding:2px 4px 8px;background:#222">${n}</div></div>`).join('')}</body>`)}`);
   await wait(400);
-  fs.writeFileSync(path.join(__dirname, '..', '..', 'test-results', 'step-dots-preview.png'), (await win.webContents.capturePage({ x: 0, y: 0, width: 1088, height: 152 })).toPNG());
+  fs.writeFileSync(path.join(__dirname, '..', '..', 'test-results', 'step-dots-preview.png'), (await win.webContents.capturePage({ x: 0, y: 0, width: 1088, height: 162 })).toPNG());
   console.log('wrote step-dots-preview.png');
 
   // Captions phrase by phrase: the third phrase just arrived (full), the one before it dimmed, the first gone.
@@ -330,7 +334,7 @@ async function buddyStates(win) {
         ${state === 'pointing' ? "fire('point',{x:132,y:52});" : ''}`);
       await new Promise(r => setTimeout(r, state === 'pointing' ? 3000 : 1100));
       await settle(win);
-      cells.push((await win.webContents.capturePage({ x: 40, y: 0, width: 340, height: 104 })).toDataURL());
+      cells.push((await win.webContents.capturePage({ x: 40, y: 0, width: 400, height: 128 })).toDataURL());
     }
   }
   const tofu = await win.webContents.executeJavaScript(`(() => {
@@ -341,13 +345,13 @@ async function buddyStates(win) {
     return chars.filter(ch => !(ch >= '̀' && ch <= 'ͯ') &&px(ch) === none);
   })()`);
   console.log(`buddy-states tofu glyphs: ${tofu.length ? tofu.join(' ') : 'none'}`);
-  win.setContentSize(80 + 4 * 342, 22 + STATES.length * 106);
+  win.setContentSize(80 + 4 * 402, 22 + STATES.length * 130);
   await win.loadURL(`data:text/html,${encodeURIComponent(`<meta charset="utf-8"><body style="margin:0;overflow:hidden;background:#777;font:12px Segoe UI;color:#fff">
-    <div style="display:grid;grid-template-columns:80px repeat(4,340px);grid-template-rows:20px;grid-auto-rows:104px;gap:2px">
+    <div style="display:grid;grid-template-columns:80px repeat(4,400px);grid-template-rows:20px;grid-auto-rows:128px;gap:2px">
     <div></div>${cols.map(([s, b]) => `<div style="padding:3px">${s} on ${b}</div>`).join('')}
     ${STATES.map(([st], r) => `<div style="padding:6px">${st}</div>${cols.map((_, c) => `<img src="${cells[r * cols.length + c]}" style="display:block">`).join('')}`).join('')}</div></body>`)}`);
   await new Promise(r => setTimeout(r, 500));
-  const grid = await win.webContents.capturePage({ x: 0, y: 0, width: 80 + 4 * 342, height: 22 + STATES.length * 106 });
+  const grid = await win.webContents.capturePage({ x: 0, y: 0, width: 80 + 4 * 402, height: 22 + STATES.length * 130 });
   fs.writeFileSync(path.join(__dirname, '..', '..', 'test-results', 'buddy-states.png'), grid.toPNG());
   console.log('wrote buddy-states.png');
 }

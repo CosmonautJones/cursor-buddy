@@ -45,10 +45,11 @@
   // The caption plate beside the buddy at `anchor` (its pointer tip): below right, below left, above right, above
   // left (each clamped on screen). Least overlap with `obstacles` (the target ring, marks, labels, the buddy) wins;
   // on a tie the one farther from `away` (the pointed target) wins, then `prev` (the side used last frame, so it
-  // does not hop), then the order above.
+  // does not hop), then the order above. anchor.rx: the right-hand plates' left edge instead of x + 18 (the face
+  // plate's x, so caption and face line up).
   function placeCaption(anchor, size, obstacles, bounds, away = null, prev = 0) {
-    const { x, y } = anchor, { w, h } = size;
-    const cands = [[x + 18, y + 36], [x - 18 - w, y + 36], [x + 18, y - 18 - h], [x - 18 - w, y - 18 - h]]
+    const { x, y } = anchor, { w, h } = size, rx = anchor.rx ?? x + 18;
+    const cands = [[rx, y + 36], [x - 18 - w, y + 36], [rx, y - 18 - h], [x - 18 - w, y - 18 - h]]
       .map(([cx, cy]) => clampRect({ x: cx, y: cy, w, h }, bounds));
     const far = r => (away ? Math.round(Math.hypot(r.x + w / 2 - away.x, r.y + h / 2 - away.y) / 24) : 0);
     const score = (r, i) => [Math.round(cost(r, obstacles)), -far(r), i === prev ? 0 : 1, i];
