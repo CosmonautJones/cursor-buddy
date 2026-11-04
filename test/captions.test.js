@@ -27,6 +27,23 @@ test('wrapLines splits words longer than maxW and handles empty text', () => {
   assert.deepStrictEqual(wrapLines(measure, 'hi  there\nyou', 1000, 4), ['hi there you']);
 });
 
+test('wrapLines balance: the last two lines share the words, no one-word widow', () => {
+  const text = 'To export, open the File menu in the top left corner and choose it.';
+  const plain = wrapLines(measure, text, 230, 10);
+  assert.strictEqual(plain.at(-1).split(' ').length, 1); // the widow this fixes
+  const lines = wrapLines(measure, text, 230, 10, { balance: true });
+  assert.strictEqual(lines.join(' '), plain.join(' ')); // same words, same order
+  assert.ok(lines.at(-1).split(' ').length >= 2, JSON.stringify(lines));
+  assert.ok(lines.every(l => measure(l) <= 230));
+  const [a, b] = lines.slice(-2).map(measure);
+  assert.ok(Math.abs(a - b) <= 40, `${a} vs ${b}`);
+  assert.deepStrictEqual(wrapLines(measure, 'one line only', 230, 10, { balance: true }), ['one line only']);
+  // with maxLines the balanced tail is what is kept
+  const kept = wrapLines(measure, `${'word '.repeat(40)}end.`, 140, 3, { balance: true });
+  assert.strictEqual(kept.length, 3);
+  assert.ok(kept.at(-1).split(' ').length >= 2);
+});
+
 test('buddyWanted: always shown when alwaysShow is on', () => {
   assert.strictEqual(buddyWanted({ alwaysShow: true, mode: 'idle', quietSince: -Infinity, now: 1e6 }), true);
 });

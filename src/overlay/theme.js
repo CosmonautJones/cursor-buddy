@@ -17,7 +17,9 @@
     space: [0, 4, 8, 12, 16, 24, 32], // space[n] = --space-n
     // [size, lineHeight, weight]; Display face at 20 px and up.
     type: { display: [28, 34, 600], title: [20, 26, 600], headline: [15, 20, 600], body: [13, 18, 400], overlayBody: [14, 20, 400], caption: [12, 16, 400], footnote: [11, 14, 400] },
-    motion: { fast: 120, base: 200, slow: 320 },
+    motion: { fast: 120, base: 200, slow: 320, out: 140, spring: { k: 170, c: 26 }, springSoft: { k: 120, c: 20 } },
+    // The one overlay plate (labels, pills, cards, captions, tracker, board strip): r-m, padding 8/12.
+    overlayPlate: { fill: 'rgba(28,28,30,0.86)', highlight: 'rgba(255,255,255,0.06)', edge: 'rgba(255,255,255,0.10)', padY: 8, padX: 12 },
     font: '"Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif',
     fontDisplay: '"Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif',
     mono: '"Cascadia Mono", "Segoe UI Symbol", Consolas, monospace',

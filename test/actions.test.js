@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { parseKeys, actionPoint, actionLabel, classifyReply, createActLoop, actGoalText, planGoalText } = require('../src/actions');
+const { parseKeys, actionPoint, actionLabel, pillText, classifyReply, createActLoop, actGoalText, planGoalText } = require('../src/actions');
 
 test('parseKeys maps names to virtual keys in order', () => {
   assert.deepStrictEqual(parseKeys('ctrl+s'), [0x11, 0x53]);
@@ -70,6 +70,22 @@ test('actionLabel says what will happen', () => {
   assert.strictEqual(actionLabel({ kind: 'scroll', notches: 3 }), 'scroll down 3');
   assert.strictEqual(actionLabel({ kind: 'scroll', notches: -2 }), 'scroll up 2');
   assert.strictEqual(actionLabel({ kind: 'drag', label: 'Item to Folder' }), 'drag Item to Folder');
+});
+
+test('pillText says it like a person, actionLabel is unchanged', () => {
+  assert.strictEqual(pillText({ kind: 'click', label: 'Send' }), 'Send');
+  assert.strictEqual(pillText({ kind: 'click', label: 'all statuses' }), 'All statuses');
+  assert.strictEqual(pillText({ kind: 'click', label: '' }), 'Click here');
+  assert.strictEqual(pillText({ kind: 'doubleclick', label: 'report.pdf' }), 'Open report.pdf');
+  assert.strictEqual(pillText({ kind: 'rightclick', label: 'the file' }), 'Menu for the file');
+  assert.strictEqual(pillText({ kind: 'type', text: 'hello' }), "Type 'hello'");
+  assert.strictEqual(pillText({ kind: 'type', text: 'x'.repeat(45) }), `Type '${'x'.repeat(40)}…'`);
+  assert.strictEqual(pillText({ kind: 'key', keys: 'ctrl+s' }), 'Press Ctrl+S');
+  assert.strictEqual(pillText({ kind: 'scroll', notches: 3 }), 'Scroll down');
+  assert.strictEqual(pillText({ kind: 'scroll', notches: -2 }), 'Scroll up');
+  assert.strictEqual(pillText({ kind: 'drag', label: 'WO-1044 to Open' }), 'Move WO-1044 to Open');
+  assert.strictEqual(pillText({ kind: 'paste', text: 'a' + String.fromCharCode(10) + 'b' }), 'Paste the draft (2 lines)');
+  assert.strictEqual(actionLabel({ kind: 'click', label: 'Send' }), 'click Send'); // the log/risk wording stays
 });
 
 test('classifyReply: approve, reject or a new request', () => {

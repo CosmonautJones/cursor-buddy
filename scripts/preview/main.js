@@ -9,6 +9,15 @@ async function logOverlaps(win, name) {
   const n = await win.webContents.executeJavaScript('buddyLayout.countOverlaps(buddyLabels())');
   console.log(`${name} label overlaps: ${n}`);
 }
+// Is anything piled on the pointed target (a 44 px square around it, the highlight ring)? The action pill and
+// the caption must keep off it.
+async function logPiles(win, name) {
+  const { t, map, cap } = await win.webContents.executeJavaScript('({ t: buddyGhost.target(), map: buddyLabelMap(), cap: window.buddyCaptionRect || null })');
+  if (!t) return console.log(`${name}: no target`);
+  const ring = { x: t.x - 22, y: t.y - 22, w: 44, h: 44 };
+  const hit = r => !!(r && r.x < ring.x + ring.w && ring.x < r.x + r.w && r.y < ring.y + ring.h && ring.y < r.y + r.h);
+  console.log(`${name}: pill on target ${hit(map.ghost)}, caption on target ${hit(cap)}`);
+}
 // Two animation frames first: a hidden window's first capture can otherwise be a stale frame.
 const settle = win => win.webContents.executeJavaScript('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
 async function capture(win, name) {
@@ -18,19 +27,29 @@ async function capture(win, name) {
   fs.mkdirSync(path.dirname(out), { recursive: true }); fs.writeFileSync(out, img.toPNG());
   console.log('wrote', out);
 }
-// BUDDY_PREVIEW_SOFTWARE=1: software rendering, for machines where the GPU process gives out after many reloads
-// ("Render frame was disposed" in the buddy-states grid).
+// BUDDY_PREVIEW_SOFTWARE=1: software rendering, for machines where the GPU process gives out after many reloads.
 if (process.env.BUDDY_PREVIEW_SOFTWARE) app.disableHardwareAcceleration();
-app.whenReady().then(async () => {
-  process.on('unhandledRejection', e => { console.log(`preview failed: ${e.stack}`); app.exit(1); });
+// Each scene group runs in a fresh hidden window that is destroyed afterwards: one window reloaded a hundred
+// times ended in "Render frame was disposed" and a hang after board-strip.
+function fresh() {
   const win = new BrowserWindow({ width: 1000, height: 650, show: false, webPreferences: { preload: undefined, contextIsolation: false, backgroundThrottling: false } }); // like the overlay: no rAF throttling
   win.webContents.on('console-message', e => { if (e.level === 'error') console.log(`[overlay error] ${e.message}`); });
-  if (process.env.BUDDY_PREVIEW !== 'states') await scenes(win);
-  await buddyStates(win);
-  app.quit();
+  return win;
+}
+app.on('window-all-closed', () => {}); // destroying a group's window must not end the run
+app.whenReady().then(async () => {
+  process.on('unhandledRejection', e => { console.log(`preview failed: ${e.stack}`); app.exit(1); });
+  const all = [marksScenes, actionScenes, levelScenes, cardScenes, boardScenes, v05Scenes, buddyStates];
+  const groups = { states: [buddyStates], levels: [levelScenes], v05: [v05Scenes] }[process.env.BUDDY_PREVIEW] || all;
+  for (const group of groups) {
+    const win = fresh();
+    try { await group(win); } finally { win.destroy(); }
+  }
+  console.log('preview done');
+  app.exit(0);
 });
 
-async function scenes(win) {
+async function marksScenes(win) {
   await win.loadFile(path.join(__dirname, 'preview.html'));
   const tags = ['[CIRCLE:120,330,34:Work order:screen1]', '[ARROW:420,120,250,330:open this:screen1]', '[BOX:60,290,940,380:screen1]',
     '[HIGHLIGHT:60,420,600,450:screen1]', '[UNDERLINE:60,520,400,520:screen1]', '[SKETCH:Work order flow|Open->In progress:assign|In progress->Done:verify|Open->Cancelled]'];
@@ -104,15 +123,20 @@ async function scenes(win) {
   await win.webContents.executeJavaScript(`fire('state',{mode:'speaking'}); fire('caption',{role:'user',text:'where do I export this?'}); ${said.map(t => `fire('caption',{role:'buddy',text:${JSON.stringify(t)},append:true});`).join('')}`);
   await new Promise(r => setTimeout(r, 1500));
   await capture(win, 'captions-preview.png');
+}
 
-  // Proposed actions (ghost cursor, dashed ring, pill): click, drag, scroll and typing by the buddy.
-  const ghosts = [['click', { kind: 'click', label: 'click All statuses', x: 115, y: 211 }], ['drag', { kind: 'drag', label: 'drag WO-1044 to Open', x: 122, y: 450, x2: 122, y2: 330 }],
-    ['scroll', { kind: 'scroll', label: 'scroll down 3', x: 300, y: 400, notches: 3 }], ['type', { kind: 'type', label: "type 'Replace bearing'" }]];
+async function actionScenes(win) {
+  // Proposed actions (the buddy at the target, its highlight, the pill): click, drag, scroll and typing, each asked.
+  const ghosts = [['click', { kind: 'click', label: 'click All statuses', text: 'All statuses', x: 115, y: 211, waits: true }],
+    ['drag', { kind: 'drag', label: 'drag WO-1044 to Open', text: 'Move WO-1044 to Open', x: 122, y: 450, x2: 122, y2: 330, waits: true }],
+    ['scroll', { kind: 'scroll', label: 'scroll down 3', text: 'Scroll down', x: 300, y: 400, notches: 3, waits: true }],
+    ['type', { kind: 'type', label: "type 'Replace bearing'", text: "Type 'Replace bearing'", waits: true }]];
   for (const [name, g] of ghosts) {
     await win.loadFile(path.join(__dirname, 'preview.html'));
-    await win.webContents.executeJavaScript(`fire('cursor',{x:640,y:300}); fire('state',{mode:'idle'}); fire('action-pending', ${JSON.stringify(g)});`);
-    await new Promise(r => setTimeout(r, 2000));
+    await win.webContents.executeJavaScript(`fire('cursor',{x:640,y:300}); fire('state',{mode:'speaking', awaiting: true}); fire('action-pending', ${JSON.stringify(g)});`);
+    await new Promise(r => setTimeout(r, 3000));
     await capture(win, `action-${name}-preview.png`);
+    await logPiles(win, `action-${name}`);
   }
 
   // Edge cases: a risky click on Autopilot (danger ring, the pill clear of the buddy's face pill after it
@@ -121,9 +145,9 @@ async function scenes(win) {
   const rectsHit = (a, b) => !!(a && b && a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h);
   const edges = [
     ['action-risky-auto', `fire('settings',{access:'auto',mode:'dev',badge:'D'}); fire('cursor',{x:470,y:330}); fire('state',{mode:'idle'});
-      fire('action-pending', ${JSON.stringify({ kind: 'click', label: 'click Send', x: 520, y: 360, risky: true })});`, 4000],
+      fire('action-pending', ${JSON.stringify({ kind: 'click', label: 'click Send', text: 'Send', x: 520, y: 360, risky: true, waits: true })});`, 4000],
     ['action-edge', `fire('settings',{access:'ask',mode:'buddy',badge:'B'}); fire('cursor',{x:innerWidth-40,y:innerHeight-60}); fire('state',{mode:'idle'});
-      fire('action-pending', {...${JSON.stringify({ kind: 'click', label: 'click Save and close all documents in this window' })}, x: innerWidth - 15, y: innerHeight - 10});`, 2500],
+      fire('action-pending', {...${JSON.stringify({ kind: 'click', label: 'click Save and close all documents in this window', text: 'Save and close all documents in this window', waits: true })}, x: innerWidth - 15, y: innerHeight - 10});`, 2500],
     ['plan-edge', `fire('settings',{access:'plan',mode:'buddy',badge:'B'}); fire('cursor',{x:innerWidth-40,y:420}); fire('state',{mode:'speaking'});
       fire('plan-pending', ${JSON.stringify({ title: 'Rename every exported invoice PDF in the Downloads folder', steps: ['Open File Explorer and navigate to the Downloads folder where the invoices were saved', 'Sort the files by date modified', 'Rename each invoice using the client name from the first line of the PDF, then the invoice date'] })});`, 2500],
     ['caption-edge', `fire('settings',{access:'ask',mode:'dev',badge:'D',captions:true}); fire('cursor',{x:innerWidth-40,y:200}); fire('state',{mode:'speaking'});
@@ -136,8 +160,11 @@ async function scenes(win) {
     await capture(win, `${name}-preview.png`);
     const labels = await win.webContents.executeJavaScript('buddyLabels()');
     console.log(`${name}: labels ${JSON.stringify(labels.map(r => [Math.round(r.x), Math.round(r.y), Math.round(r.w), Math.round(r.h)]))} label overlaps ${labels.filter((a, i) => labels.some((b, j) => j > i && rectsHit(a, b))).length}`);
+    await logPiles(win, name);
   }
+}
 
+async function levelScenes(win) {
   // Access levels: the buddy's ring and mode badge at each level (cropped around the buddy, side by side, the
   // matching tray icon under each), over the light fixture and a dark strip.
   const crops = [];
@@ -148,16 +175,18 @@ async function scenes(win) {
       fire('settings',{access:'${access}',mode:'${mode}',badge:'${badge}',motion:'full'}); fire('cursor',{x:178,y:82}); fire('state',{mode:'idle'});`);
     await new Promise(r => setTimeout(r, 900));
     await settle(win);
-    crops.push((await win.webContents.capturePage({ x: 100, y: 40, width: 220, height: 110 })).toDataURL());
+    crops.push((await win.webContents.capturePage({ x: 150, y: 40, width: 240, height: 110 })).toDataURL());
   }
   const trays = levels.map(([l]) => nativeImage.createFromPath(path.join(__dirname, '..', '..', 'assets', `tray-${l}.png`)).toDataURL());
-  await win.loadURL(`data:text/html,${encodeURIComponent(`<meta charset="utf-8"><body style="margin:0;background:#888;display:grid;grid-template-columns:repeat(4,220px);gap:4px;font:12px Segoe UI">
+  await win.loadURL(`data:text/html,${encodeURIComponent(`<meta charset="utf-8"><body style="margin:0;background:#888;display:grid;grid-template-columns:repeat(4,240px);gap:4px;font:12px Segoe UI">
     ${crops.map((c, i) => `<div><img src="${c}" style="display:block"><div style="display:flex;gap:8px;align-items:center;padding:4px;background:#222;color:#eee"><img src="${trays[i]}" width="32"><img src="${trays[i]}" width="16">${levels[i][0]} · ${levels[i][1]}</div></div>`).join('')}</body>`)}`);
   await new Promise(r => setTimeout(r, 500));
-  const lv = await win.webContents.capturePage({ x: 0, y: 0, width: 892, height: 156 });
+  const lv = await win.webContents.capturePage({ x: 0, y: 0, width: 972, height: 156 });
   fs.writeFileSync(path.join(__dirname, '..', '..', 'test-results', 'levels-preview.png'), lv.toPNG());
   console.log('wrote levels-preview.png');
+}
 
+async function cardScenes(win) {
   // Ask once per task: the plan card waiting for its one approval, with Buddy's sentence in the captions.
   await win.loadFile(path.join(__dirname, 'preview.html'));
   const plan = parseTag('[PLAN:Show only open work orders|Open the All statuses filter|Choose Open|Check that only open orders show]');
@@ -184,7 +213,9 @@ async function scenes(win) {
     fire('plan-pending', ${JSON.stringify({ title: 'Clipboard · 3 → 3 lines', lines: clipTag.text.split('\n'), foot: 'Look only · not copied', tone: 'look', mono: true })});`);
   await new Promise(r => setTimeout(r, 1500));
   await capture(win, 'helper-clipboard-preview.png');
+}
 
+async function boardScenes(win) {
   // Agent strip by the buddy: two running and one done (any mode), Dev mode with only finished tasks, the
   // ASCII buddy, and a caption under it; cropped side by side over the light fixture and a dark strip.
   const strips = [
@@ -221,11 +252,72 @@ async function scenes(win) {
   console.log('wrote board-strip-preview.png');
 }
 
+// v0.5 scenes: thinking deeper, step dots, captions phrase by phrase, the target highlight asked / on
+// Autopilot, and a risky one.
+async function v05Scenes(win) {
+  const load = () => win.loadFile(path.join(__dirname, 'preview.html'));
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+
+  // Thinking deeper: the bridge in the caption, the slow wide ring, '(◔_◔)…' and the 'thinking deeper' label.
+  await load();
+  await win.webContents.executeJavaScript(`fire('settings',{access:'ask',mode:'buddy',badge:'B',motion:'full'}); fire('cursor',{x:330,y:300}); fire('state',{mode:'speaking'});
+    fire('caption',{role:'user',text:'why is this query so slow?'}); fire('caption',{role:'buddy',text:'Good question, let me look at that properly.'});
+    setTimeout(() => fire('state',{mode:'deep'}), 300);`);
+  await wait(1000);
+  await capture(win, 'deep-state-preview.png');
+
+  // Step dots under the face: Autopilot at step 3 of 5 (the click runs by itself: no keycaps), 14 steps (+n), ASCII.
+  const dots = [
+    ['auto 3/5', { access: 'auto', mode: 'buddy', badge: 'B', buddyStyle: 'cursor' }, { done: 2, total: 5 }],
+    ['plan 4/14', { access: 'plan', mode: 'dev', badge: 'D', buddyStyle: 'cursor' }, { done: 3, total: 14 }],
+    ['ascii 1/3', { access: 'auto', mode: 'buddy', badge: 'B', buddyStyle: 'ascii' }, { done: 0, total: 3 }],
+  ];
+  const crops = [];
+  for (const [, set, st] of dots) {
+    await load();
+    await win.webContents.executeJavaScript(`fire('settings', ${JSON.stringify({ ...set, motion: 'full' })}); fire('cursor',{x:640,y:300}); fire('state',{mode:'thinking',acting:true});
+      fire('steps', ${JSON.stringify(st)});
+      fire('action-pending', ${JSON.stringify({ kind: 'click', label: 'click Open', text: 'Open', x: 470, y: 334, auto: true, waits: false })});`);
+    await wait(2600); await settle(win);
+    crops.push((await win.webContents.capturePage({ x: 380, y: 300, width: 360, height: 130 })).toDataURL());
+  }
+  await win.loadURL(`data:text/html,${encodeURIComponent(`<meta charset="utf-8"><body style="margin:0;background:#888;font:12px Segoe UI;color:#eee;display:grid;grid-template-columns:repeat(3,360px);gap:4px">
+    ${dots.map(([n], i) => `<div><img src="${crops[i]}" style="display:block"><div style="padding:2px 4px;background:#222">${n}</div></div>`).join('')}</body>`)}`);
+  await wait(400);
+  fs.writeFileSync(path.join(__dirname, '..', '..', 'test-results', 'step-dots-preview.png'), (await win.webContents.capturePage({ x: 0, y: 0, width: 1088, height: 152 })).toPNG());
+  console.log('wrote step-dots-preview.png');
+
+  // Captions phrase by phrase: the third phrase just arrived (full), the one before it dimmed, the first gone.
+  await load();
+  const phrases = ['To export, open the File menu up top.', 'Choose Export as PDF, then pick a folder for it.', 'Hit Save and it writes in the background.'];
+  await win.webContents.executeJavaScript(`fire('settings',{access:'ask',mode:'buddy',badge:'B',motion:'full'}); fire('cursor',{x:360,y:260}); fire('state',{mode:'speaking'});
+    fire('caption',{role:'user',text:'where do I export this?'});
+    ${phrases.map((t, i) => `setTimeout(() => fire('caption',{role:'buddy',text:${JSON.stringify(t)},append:${i > 0}}), ${i * 400});`).join('')}`);
+  await wait(1400);
+  await capture(win, 'caption-phrases-preview.png');
+  console.log(`caption-phrases rect ${JSON.stringify(await win.webContents.executeJavaScript('window.buddyCaptionRect'))}`);
+
+  // The target highlight: asked (keycaps, the pill waits) and on Autopilot (no keycaps), with Buddy's phrase.
+  const hl = [
+    ['highlight-click-asked', { access: 'ask', mode: 'buddy', badge: 'B' }, { mode: 'speaking', awaiting: true }, { kind: 'click', label: 'click All statuses', text: 'All statuses', x: 115, y: 211, waits: true }, 'Want me to open the status filter?'],
+    ['highlight-click-auto', { access: 'auto', mode: 'buddy', badge: 'B' }, { mode: 'speaking', acting: true }, { kind: 'click', label: 'click Open', text: 'Open', x: 470, y: 334, auto: true, waits: false }, 'Picking Open.'],
+    ['highlight-risky', { access: 'auto', mode: 'buddy', badge: 'B' }, { mode: 'speaking', awaiting: true }, { kind: 'click', label: 'click Send', text: 'Send', x: 520, y: 430, risky: true, waits: true }, 'Ready to send it?'],
+  ];
+  for (const [name, set, st, a, said] of hl) {
+    await load();
+    await win.webContents.executeJavaScript(`fire('settings', ${JSON.stringify({ ...set, motion: 'full' })}); fire('cursor',{x:640,y:330}); fire('state', ${JSON.stringify(st)});
+      fire('caption',{role:'buddy',text:${JSON.stringify(said)}}); fire('action-pending', ${JSON.stringify(a)});`);
+    await wait(3000);
+    await capture(win, `${name}-preview.png`);
+    await logPiles(win, name);
+  }
+}
+
 async function buddyStates(win) {
   // Every buddy state x {cursor, ascii} x {dark, light background}, cropped around the buddy into one grid.
-  const STATES = [['idle', {}], ['listening', {}], ['thinking', {}], ['speaking', {}], ['pointing', {}], ['awaiting', { awaiting: true }],
+  const STATES = [['idle', {}], ['listening', {}], ['thinking', {}], ['deep', {}], ['speaking', {}], ['pointing', {}], ['awaiting', { awaiting: true }],
     ['acting', { acting: true }], ['teaching', { teaching: true }], ['agents', { agents: 2 }], ['blocked', { blocked: true, hint: "I don't type into password fields" }]];
-  const modeOf = { listening: 'listening', thinking: 'thinking', speaking: 'speaking', pointing: 'speaking', awaiting: 'speaking', acting: 'thinking' };
+  const modeOf = { listening: 'listening', thinking: 'thinking', deep: 'deep', speaking: 'speaking', pointing: 'speaking', awaiting: 'speaking', acting: 'thinking' };
   const cols = [['cursor', '#1e1e1e'], ['cursor', '#ffffff'], ['ascii', '#1e1e1e'], ['ascii', '#ffffff']];
   const cells = [];
   for (const [state, extra] of STATES) {

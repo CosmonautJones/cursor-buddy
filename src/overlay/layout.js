@@ -42,6 +42,24 @@
     return best;
   }
 
+  // The caption plate beside the buddy at `anchor` (its pointer tip): below right, below left, above right, above
+  // left (each clamped on screen). Least overlap with `obstacles` (the target ring, marks, labels, the buddy) wins;
+  // on a tie the one farther from `away` (the pointed target) wins, then `prev` (the side used last frame, so it
+  // does not hop), then the order above.
+  function placeCaption(anchor, size, obstacles, bounds, away = null, prev = 0) {
+    const { x, y } = anchor, { w, h } = size;
+    const cands = [[x + 18, y + 36], [x - 18 - w, y + 36], [x + 18, y - 18 - h], [x - 18 - w, y - 18 - h]]
+      .map(([cx, cy]) => clampRect({ x: cx, y: cy, w, h }, bounds));
+    const far = r => (away ? Math.round(Math.hypot(r.x + w / 2 - away.x, r.y + h / 2 - away.y) / 24) : 0);
+    const score = (r, i) => [Math.round(cost(r, obstacles)), -far(r), i === prev ? 0 : 1, i];
+    let best = 0, bs = score(cands[0], 0);
+    for (let i = 1; i < cands.length; i++) {
+      const s = score(cands[i], i);
+      for (let j = 0; j < s.length; j++) if (s[j] !== bs[j]) { if (s[j] < bs[j]) { best = i; bs = s; } break; }
+    }
+    return { ...cands[best], side: best };
+  }
+
   // Areas a mark covers that labels and sketches should stay off (arrows: just their padded ends).
   function markBoxes(m) {
     const rect = (x1, y1, x2, y2, pad = 0) => ({ x: Math.min(x1, x2) - pad, y: Math.min(y1, y2) - pad, w: Math.abs(x2 - x1) + pad * 2, h: Math.abs(y2 - y1) + pad * 2 });
@@ -76,7 +94,7 @@
     g.lineTo(last[0], last[1]);
   }
 
-  const api = { overlapArea, placeLabel, placeSketch, markBoxes, countOverlaps, smoothPath };
+  const api = { overlapArea, placeLabel, placeSketch, placeCaption, markBoxes, countOverlaps, smoothPath };
   globalThis.buddyLayout = api;
   if (typeof module !== 'undefined') module.exports = api;
 })();

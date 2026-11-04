@@ -2,8 +2,9 @@
 (function () {
   // Greedy word wrap; words wider than maxW are split by character. Keeps the last maxLines lines; when
   // earlier ones are dropped the first kept line starts with '…' at a word boundary, so it never reads as
-  // the start of the text.
-  function wrapLines(measure, text, maxW, maxLines) {
+  // the start of the text. balance: split the last two lines' words so they are about the same width (no
+  // one-word widow like "it.").
+  function wrapLines(measure, text, maxW, maxLines, { balance = false } = {}) {
     const lines = [], fresh = []; // fresh[i]: line i starts at a word boundary
     let line = '', lineFresh = true;
     const push = (l, f) => { lines.push(l); fresh.push(f); };
@@ -20,6 +21,16 @@
       else { if (!line) lineFresh = wordFresh; line = next; }
     }
     if (line) push(line, lineFresh);
+    const n = lines.length;
+    if (balance && n >= 2 && fresh[n - 2] && fresh[n - 1]) {
+      const words = `${lines[n - 2]} ${lines[n - 1]}`.split(' ');
+      let best = null, bestW = Infinity;
+      for (let k = words.length - 1; k >= 1; k--) { // ties keep the longer first line
+        const a = words.slice(0, k).join(' '), b = words.slice(k).join(' '), w = Math.max(measure(a), measure(b));
+        if (measure(a) <= maxW && measure(b) <= maxW && w < bestW) { best = [a, b]; bestW = w; }
+      }
+      if (best) { lines[n - 2] = best[0]; lines[n - 1] = best[1]; }
+    }
     if (lines.length <= maxLines) return lines;
     let i = lines.length - maxLines;
     while (i < lines.length - 1 && !fresh[i] && !lines[i].includes(' ')) i++; // skip pieces of a split word

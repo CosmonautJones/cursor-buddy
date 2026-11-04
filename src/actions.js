@@ -67,6 +67,24 @@ function actionLabel(a) {
   }
 }
 
+// What the action pill by the buddy says, the way a person would (SPEC §9.5): 'Send', "Type 'hello'",
+// 'Press Ctrl+S', 'Scroll down'. The buddy's pointer and the target highlight already say "click", so a click
+// is just its target. actionLabel stays the log/audit/risk wording.
+const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+function pillText(a) {
+  const what = (a.label || '').trim();
+  switch (a.kind) {
+    case 'click': return what ? cap(what) : 'Click here';
+    case 'doubleclick': return what ? `Open ${what}` : 'Double-click here';
+    case 'rightclick': return what ? `Menu for ${what}` : 'Right-click here';
+    case 'type': return `Type '${a.text.length > 40 ? `${a.text.slice(0, 40)}…` : a.text}'`;
+    case 'key': return `Press ${keysLabel(a.keys)}`;
+    case 'scroll': return `Scroll ${a.notches < 0 ? 'up' : 'down'}`;
+    case 'drag': return what ? `Move ${what}` : 'Drag';
+    default: return cap(actionLabel(a));
+  }
+}
+
 // A spoken answer to "shall I?". Approve only on a clear yes with no no-word or question anywhere; bare
 // "ok/okay" counts only on its own or with a yes-word ("okay do it"). Mixed or long utterances are new requests.
 const APPROVE = /\b(yes|yeah|yep|yup|do it|go ahead|go for it|sure|confirm|approve|please do)\b/;
@@ -148,4 +166,4 @@ const planGoalText = goal => [
   'Look at the screenshots and plan how to do it: one short sentence, then [PLAN:Goal|step one|step two|...] with 1 to 10 short imperative steps. No action tag yet: the user approves the plan first.',
 ].join('\n');
 
-module.exports = { parseKeys, keysLabel, actionPoint, actionLabel, classifyReply, createActLoop, actGoalText, planGoalText, lineCount, VK };
+module.exports = { parseKeys, keysLabel, actionPoint, actionLabel, pillText, classifyReply, createActLoop, actGoalText, planGoalText, lineCount, VK };

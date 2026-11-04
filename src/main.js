@@ -14,7 +14,7 @@ const { SYSTEM_PROMPT, buildUserText, StreamParser, cleanSpeech, TARGETS, recall
 const { createStore, createHistory, snapshotHistory } = require('./settings');
 const { createHotkey } = require('./hotkey');
 const { pathLength, inkThumbnail } = require('./ink');
-const { actionPoint, actionLabel, classifyReply, createActLoop, actGoalText, planGoalText, lineCount } = require('./actions');
+const { actionPoint, actionLabel, pillText, classifyReply, createActLoop, actGoalText, planGoalText, lineCount } = require('./actions');
 const { LEVELS, LEVEL_NAMES, riskOf, decide, stepMatches, levelCommand, typeRefusal, splitTasks } = require('./policy');
 const { MODES, MODE_IDS, modeFor, modeCommand } = require('./modes');
 const { createInput, pasteText, winText } = require('./input');
@@ -714,7 +714,9 @@ function proposeAction(a) {
   if (kind === 'plan') overlays.get(displayId)?.win.webContents.send('plan-pending', { title: a.title, steps: a.steps });
   else if (a.batch) overlays.get(displayId)?.win.webContents.send('plan-pending', { title: label.replace(/:.*?(?= · in |$)/, ''), steps: a.batch.map(t => t.title) });
   else if (kind === 'paste' || kind === 'copy') showTextCard(a, unasked ? 'auto' : 'ask');
-  else overlays.get(displayId)?.win.webContents.send('action-pending', { kind, label: unasked ? `doing: ${label}` : label, auto: unasked, risky: risk.risky, x, y, x2, y2, notches, displayId });
+  else overlays.get(displayId)?.win.webContents.send('action-pending', { kind, label: unasked ? `doing: ${label}` : label, text: pillText(a), auto: unasked, waits: a.decision === 'ask', risky: risk.risky, x, y, x2, y2, notches, displayId });
+  // step dots under the face during an Autopilot or approved-plan loop
+  if (!META_KINDS.has(kind) && (level === 'auto' || act.plan)) toOverlays('steps', { done: act.steps.length, total: act.plan ? Math.max(act.plan.steps.length, act.steps.length + 1) : act.steps.length + 1 });
   shortcut('Escape', true, () => abortAct('esc', 'stopped'));
   actProposedAt = Date.now();
   pushState();
@@ -871,7 +873,7 @@ async function approveAction(by) {
 function endAct() {
   clearTimeout(actTimer); clearTimeout(enterArmTimer); enterArmTimer = null;
   shortcut('Enter', false); shortcut('Escape', false);
-  toOverlays('action-clear');
+  toOverlays('action-clear'); toOverlays('steps', null);
   if (lesson.state === 'doing') lessonEvent('actionCancelled'); // stopped before it finished the step
   pushState();
 }

@@ -117,9 +117,10 @@ Buddy is a chunky dark pointer with a thick white outline (the look of the Windo
 
 | State | Face | Extra |
 |---|---|---|
-| idle | `(•‿•)` | |
-| listening | `(•o•)` | live mic bars |
-| thinking | `(◔_◔)` | a spinner sweeps around the pointer |
+| idle | `(•‿•)` | a slow, barely-there breath |
+| listening | `(•o•)` | five bars that follow your mic level |
+| thinking | `(◔_◔)` | a ring turns around the pointer, a soft shimmer crosses the face |
+| thinking deeper | `(◔_◔)…` | a slower, wider ring; "thinking deeper" under the face for a moment |
 | speaking | `(^◡^)` / `(^o^)` | |
 | pointing | `(•◡•)→` | |
 | waiting for your OK | `(•_•)` | a `?` badge |
@@ -130,7 +131,7 @@ Buddy is a chunky dark pointer with a thick white outline (the look of the Windo
 
 <p align="center"><img src="docs/img/buddy-states.png" alt="Every buddy state in the Cursor and ASCII styles on dark and light backgrounds" width="820"></p>
 
-**Buddy style** (panel → Settings → Display): *Cursor* (default) or *ASCII*, which draws Buddy itself as a one-line figure on a dark plate: a small paper pointer (the hotspot) and the face. Near the right edge of a display the face pill moves to the other side of the pointer. Captions, labels, the step tracker and the plan card use the same dark plates with a blue rule. With Windows' "reduce motion" setting or in Focus mode, flights become short fades and nothing spins.
+**Buddy style** (panel → Settings → Display): *Cursor* (default) or *ASCII*, which draws Buddy itself as a one-line figure on a dark plate: a small paper pointer (the hotspot) and the face. Near the right edge of a display the face pill moves to the other side of the pointer. Buddy glides to what it points at on a spring (about 380 ms, no bounce) and every label, pill, caption, card, tracker and strip is the same translucent dark plate (12 px corners, soft layered shadow, no colored stripes) that scales in gently and fades out. Captions come phrase by phrase: the phrase being spoken in full, the one before it dimmed, at most three lines, placed on the side of Buddy away from what it points at. During an Autopilot or approved-plan task a row of small dots under the face shows the steps (done filled, the current one ringed). With Windows' "reduce motion" setting or in Focus mode, flights become short fades and nothing breathes, shimmers or spins.
 
 ## 🖍️ Drawing on screen
 
@@ -168,7 +169,7 @@ While you hold the hotkey, **left-drag anywhere** to circle, underline or scribb
 
 Buddy explains and points by default, even for "how do I…" questions. It only acts when you ask it to ("do it for me", "click it", "fill this in"), and then **one action at a time**. At the default level, **Autopilot**, it just goes: each action is shown for about half a second, then runs, and only the risky step (see below) waits for you. At **Ask every action** you approve each one:
 
-1. Buddy says what it's about to do ("I'll open the status filter.") and shows a **ghost**: a copy of Buddy's pointer (same white outline, lighter fill) with a pulsing dashed blue ring at the target and a pill like `click Status filter · Enter ✓ · Esc ✕`. Risky actions get a red ring and a red rule on the pill. The pill never covers the target or Buddy, also in a screen corner.
+1. Buddy says what it's about to do ("Want me to open the status filter?"), **glides to the target** and gives it a soft blue highlight, with a pill in plain words like `Status filter` and the keycaps `Enter ✓` `Esc ✕` (keycaps only on a pill that is actually waiting for you; on Autopilot the pill just says what it's doing). A risky step gets a red ring, a small red dot and *needs your OK*. The pill never covers the target or Buddy, also in a screen corner.
 2. Press **Enter**, or hold the hotkey and say **"yes"** / "do it" / "go ahead" (a bare "okay" counts only on its own). Say "no", "wait" or "stop", or press **Esc**, to cancel. Anything else (a question, "yes but not that one") cancels and asks that instead. For TYPE the caption shows the whole text that will be typed.
 3. Buddy clicks or types, waits a moment, takes fresh screenshots and proposes the next step, until it says it's done. It stops after 20 steps and asks before going on.
 
@@ -194,7 +195,7 @@ Buddy explains and points by default, even for "how do I…" questions. It only 
 
 ## 🛡️ Access levels and guardrails
 
-Pick one in the panel, the tray menu (**Access level ▸**) or by voice ("switch to autopilot", "look only", "ask me every time", "ask once"). A colored band around the buddy's outline (gray thin, blue, violet double, amber dashed with an `AUTO` tag) and a badge on the tray icon always show the current level.
+Pick one in the panel, the tray menu (**Access level ▸**) or by voice ("switch to autopilot", "look only", "ask me every time", "ask once"). A colored ring just outside the buddy's white outline (gray thin, blue, violet double, amber dashed) and a badge on the tray icon always show the current level. On Autopilot an `AUTO` tag rides on the face pill while Buddy acts and for 5 s after the level changes, and the dashed ring turns only while an action runs. The mode letter (L, D, F) shows at the pointer's tail when the mode isn't Buddy.
 
 <p align="center"><img src="docs/img/levels-preview.png" alt="The buddy's ring and the tray badge at each access level" width="820"></p>
 
@@ -269,7 +270,7 @@ Ask Buddy to teach you and it takes the lead instead of just answering:
 - **Buddy plans** 2 to 8 short steps in the order a pro would do them, then **coaches one step at a time**: what to do, why, and exactly where (it points, circles or spotlights the spot). Expect a pro tip now and then: a shortcut, a better approach, or a common mistake to avoid.
 - **It watches, cheaply.** Every 4 s Buddy compares a tiny 160×90 grayscale thumbnail of your screen, on your PC. When the screen changes and then settles (and at least 15 s have passed), it takes real screenshots and checks the step. Nothing streams to Codex in between; only the plan, coaching and checks do, at most 30 checks per lesson.
 - **Right or wrong.** Done right: a word of praise and straight on to the next step, in the same answer. Not quite: a corrective hint with Buddy pointing at the fix. Miss a step twice and Buddy offers "want me to do this step for you?", which goes through the usual approve-every-action flow.
-- **Step tracker.** A small dark pill above the captions shows `Step 2 of 5 · Open the Format menu` with progress dots (done filled, current ringed). The panel's Teach card shows the whole checklist and a Stop button.
+- **Step tracker.** A small dark pill above the captions shows `Step 2 of 5 · Open the Format menu`. The panel's Teach card shows the whole checklist and a Stop button.
 
 Hold the hotkey and say:
 
@@ -383,7 +384,7 @@ flowchart LR
 | `src/input.js` | Runs approved actions through the PowerShell helper (lazy start, queued commands with timeouts, idle shutdown) |
 | `src/engine/` | Hidden window: mic, Whisper and Kokoro Web Workers, gapless playback |
 | `src/ui/tokens.css`, `src/overlay/theme.js` | Design tokens (colors, levels, radius, spacing, motion, fonts) for the HTML windows and the canvas |
-| `src/overlay/` | Canvas buddy and its faces (`faces.js`), flight arcs, annotations, sketches, captions, lesson step tracker, label layout (`layout.js`), user ink (`tracer.js`), proposed-action ghost (`ghost.js`) |
+| `src/overlay/` | Canvas buddy and its faces (`faces.js`), spring flights, breath and envelope follower (`motion.js`), annotations, sketches, captions, lesson step tracker, label layout (`layout.js`), user ink (`tracer.js`), proposed-action target highlight and pill (`ghost.js`) |
 | `src/input/helper.ps1` | PowerShell `SendInput` helper: click, type (unicode), keys, scroll, drag in physical pixels, plus the UI Automation focus check (password fields) |
 | `src/panel/`, `src/onboarding/` | Control panel and Welcome window |
 | `src/settings.js`, `src/hotkey.js`, `src/status.js` | Settings and history stores, push-to-talk state machine, status hints |
@@ -405,11 +406,11 @@ If something is wrong, Buddy says so next to your cursor when you press the hotk
 ## 🧪 Development
 
 ```powershell
-npm test                              # unit tests: parser and tags, intents, reminders, actions, policy, modes, agents, teach, ink, layout, faces, vault, events, insights, zip, settings, hotkey, status, captions, onboarding
+npm test                              # unit tests: parser and tags, intents, reminders, actions, policy, modes, agents, teach, ink, layout, faces, vault, events, insights, zip, settings, hotkey, status, captions, onboarding, motion
 npx electron . --selftest             # Kokoro→Whisper round trip + one real Codex turn, spoken, → test-results/selftest.json (with the 'turn' event it logged)
 #   with BUDDY_SESSION_IDLE_MS=60000 the selftest turn counts as a session: Buddy waits for it to go idle, writes the session note into the vault, then quits (point vaultPath at a test vault first)
 npx electron . --snapshot             # renders onboarding.png and panel-home/tasks/insights/settings.png with live status and a synthetic conversation, never your own (BUDDY_SNAPSHOT_THEME=light writes -light variants; panel-settings-end.png is Settings scrolled down; BUDDY_SNAPSHOT_AGENTS=1 fills the task board and adds panel-tasks-end.png scrolled down; BUDDY_SNAPSHOT_LESSON=1 adds a lesson; snapshots chart an empty temp event log, BUDDY_SNAPSHOT_EVENTS=1 seeds it with sample events, BUDDY_SNAPSHOT_EXPORT=<file.zip> writes the diagnostics zip)
-npx electron scripts/preview/main.js  # renders annotation, numbered-step, user-ink, step-tracker, caption, action-ghost, access-level, plan and agent-strip (board-strip-preview.png) previews, plus buddy-states.png (every state x Cursor/ASCII x dark/light; logs label overlaps and missing glyphs; BUDDY_PREVIEW=states renders only that grid; also risky/edge scenes action-risky-auto, action-edge, plan-edge, caption-edge; BUDDY_PREVIEW_SOFTWARE=1 renders without the GPU if the grid dies with "Render frame was disposed")
+npx electron scripts/preview/main.js  # renders annotation, numbered-step, user-ink, step-tracker, caption, action-ghost, access-level, plan and agent-strip (board-strip-preview.png) previews, plus buddy-states.png (every state x Cursor/ASCII x dark/light; logs label overlaps and missing glyphs; BUDDY_PREVIEW=states renders only that grid; also risky/edge scenes action-risky-auto, action-edge, plan-edge, caption-edge, and the v0.5 scenes deep-state, step-dots, caption-phrases, highlight-click-asked/-auto, highlight-risky; each scene group runs in a fresh window and the run exits by itself; BUDDY_PREVIEW_SOFTWARE=1 renders without the GPU)
 npm run probe                         # Codex streaming latency on a synthetic screenshot
 node scripts/draw-probe.mjs           # checks that the model emits drawing tags
 npx electron scripts/point-probe/render.js  # renders the dense 3440x1440 pointing fixture → test-results/point-probe/

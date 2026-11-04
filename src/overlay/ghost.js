@@ -1,78 +1,105 @@
-// Ghost of a proposed action: the buddy's pointer (full paper outline, lighter fill) with a pulsing dashed
-// ring at the target and a pill "click Save · Enter ✓ · Esc ✕". Risky actions get the danger color on the
-// ring, arrow, chevrons and the pill's rule. Drags get a dashed arrow, scrolls get chevrons, and typing or key
-// presses show just the pill by the buddy. Drawing only: the overlay stays click-through.
-// Loaded after layout.js and before overlay.js, which calls buddyGhost.draw each frame before the buddy and
-// buddyGhost.label after it, so the pill avoids where the buddy (and its face pill) is this frame.
+// A proposed action (SPEC §9.5): the buddy itself flies to the target, the target gets a soft highlight (a 2 px
+// accent ring at 70 % with an 18 % fill, scaling in 0.9 -> 1, fading 200 ms after the action), and a pill says
+// what it will do in plain words ('Send', "Type 'hello'"). Keycaps 'Enter ✓ · Esc ✕' only on a pill that waits;
+// a risky one gets a small danger dot, 'needs your OK' and a danger ring, nothing else red. Drags keep a dashed
+// path arrow, scrolls keep chevrons; typing and key presses show just the pill by the buddy. Drawing only: the
+// overlay stays click-through. Loaded after layout.js and before overlay.js, which calls buddyGhost.draw each
+// frame before the buddy and buddyGhost.label after it, so the pill avoids where the buddy is this frame.
 (function () {
-  let g, bubble, forget, reserve, anchor, pointer, box, ghost = null, placedFor = null;
-  const clear = () => { forget(k => k === 'ghost' || k.startsWith('ghost-target')); placedFor = null; };
+  let g, pill, forget, reserve, anchor, box, fly, release, arrived, calm, ghost = null, leaving = null, placedFor = null;
+  const clear = fade => { forget(k => k === 'ghost' || k.startsWith('ghost-target'), fade); placedFor = null; };
+  const targeted = a => !!a && !(a.kind === 'type' || a.kind === 'key' || a.x == null);
 
-  buddy.on('action-pending', a => { clear(); ghost = { ...a, t0: performance.now() }; });
-  buddy.on('action-clear', () => { clear(); ghost = null; });
+  buddy.on('action-pending', a => {
+    clear(true); leaving = null;
+    ghost = { ...a, t0: performance.now() };
+    if (targeted(ghost)) fly({ x: a.x, y: a.y });
+  });
+  buddy.on('action-clear', () => {
+    if (!ghost) return;
+    clear(true);
+    if (targeted(ghost)) { leaving = { ...ghost, t1: performance.now() }; release(); }
+    ghost = null;
+  });
 
-  const color = () => (ghost.risky ? buddyTheme.danger : buddyTheme.accent);
+  const T = () => buddyTheme;
+  const color = a => (a.risky ? T().danger : T().accent);
+  const rgba = (hex, al) => `rgba(${parseInt(hex.slice(1, 3), 16)},${parseInt(hex.slice(3, 5), 16)},${parseInt(hex.slice(5, 7), 16)},${al})`;
 
-  function ring(x, y, now) {
-    const r = 21 + Math.sin(now / 220) * 3; // 18-24 px
-    g.save(); g.setLineDash([5, 4]); g.lineDashOffset = -now / 40;
-    g.strokeStyle = 'rgba(31,31,31,0.8)'; g.lineWidth = 5; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.stroke();
-    g.strokeStyle = color(); g.lineWidth = 2.5; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.stroke();
+  function highlight(a, x, y, s, r = 20) {
+    g.save(); g.translate(x, y); g.scale(s, s);
+    g.beginPath(); g.arc(0, 0, r, 0, Math.PI * 2);
+    g.fillStyle = rgba(color(a), 0.18); g.fill();
+    g.strokeStyle = rgba(color(a), 0.7); g.lineWidth = 2; g.stroke();
     g.restore();
   }
 
-  function dashedArrow(x1, y1, x2, y2, now) {
-    const ang = Math.atan2(y2 - y1, x2 - x1);
-    g.save(); g.lineCap = 'round'; g.setLineDash([9, 7]); g.lineDashOffset = -now / 30;
-    g.strokeStyle = 'rgba(31,31,31,0.8)'; g.lineWidth = 6; g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke();
-    g.strokeStyle = color(); g.lineWidth = 3; g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke();
+  function dashedArrow(a, x1, y1, x2, y2, now) {
+    const ang = Math.atan2(y2 - y1, x2 - x1), sx = x1 + Math.cos(ang) * 22, sy = y1 + Math.sin(ang) * 22;
+    const ex = x2 - Math.cos(ang) * 22, ey = y2 - Math.sin(ang) * 22;
+    g.save(); g.lineCap = 'round'; g.lineJoin = 'round'; g.setLineDash([7, 6]); g.lineDashOffset = calm() ? 0 : -now / 40;
+    g.strokeStyle = 'rgba(255,255,255,0.75)'; g.lineWidth = 5; g.beginPath(); g.moveTo(sx, sy); g.lineTo(ex, ey); g.stroke();
+    g.strokeStyle = rgba(color(a), 0.9); g.lineWidth = 2.5; g.beginPath(); g.moveTo(sx, sy); g.lineTo(ex, ey); g.stroke();
     g.setLineDash([]); g.beginPath();
-    g.moveTo(x2 - Math.cos(ang - 0.5) * 14, y2 - Math.sin(ang - 0.5) * 14); g.lineTo(x2, y2); g.lineTo(x2 - Math.cos(ang + 0.5) * 14, y2 - Math.sin(ang + 0.5) * 14);
+    g.moveTo(ex - Math.cos(ang - 0.5) * 11, ey - Math.sin(ang - 0.5) * 11); g.lineTo(ex, ey); g.lineTo(ex - Math.cos(ang + 0.5) * 11, ey - Math.sin(ang + 0.5) * 11);
     g.stroke(); g.restore();
   }
 
-  // Three chevrons below (down) or above (up) the pointer, rippling in the scroll direction.
-  function chevrons(x, y, down, now) {
-    g.save(); g.lineCap = 'round'; g.lineJoin = 'round'; g.strokeStyle = color(); g.lineWidth = 3;
+  // Three chevrons below (down) or above (up) the target, rippling in the scroll direction.
+  function chevrons(a, x, y, down, now) {
+    g.save(); g.lineCap = 'round'; g.lineJoin = 'round'; g.strokeStyle = rgba(color(a), 0.9); g.lineWidth = 2.5;
     for (let i = 0; i < 3; i++) {
-      const k = down ? i : 2 - i, cy = y + (down ? 40 : -24) + i * 11, d = down ? 7 : -7;
-      g.globalAlpha = 0.35 + 0.65 * ((Math.sin(now / 160 - k * 1.1) + 1) / 2);
-      g.beginPath(); g.moveTo(x - 10, cy - d / 2); g.lineTo(x, cy + d / 2); g.lineTo(x + 10, cy - d / 2); g.stroke();
+      const k = down ? i : 2 - i, cy = y + (down ? 38 : -30) + i * 9, d = down ? 6 : -6;
+      const al = g.globalAlpha;
+      g.globalAlpha = al * (calm() ? 0.8 : 0.35 + 0.65 * ((Math.sin(now / 160 - k * 1.1) + 1) / 2));
+      g.beginPath(); g.moveTo(x - 8, cy - d / 2); g.lineTo(x, cy + d / 2); g.lineTo(x + 8, cy - d / 2); g.stroke();
+      g.globalAlpha = al;
     }
     g.restore();
   }
 
-  const targeted = () => !(ghost.kind === 'type' || ghost.kind === 'key' || ghost.x == null);
+  function drawTarget(a, alpha, s, now) {
+    g.save(); g.globalAlpha *= alpha;
+    if (a.kind === 'drag') { dashedArrow(a, a.x, a.y, a.x2, a.y2, now); highlight(a, a.x2, a.y2, s, 14); }
+    highlight(a, a.x, a.y, s);
+    if (a.kind === 'scroll') chevrons(a, a.x, a.y, a.notches > 0, now);
+    g.restore();
+  }
 
   window.buddyGhost = {
-    init(ctx, helpers) { g = ctx; ({ bubble, forget, reserve, anchor, pointer, box } = helpers); },
+    init(ctx, helpers) { g = ctx; ({ pill, forget, reserve, anchor, box, fly, release, arrived, calm } = helpers); },
     active: () => !!ghost,
-    // The target: ring, arrow, chevrons and the ghost pointer. Their areas are reserved so no label covers them.
+    target: () => (targeted(ghost) ? { x: ghost.x, y: ghost.y } : null),
+    // The target highlight (and the one fading out). Its area is reserved so no label covers it.
     draw(now) {
-      if (!ghost || !targeted()) return;
-      const a = Math.min(1, (now - ghost.t0) / 200), drag = ghost.kind === 'drag';
-      g.save(); g.globalAlpha = a;
-      if (drag) dashedArrow(ghost.x, ghost.y, ghost.x2, ghost.y2, now);
-      ring(drag ? ghost.x2 : ghost.x, drag ? ghost.y2 : ghost.y, now);
-      if (ghost.kind === 'scroll') chevrons(ghost.x, ghost.y, ghost.notches > 0, now);
-      pointer(ghost.x, ghost.y, { fillAlpha: 0.85 });
-      g.restore();
-      reserve('ghost-target', { x: ghost.x - 26, y: ghost.y - 26, w: 52, h: ghost.kind === 'scroll' ? 90 : 52 });
-      if (drag) reserve('ghost-target-end', { x: ghost.x2 - 26, y: ghost.y2 - 26, w: 52, h: 52 });
+      if (leaving) {
+        const al = calm() ? 0 : 1 - (now - leaving.t1) / 200;
+        if (al <= 0) leaving = null; else drawTarget(leaving, al, 1, now);
+      }
+      if (!targeted(ghost)) return;
+      const e = calm() ? 1 : 1 - Math.pow(1 - Math.min(1, (now - ghost.t0) / 200), 3);
+      drawTarget(ghost, e, 0.9 + 0.1 * e, now);
+      reserve('ghost-target', { x: ghost.x - 24, y: ghost.y - 24, w: 48, h: ghost.kind === 'scroll' ? 90 : 48 });
+      if (ghost.kind === 'drag') reserve('ghost-target-end', { x: ghost.x2 - 18, y: ghost.y2 - 18, w: 36, h: 36 });
     },
-    // The pill, after the buddy is drawn: placed again whenever the buddy's footprint moved since it was placed.
+    // The pill, once the buddy is there: placed again whenever the buddy's footprint moved since it was placed.
     label(now) {
       if (!ghost) return;
-      // auto: it runs by itself in a moment (Autopilot, an approved plan), so only Esc is offered.
-      const text = ghost.auto ? `${ghost.label} · Esc ✕` : `${ghost.label} · Enter ✓ · Esc ✕`;
+      const t = targeted(ghost);
+      if (t && !arrived()) return;
+      const th = buddyTheme;
+      const parts = [
+        ...(ghost.risky ? [{ dot: th.danger }] : []),
+        { text: ghost.text || ghost.label, weight: '600' },
+        ...(ghost.risky ? [{ sp: 8 }, { text: 'needs your OK', color: th.muted }] : []),
+        ...(ghost.waits ? [{ sp: 12 }, { key: 'Enter ✓' }, { sp: 4 }, { key: 'Esc ✕' }] : []),
+      ];
       const b = box();
-      if (placedFor && (Math.abs(b.x - placedFor.x) > 2 || Math.abs(b.y - placedFor.y) > 2 || Math.abs(b.w - placedFor.w) > 2)) forget(k => k === 'ghost');
+      if (placedFor && (Math.abs(b.x - placedFor.x) > 2 || Math.abs(b.y - placedFor.y) > 2 || Math.abs(b.w - placedFor.w) > 2)) forget(k => k === 'ghost', 'move');
       placedFor = { ...b };
-      const p = targeted() ? { x: ghost.x, y: ghost.y } : anchor();
+      const p = t ? { x: ghost.x, y: ghost.y } : anchor();
       if (!p) return;
-      g.save(); g.globalAlpha = Math.min(1, (now - ghost.t0) / 200);
-      bubble(p.x, p.y, text, 'ghost', ghost.risky ? 'danger' : undefined, targeted() ? 28 : 12);
-      g.restore();
+      pill(p.x, p.y, parts, 'ghost', t ? 28 : 12, now);
     },
   };
 })();

@@ -1,12 +1,13 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { FACES, STATES, buddyState, faceFor } = require('../src/overlay/faces');
+const { FACES, STATES, SAFE, buddyState, faceFor } = require('../src/overlay/faces');
 const theme = require('../src/overlay/theme');
 
 test('faceFor: one face per state', () => {
-  assert.deepStrictEqual(STATES, ['idle', 'listening', 'thinking', 'speaking', 'pointing', 'awaiting', 'acting', 'teaching', 'agents', 'blocked']);
+  assert.deepStrictEqual(STATES, ['idle', 'listening', 'thinking', 'deep', 'speaking', 'pointing', 'awaiting', 'acting', 'teaching', 'agents', 'blocked']);
   assert.strictEqual(faceFor('idle'), '(•‿•)');
   assert.strictEqual(faceFor('thinking'), '(◔_◔)');
+  assert.strictEqual(faceFor('deep'), '(◔_◔)…');
   assert.strictEqual(faceFor('awaiting'), '(•_•)'); // the '?' is the motif badge's
   assert.strictEqual(faceFor('blocked'), '(×_×)');
   for (const s of STATES) assert.ok(!/[◤?\d]/.test(faceFor(s)), s); // no hotspot glyph, no doubled '?' or count
@@ -25,10 +26,18 @@ test('faceFor: no glyph outside Cascadia Mono + Segoe UI Symbol coverage (no ᴗ
   for (const s of STATES) assert.ok(!/[ᴗᵔ]/.test(faceFor(s)), s);
 });
 
+test('faceFor: ASCII-safe stand-ins for glyphs the face font lacks', () => {
+  assert.strictEqual(faceFor('deep', { missing: ['…'] }), '(◔_◔)..');
+  assert.strictEqual(faceFor('pointing', { missing: ['→', '…'] }), '(•◡•)>');
+  assert.strictEqual(faceFor('deep', { missing: ['x'] }), '(◔_◔)…'); // nothing to swap
+  for (const v of Object.values(SAFE)) assert.ok(/^[ -~]+$/.test(v), v);
+});
+
 test('buddyState: priority of errors, approvals and acting over the turn', () => {
   assert.strictEqual(buddyState({}), 'idle');
   assert.strictEqual(buddyState({ mode: 'listening' }), 'listening');
-  assert.strictEqual(buddyState({ mode: 'deep' }), 'thinking'); // thinking deeper (SPEC §9.3) until its own look
+  assert.strictEqual(buddyState({ mode: 'deep' }), 'deep'); // thinking deeper (SPEC §9.3)
+  assert.strictEqual(buddyState({ mode: 'deep', acting: true }), 'acting');
   assert.strictEqual(buddyState({ mode: 'thinking', teaching: true }), 'thinking');
   assert.strictEqual(buddyState({ mode: 'speaking' }), 'speaking');
   assert.strictEqual(buddyState({ mode: 'speaking', pointing: true }), 'pointing');

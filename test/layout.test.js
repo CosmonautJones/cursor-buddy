@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { placeLabel, placeSketch, markBoxes, overlapArea, countOverlaps, smoothPath } = require('../src/overlay/layout');
+const { placeLabel, placeSketch, placeCaption, markBoxes, overlapArea, countOverlaps, smoothPath } = require('../src/overlay/layout');
 
 const bounds = { x: 8, y: 8, w: 984, h: 634 };
 const size = { w: 120, h: 26 };
@@ -60,4 +60,24 @@ test('smoothPath draws quadratic curves through midpoints', () => {
   const g = new Proxy({}, { get: (_t, k) => (...a) => calls.push([k, ...a]) });
   smoothPath(g, [[0, 0], [10, 0], [20, 10], [30, 10]]);
   assert.deepStrictEqual(calls, [['moveTo', 0, 0], ['quadraticCurveTo', 10, 0, 15, 5], ['quadraticCurveTo', 20, 10, 25, 10], ['lineTo', 30, 10]]);
+});
+
+test('placeCaption: below right by default, keeps off the target ring and stays on screen', () => {
+  const bounds = { x: 8, y: 8, w: 984, h: 634 }, size = { w: 300, h: 60 };
+  const r = placeCaption({ x: 300, y: 200 }, size, [], bounds);
+  assert.deepStrictEqual([r.x, r.y, r.side], [318, 236, 0]);
+  // a ring below right of the tip (a pointed target, a mark) pushes it to another side
+  const ring = { x: 300, y: 220, w: 320, h: 80 };
+  const moved = placeCaption({ x: 300, y: 200 }, size, [ring], bounds);
+  assert.strictEqual(overlapArea(moved, ring), 0);
+  // at the right edge: never off screen
+  const edge = placeCaption({ x: 980, y: 600 }, size, [], bounds);
+  assert.ok(edge.x >= 8 && edge.x + 300 <= 992 && edge.y >= 8 && edge.y + 60 <= 642, JSON.stringify(edge));
+});
+
+test('placeCaption: prefers the side away from the target, and keeps its side on a tie', () => {
+  const bounds = { x: 8, y: 8, w: 984, h: 634 }, size = { w: 200, h: 40 };
+  const away = placeCaption({ x: 500, y: 300 }, size, [], bounds, { x: 560, y: 380 }); // target below right
+  assert.strictEqual(away.side, 3); // above left, the farthest from it
+  assert.strictEqual(placeCaption({ x: 500, y: 300 }, size, [], bounds, null, 2).side, 2);
 });
