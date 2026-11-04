@@ -201,3 +201,37 @@ test('SYSTEM_PROMPT has the action ladder and rules', () => {
   assert.match(SYSTEM_PROMPT, /\[DONE:short summary\]/);
   assert.match(SYSTEM_PROMPT, /Write \\\] for a literal \]/);
 });
+
+test('TASK: title|instructions, escapes, and bad input', () => {
+  assert.deepStrictEqual(parseTag('[TASK:rename photos|Prefix every .jpg in this folder with 2024_ using a script.]'),
+    { kind: 'task', title: 'rename photos', instructions: 'Prefix every .jpg in this folder with 2024_ using a script.' });
+  assert.deepStrictEqual(parseTag('[TASK:fix tests|Run npm test: fix a[0\\] and the a|b case.]'),
+    { kind: 'task', title: 'fix tests', instructions: 'Run npm test: fix a[0] and the a|b case.' });
+  assert.deepStrictEqual(parseTag('[TASK:run npm test]'), { kind: 'task', title: 'run npm test', instructions: 'run npm test' });
+  assert.strictEqual(parseTag('[TASK:|do it]'), null);
+  assert.strictEqual(parseTag('[TASK:x|]'), null);
+  assert.strictEqual(parseTag(`[TASK:${'t'.repeat(81)}|x]`), null);
+  assert.strictEqual(parseTag(`[TASK:t|${'x'.repeat(2001)}]`), null);
+  assert.strictEqual(cleanSpeech('Handing it off. [TASK:a|b c]'), 'Handing it off.');
+});
+
+test('TASK is the answer\'s one action, even when long instructions stream in pieces', () => {
+  const p = new StreamParser();
+  const long = 'Write scripts/clean.ps1 that removes blank rows from every csv. '.repeat(15).trim();
+  const out = [...p.push("I'll hand the cleanup to an agent. [TASK:clean csvs|"), ...p.push(long.slice(0, 500)), ...p.push(long.slice(500) + '] [CLICK:1,2:x:screen1]'), ...p.end()];
+  assert.strictEqual(out[0].text, "I'll hand the cleanup to an agent.");
+  const withAction = out.filter(s => s.action);
+  assert.strictEqual(withAction.length, 1);
+  assert.deepStrictEqual(withAction[0].action, { kind: 'task', title: 'clean csvs', instructions: long });
+  assert.deepStrictEqual(p.ignored.map(a => a.kind), ['click']);
+  const q = new StreamParser();
+  [...q.push('Clicking. [CLICK:1,2:x:screen1] And [TASK:a|b]'), ...q.end()];
+  assert.deepStrictEqual(q.ignored.map(a => a.kind), ['task']);
+});
+
+test('SYSTEM_PROMPT has the delegate rung', () => {
+  assert.match(SYSTEM_PROMPT, /\[TASK:short title\|full instructions\]/);
+  assert.match(SYSTEM_PROMPT, /scripts \(batch rename, data cleanup, automation\)/);
+  assert.match(SYSTEM_PROMPT, /say in one sentence what you'll hand off/);
+  assert.match(SYSTEM_PROMPT, /Never put passwords, keys or other secrets in instructions/);
+});

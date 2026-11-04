@@ -1,6 +1,6 @@
 // Cursor Buddy main process: overlays, push-to-talk hotkey, screen capture and
 // the voice -> vision model -> voice + pointing loop.
-const { app, BrowserWindow, screen, desktopCapturer, ipcMain, protocol, net, session, Tray, Menu, nativeImage, shell, powerMonitor, globalShortcut } = require('electron');
+const { app, BrowserWindow, screen, desktopCapturer, ipcMain, protocol, net, session, Tray, Menu, nativeImage, shell, powerMonitor, globalShortcut, dialog } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const { pathToFileURL } = require('node:url');
@@ -14,6 +14,7 @@ const { createHotkey } = require('./hotkey');
 const { pathLength, inkThumbnail } = require('./ink');
 const { actionPoint, actionLabel, classifyReply, createActLoop, actGoalText } = require('./actions');
 const { createInput } = require('./input');
+const { AgentManager, validateAgentFolder, firstSentences } = require('./agents');
 
 const ROOT = path.join(__dirname, '..');
 const SELFTEST = process.argv.includes('--selftest');
@@ -38,7 +39,7 @@ else {
   app.on('second-instance', () => { log('second instance -> panel'); if (panel) showPanel(); });
 }
 
-let engine, tray, brain, store, history, ptt, panel, panelLoaded, input, quitting = false;
+let engine, tray, brain, store, history, ptt, panel, panelLoaded, input, agents, quitting = false;
 const overlays = new Map(); // displayId -> { win, display }
 const status = { codex: 'starting', codexDetail: '', stt: 'loading', tts: 'loading', sttPct: 0, ttsPct: 0, device: '', models: [], voices: [], usage: '' };
 
@@ -107,16 +108,17 @@ function updateOverlayBounds() {
 }
 
 // Control panel: frameless, next to the tray icon, hides on blur.
-let panelHiddenAt = 0;
+const PANEL_H = 860;
+let panelHiddenAt = 0, pickingFolder = false;
 function createPanel() {
   panel = new BrowserWindow({
-    width: 380, height: 600, frame: false, resizable: false, skipTaskbar: true, show: false, alwaysOnTop: true,
+    width: 380, height: PANEL_H, frame: false, resizable: false, skipTaskbar: true, show: false, alwaysOnTop: true,
     backgroundColor: '#0f172a', webPreferences: { preload: path.join(__dirname, 'preload.js') },
   });
   panelLoaded = new Promise(r => panel.webContents.once('did-finish-load', r));
   panel.loadURL('app://buddy/src/panel/panel.html');
   logConsole(panel, 'panel');
-  panel.on('blur', () => { if (!SNAPSHOT) { panel.hide(); panelHiddenAt = Date.now(); } });
+  panel.on('blur', () => { if (!SNAPSHOT && !pickingFolder) { panel.hide(); panelHiddenAt = Date.now(); } });
   panel.on('close', e => { if (!quitting) { e.preventDefault(); panel.hide(); } });
 }
 // Onboarding: first-run checklist. Normal window; closing destroys it.
@@ -151,7 +153,7 @@ function runInTerminal(title, command) {
 function showPanel() {
   const tb = tray && !tray.isDestroyed() ? tray.getBounds() : null;
   const area = screen.getDisplayNearestPoint(tb && tb.width ? { x: tb.x, y: tb.y } : screen.getCursorScreenPoint()).workArea;
-  panel.setBounds(panelBounds(tb, area, 380, 600));
+  panel.setBounds(panelBounds(tb, area, 380, Math.min(PANEL_H, area.height - 16))); // scrolls on short screens
   panel.show(); panel.focus();
   refreshUsage();
 }
@@ -191,7 +193,7 @@ function trackCursor() {
 // ---------- state ----------
 let firstTurnDone = false;
 let mode = 'idle', turnSeq = 0, currentScreens = [], clearPointTimer = null;
-function setMode(m, hint = '') { mode = m; toOverlays('state', { mode: m, hint }); }
+function setMode(m, hint = '') { mode = m; toOverlays('state', { mode: m, hint }); if (m === 'idle' && agentNews.length) setTimeout(flushAgentNews, 1500); }
 function caption(role, text, append = false) { if (text && store.get().captions) toOverlays('caption', { role, text, append }); }
 
 function showHint(text, ms = 2500) {
@@ -358,9 +360,15 @@ async function runTurn(text, screens, turn, mode = 'answer') {
       const point = s.point ? mapPoint(s.point, screens) : null;
       const marks = s.marks.map(m => mapMark(m, screens)).filter(Boolean);
       for (const v of [point, ...marks]) if (v && (v === point || TARGETS.has(v.kind))) number(v);
-      const action = s.action && store.get().actions ? mapAction(s.action, screens, mode === 'act' ? act.goal : text) : null;
+      let action = s.action && store.get().actions ? mapAction(s.action, screens, mode === 'act' ? act.goal : text) : null, speech = s.text;
+      if (action?.kind === 'task' && agentFolderProblem()) { // kept, and offered again once a folder is chosen
+        pendingTask = action; action = null;
+        log(`agent task "${pendingTask.title}" waits for a folder (${agentFolderProblem()})`);
+        speech = `${speech} Pick a folder for me to work in first.`.trim();
+        openAgentCard();
+      }
       if (action) offered = true;
-      toEngine('speak', { text: s.text, point, marks, turn, ...(action && { action }) });
+      toEngine('speak', { text: speech, point, marks, turn, ...(action && { action }) });
     }
   };
   try {
@@ -455,6 +463,7 @@ function mapAction(a, screens, goal) {
   const pointed = 'x' in a || 'x1' in a;
   if (pointed && !at) { log(`action ${a.kind} off screen, ignored`); return null; }
   const cursorDisplay = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+  if (a.kind === 'task') a = { ...a, folder: store.get().agentFolder };
   return { ...a, label: actionLabel(a), goal, at, displayId: at ? at.local.displayId : cursorDisplay.id, x: at?.local.x, y: at?.local.y, x2: at?.to?.local.x, y2: at?.to?.local.y };
 }
 
@@ -487,6 +496,7 @@ function runAction(a) {
     case 'key': return input.keys(a.vks);
     case 'scroll': return input.scroll({ ...p, delta: -a.notches * 120 });
     case 'drag': return input.drag({ x1: p.x, y1: p.y, x2: a.at.to.physical.x, y2: a.at.to.physical.y });
+    case 'task': return startAgent(a);
     default: return Promise.reject(new Error(`unknown action ${a.kind}`));
   }
 }
@@ -506,7 +516,8 @@ async function approveAction(by) {
     if (act.state === 'executing') { act.dispatch('abort'); endAct(); showHint("couldn't do that"); }
     return;
   }
-  if (!act.dispatch('executed', { result: 'done' })) return; // stopped while it ran
+  if (!act.dispatch('executed', { result: a.kind === 'task' ? 'agent started' : 'done' })) return; // stopped while it ran
+  if (a.kind === 'task') { act.dispatch('settled'); act.dispatch('finish'); endAct(); setMode('idle'); return caption('buddy', `agent: started ${a.title}`); } // it runs in the background
   if (act.state === 'capped') { log('act loop capped'); endAct(); return say(`I've done ${ACT_MAX} steps, want me to keep going?`); }
   await sleep(SETTLE_MS);
   if (!act.dispatch('settled')) return;
@@ -539,6 +550,73 @@ function say(text) {
   toEngine('speak', { text, point: null, marks: [], turn: turnSeq });
   toEngine('speak-end', { turn: turnSeq });
 }
+
+// ---------- codex agents ----------
+// [TASK:...] runs a background `codex exec` sandboxed to the chosen folder, after the same approval as an
+// action. Progress goes to captions (at most every 3 s, only while Buddy is idle) and the panel; the result
+// is spoken once Buddy is idle.
+const AGENT_CAPTION_MS = 3000;
+let pendingTask = null, agentCaptionAt = 0;
+const agentNews = [];
+const agentFolderProblem = (folder = store.get().agentFolder) => validateAgentFolder(folder, { home: app.getPath('home'), env: process.env });
+
+function startAgent(a) {
+  const { agentFolder: folder, agentNetwork: network } = store.get(), why = agentFolderProblem(folder);
+  if (why) return Promise.reject(new Error(`agent folder: ${why}`));
+  agents.start({ title: a.title, instructions: a.instructions, folder, network });
+  return Promise.resolve();
+}
+
+function openAgentCard() {
+  if (!panel || SNAPSHOT || SELFTEST) return;
+  showPanel();
+  panel.webContents.send('panel-focus', 'agent');
+}
+
+// A folder was just chosen: offer the task that was waiting for one, like any other action.
+function reofferTask() {
+  if (!pendingTask || act.active() || listening) return;
+  const a = { ...pendingTask, folder: store.get().agentFolder };
+  pendingTask = null;
+  a.label = actionLabel(a);
+  proposeAction(a);
+  awaitApproval();
+  say(`Got it. Shall I start the agent on ${a.title}?`);
+}
+
+function onAgentUpdate(u) {
+  broadcast('agents', agents.list());
+  if (u.status === 'running' && mode === 'idle' && !listening && Date.now() - agentCaptionAt >= AGENT_CAPTION_MS) {
+    agentCaptionAt = Date.now();
+    caption('buddy', `agent: ${u.last}`);
+  }
+  if (u.status === 'done') agentNews.push(`Agent finished ${u.title}. ${firstSentences(u.summary)}`.trim());
+  if (u.status === 'failed') agentNews.push(`the agent couldn't finish ${u.title}`);
+  flushAgentNews();
+}
+
+// Speaks the next finished-agent line once Buddy is free (not listening, thinking, speaking or acting).
+function flushAgentNews() {
+  if (!agentNews.length || mode !== 'idle' || listening || act.active()) return;
+  say(agentNews.shift());
+}
+
+ipcMain.handle('agents:list', () => agents.list());
+ipcMain.handle('agents:cancel', (_e, id) => { log(`agent ${id} cancel requested`); return agents.cancel(id); });
+ipcMain.handle('agents:pick-folder', async () => {
+  const current = store.get().agentFolder;
+  pickingFolder = true;
+  let r;
+  try { r = await dialog.showOpenDialog(panel, { title: "Choose the folder Buddy's agent may work in", defaultPath: current || app.getPath('documents'), properties: ['openDirectory'] }); }
+  finally { pickingFolder = false; }
+  if (r.canceled || !r.filePaths[0]) return { folder: current };
+  const folder = r.filePaths[0], error = agentFolderProblem(folder);
+  if (error) { log(`agent folder refused: ${folder} (${error})`); return { folder: current, error }; }
+  store.set({ agentFolder: folder });
+  log(`agent folder: ${folder}`);
+  reofferTask();
+  return { folder };
+});
 
 // ---------- codex supervisor ----------
 // Restarts with backoff on crashes; waits for a recheck when Codex is missing or signed out.
@@ -688,6 +766,14 @@ const SNAPSHOTS = [['onboarding.png', async () => {
   showPanel();
   const set = process.env.BUDDY_SNAPSHOT_SET;
   if (set) log(`snapshot settings:set -> ${JSON.stringify(await panel.webContents.executeJavaScript(`window.buddy.invoke('settings:set', ${JSON.stringify(JSON.parse(set))})`))}`);
+  if (process.env.BUDDY_SNAPSHOT_AGENTS) { // sample task list, to check its rendering
+    const now = Date.now();
+    panel.webContents.send('agents', [
+      { id: 's1', title: 'rename trip photos', folder: 'D:\\Photos', status: 'done', startedAt: now - 64_000, endedAt: now - 41_000, last: '', summary: 'Renamed 214 photos with the date first and kept scripts/rename.ps1.' },
+      { id: 's2', title: 'fix failing tests', folder: 'D:\\code\\app', status: 'running', startedAt: now - 19_000, endedAt: null, last: 'running npm test', summary: '' },
+      { id: 's3', title: 'clean up csv exports', folder: 'D:\\data', status: 'queued', startedAt: null, endedAt: null, last: 'queued', summary: '' },
+    ]);
+  }
   if (process.env.BUDDY_SNAPSHOT_PREVIEW) log(`snapshot voice:preview -> ${JSON.stringify(await panel.webContents.executeJavaScript("window.buddy.invoke('voice:preview')"))}`);
   log(`snapshot panel lists ${await panel.webContents.executeJavaScript("`${document.getElementById('model').length} models, ${document.getElementById('voice').length} voices`")}`);
   return panel;
@@ -731,6 +817,9 @@ if (primary) app.whenReady().then(async () => {
   store.on('change', onSettingsChange);
 
   input = createInput({ log });
+  agents = new AgentManager({ log });
+  agents.on('update', onAgentUpdate);
+  agents.on('line', (t, line) => log(`agent ${t.id} | ${line.length > 400 ? `${line.slice(0, 400)}…` : line}`));
   createEngine();
   if (SELFTEST) setTimeout(() => selftestFailed('timed out waiting for codex, stt and tts'), 180_000);
   if (SNAPSHOT) {
@@ -759,4 +848,4 @@ if (primary) app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', e => e.preventDefault());
-app.on('before-quit', () => { quitting = true; try { uIOhook.stop(); } catch {} brain?.stop(); endAct(); input?.stop(); });
+app.on('before-quit', () => { quitting = true; try { uIOhook.stop(); } catch {} brain?.stop(); endAct(); input?.stop(); agents?.cancelAll(); });

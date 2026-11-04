@@ -166,3 +166,9 @@ test('actGoalText lists the goal, done steps and the step count', () => {
   assert.match(t, /Next is step 2 of 10/);
   assert.match(t, /\[DONE:short summary\]/);
 });
+
+test('actionLabel for an agent task names the folder, and a task has no screen point', () => {
+  assert.strictEqual(actionLabel({ kind: 'task', title: 'rename photos', folder: 'D:\\Pictures\\Trip\\' }), 'start agent: rename photos · in Trip');
+  assert.strictEqual(actionLabel({ kind: 'task', title: 'rename photos' }), 'start agent: rename photos');
+  assert.strictEqual(actionPoint({ kind: 'task', title: 'x' }, [{ width: 10, height: 10, display: { id: 1, bounds: { x: 0, y: 0, width: 10, height: 10 } } }], p => p), null);
+});

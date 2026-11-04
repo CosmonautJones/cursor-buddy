@@ -2,16 +2,16 @@
 html, body { margin: 0; }
 body {
   background: #0f172a; color: #e2e8f0; font: 12px/1.4 'Segoe UI', sans-serif;
-  padding: 12px; height: 100vh; overflow: hidden; user-select: none; display: flex; flex-direction: column;
+  padding: 12px; height: 100vh; overflow-x: hidden; overflow-y: auto; user-select: none; display: flex; flex-direction: column;
 }
-#history::-webkit-scrollbar { width: 6px; }
-#history::-webkit-scrollbar-thumb { background: #334155; border-radius: 3px; }
+#history::-webkit-scrollbar, body::-webkit-scrollbar { width: 6px; }
+#history::-webkit-scrollbar-thumb, body::-webkit-scrollbar-thumb { background: #334155; border-radius: 3px; }
 header { display: flex; gap: 10px; align-items: center; margin-bottom: 8px; -webkit-app-region: drag; }
 h1 { font-size: 14px; margin: 0; font-weight: 600; }
 h2 { font-size: 11px; margin: 0 0 6px; text-transform: uppercase; letter-spacing: .06em; color: #94a3b8; font-weight: 600; }
 .muted { color: #94a3b8; }
 .card { background: #1e293b; border-radius: 8px; padding: 7px 10px; margin-bottom: 7px; flex: none; }
-.card.grow { flex: 1; min-height: 60px; display: flex; flex-direction: column; }
+.card.grow { flex: 1; min-height: 110px; display: flex; flex-direction: column; }
 .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 23px; }
 .row h2 { margin: 0; }
 .val { color: #cbd5e1; text-align: right; }
@@ -38,5 +38,20 @@ input[type=range] { width: 160px; }
 #history .u, #history .b { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 #history .u { color: #93c5fd; }
 #history .empty { color: #94a3b8; border: none; }
+#agent-folder { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#agent-folder.unset { color: #94a3b8; }
+.bad { color: #f87171; }
+#agent.flash { box-shadow: 0 0 0 2px #3b82f6; }
+#agent-tasks { list-style: none; margin: 4px 0 0; padding: 0; max-height: 128px; overflow-y: auto; }
+#agent-tasks li { border-top: 1px solid #334155; padding: 4px 0; display: grid; grid-template-columns: auto 1fr auto; gap: 2px 6px; align-items: center; }
+#agent-tasks .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#agent-tasks .last { grid-column: 1 / 4; color: #94a3b8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#agent-tasks .empty { display: block; color: #94a3b8; border: none; }
+.chip { font-size: 10px; padding: 0 6px; border-radius: 8px; background: #334155; color: #cbd5e1; }
+.chip.running { background: #1d4ed8; color: #fff; }
+.chip.done { background: #166534; color: #dcfce7; }
+.chip.failed { background: #7f1d1d; color: #fecaca; }
+.chip.cancelled, .chip.queued { background: #334155; }
+#agent-tasks button { padding: 0 6px; font-size: 11px; }
 footer { flex: none; display: flex; gap: 6px; justify-content: space-between; }
 footer button { flex: 1; }

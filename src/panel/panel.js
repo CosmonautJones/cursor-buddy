@@ -2,7 +2,7 @@
 const $ = id => document.getElementById(id);
 const HOTKEYS = { 'ctrl-alt': 'Ctrl+Alt', 'right-alt': 'Right Alt', 'ctrl-space': 'Ctrl+Space' };
 const VOICE_NAMES = { af_heart: 'Heart', af_bella: 'Bella', am_michael: 'Michael', am_fenrir: 'Fenrir', bf_emma: 'Emma', bm_george: 'George' };
-let settings = {}, status = {};
+let settings = {}, status = {}, tasks = [];
 
 function fillSelect(sel, items, value, label = x => x) {
   const list = items.includes(value) ? items : [value, ...items];
@@ -37,7 +37,10 @@ function renderStatus() {
 }
 
 function renderSettings() {
-  for (const k of ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'actions']) $(k).checked = !!settings[k];
+  for (const k of ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'actions', 'agentNetwork']) $(k).checked = !!settings[k];
+  $('agent-folder').textContent = settings.agentFolder || 'not set';
+  $('agent-folder').title = settings.agentFolder || '';
+  $('agent-folder').classList.toggle('unset', !settings.agentFolder);
   $('speed').value = settings.speed;
   $('speed-val').textContent = `${Number(settings.speed).toFixed(2)}x`;
   for (const r of document.querySelectorAll('input[name=hotkey]')) r.checked = r.value === settings.hotkey;
@@ -50,18 +53,45 @@ function renderHistory(items) {
   $('history').replaceChildren(...(recent.length ? recent.map(h => li(`you: ${h.user}`, h.assistant)) : [Object.assign(document.createElement('li'), { className: 'empty', textContent: 'Nothing yet.' })]));
 }
 
+// Agent tasks: status chip, elapsed time, last progress line and Cancel while queued or running.
+const elapsed = t => { const s = Math.max(0, Math.round(((t.endedAt || Date.now()) - (t.startedAt || Date.now())) / 1000)); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`; };
+function renderTasks() {
+  const items = tasks.slice().reverse().map(t => {
+    const li = document.createElement('li');
+    li.innerHTML = '<span class="chip"></span><span class="title"></span><span class="side"></span><span class="last"></span>';
+    li.querySelector('.chip').textContent = t.status; li.querySelector('.chip').classList.add(t.status);
+    li.querySelector('.title').textContent = t.title; li.querySelector('.title').title = t.folder;
+    li.querySelector('.last').textContent = t.status === 'done' && t.summary ? t.summary : t.last;
+    const side = li.querySelector('.side');
+    if (t.startedAt) side.append(Object.assign(document.createElement('span'), { className: 'muted', textContent: `${elapsed(t)} ` }));
+    if (t.status === 'queued' || t.status === 'running') {
+      const b = Object.assign(document.createElement('button'), { textContent: 'Cancel' });
+      b.onclick = () => buddy.invoke('agents:cancel', t.id);
+      side.append(b);
+    }
+    return li;
+  });
+  $('agent-tasks').replaceChildren(...(items.length ? items : [Object.assign(document.createElement('li'), { className: 'empty', textContent: 'No agent tasks yet. Ask Buddy for code, file or script work.' })]));
+}
+setInterval(() => { if (tasks.some(t => t.status === 'running')) renderTasks(); }, 1000);
+
 const save = patch => buddy.invoke('settings:set', patch).then(s => { settings = s; renderSettings(); });
 $('model').onchange = e => save({ model: e.target.value });
 $('voice').onchange = e => save({ voice: e.target.value });
 $('speed').oninput = e => { $('speed-val').textContent = `${Number(e.target.value).toFixed(2)}x`; };
 $('speed').onchange = e => save({ speed: Number(e.target.value) });
-for (const k of ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'actions']) $(k).onchange = e => save({ [k]: e.target.checked });
+for (const k of ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'actions', 'agentNetwork']) $(k).onchange = e => save({ [k]: e.target.checked });
 for (const r of document.querySelectorAll('input[name=hotkey]')) r.onchange = e => save({ hotkey: e.target.value });
 $('preview').onclick = async () => {
   $('preview').disabled = true; $('preview').textContent = 'Speaking…';
   const r = await buddy.invoke('voice:preview').catch(err => ({ error: err.message }));
   $('preview').disabled = false; $('preview').textContent = r?.error ? 'Voice not ready' : 'Preview';
   if (r?.error) setTimeout(() => { $('preview').textContent = 'Preview'; }, 2000);
+};
+$('agent-pick').onclick = async () => {
+  const r = await buddy.invoke('agents:pick-folder').catch(err => ({ error: err.message }));
+  $('agent-error').hidden = !r?.error;
+  $('agent-error').textContent = r?.error ? `Can't use that folder: ${r.error}.` : '';
 };
 $('forget').onclick = () => buddy.invoke('history:clear').then(renderHistory);
 $('open-log').onclick = () => buddy.invoke('open-log');
@@ -71,6 +101,9 @@ $('quit').onclick = () => buddy.invoke('app:quit');
 buddy.on('status', s => { status = s; renderStatus(); });
 buddy.on('settings', s => { settings = s; renderSettings(); });
 buddy.on('history', renderHistory);
-Promise.all([buddy.invoke('settings:get'), buddy.invoke('status:get'), buddy.invoke('history:get')]).then(([s, st, h]) => {
-  settings = s; status = st; renderSettings(); renderHistory(h);
+buddy.on('agents', list => { tasks = list; renderTasks(); });
+// Buddy needs a folder before it can start an agent: bring the Agent card into view.
+buddy.on('panel-focus', id => { const el = $(id); if (!el) return; el.scrollIntoView({ block: 'nearest' }); el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 2500); });
+Promise.all([buddy.invoke('settings:get'), buddy.invoke('status:get'), buddy.invoke('history:get'), buddy.invoke('agents:list')]).then(([s, st, h, a]) => {
+  settings = s; status = st; tasks = a; renderSettings(); renderHistory(h); renderTasks();
 });

@@ -44,6 +44,17 @@ test('normalize clamps speed, validates hotkey and coerces booleans', () => {
   assert.deepStrictEqual(normalize(null), DEFAULTS);
 });
 
+test('agent settings: no folder and no network by default, normalised', () => {
+  const { normalize } = createStore(tmp());
+  assert.strictEqual(DEFAULTS.agentFolder, '');
+  assert.strictEqual(DEFAULTS.agentNetwork, false);
+  assert.strictEqual(normalize({ agentFolder: 'D:\\work' }).agentFolder, 'D:\\work');
+  assert.strictEqual(normalize({ agentFolder: 42 }).agentFolder, '');
+  assert.strictEqual(normalize({ agentFolder: null }).agentFolder, '');
+  assert.strictEqual(normalize({ agentNetwork: 'yes' }).agentNetwork, true);
+  assert.strictEqual(normalize({ agentNetwork: 0 }).agentNetwork, false);
+});
+
 test('set saves, emits changed keys, and round-trips through a new store', () => {
   const dir = tmp();
   const s = createStore(dir);

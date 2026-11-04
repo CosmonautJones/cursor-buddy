@@ -30,6 +30,7 @@ Hold a key, ask out loud, let go. Buddy looks at your screen, talks back, and po
 - 👉 **Points and draws.** It flies to buttons, and draws circles, arrows, boxes, highlights, underlines and whiteboard sketches, each timed to the sentence it belongs to.
 - 🖊️ **Draw while you talk.** While the hotkey is held, drag with the left mouse button to circle or underline something ("what is *this*?"). Your ink shows in orange and Buddy sees it.
 - 🖱️ **Does it for you, if you ask.** "Set the filter to Open for me": Buddy shows the click it wants to make, says it, and waits. **Enter** or "yes" runs it, **Esc** stops. Nothing happens without your OK.
+- 🤖 **Hands real work to an agent.** "Rename these photos by date", "fix the failing test", "clean up these CSVs": Buddy delegates to a background Codex agent that writes and runs scripts, sandboxed to a folder you pick, after you approve it.
 - 💬 **Captions** next to the buddy show what you said and what it's saying.
 - 🧠 **Remembers the thread.** Short text history carries across questions. *Forget conversation* clears it.
 - 💸 **No API key, no per-token bill.** It runs on the ChatGPT plan you already pay for.
@@ -73,6 +74,7 @@ Guard rails:
 - At boot Buddy calls `account/read` and **refuses to run unless the account type is `chatgpt`**.
 - It strips `OPENAI_API_KEY`, `CODEX_API_KEY` and `OPENAI_BASE_URL` from Codex's environment, so it can never fall back to API-key billing.
 - It forces `forced_login_method=chatgpt` and disables Codex's tools, shell, MCP, web search and history. The model can only *see, point, draw* and *propose* clicks and keystrokes, which Buddy runs only after you approve each one.
+- Background agents (below) run `codex exec` with the same sign-in and the same environment stripping.
 
 That's why sign-in feels effortless. If Codex is already logged in on your PC, Buddy just reuses that session.
 
@@ -126,13 +128,34 @@ Buddy explains and points by default, even for "how do I…" questions. It only 
 - Buddy never types passwords, card numbers or other secrets, never pays for anything, and labels anything that sends, buys or deletes ("click Send").
 - Don't want it? Turn off **Let Buddy click and type** in the panel and Buddy only talks and points.
 
+## 🤖 Agents and scripts
+
+For work inside files (editing code, running commands, digging through a folder, or a **script** for a batch rename, data cleanup or automation), Buddy hands the job to a background **Codex agent**:
+
+1. Pick a work folder once: panel → **Agent** → **Choose…**. If none is set when you ask, Buddy says "pick a folder for me to work in first", opens the panel at the Agent card, and offers the task again as soon as you choose one. Drive roots, your whole user folder, Windows and Program Files are refused.
+2. Buddy says what it'll hand off and shows a pill like `start agent: rename photos · in Trip · Enter ✓ · Esc ✕`. **Enter** or "yes" starts it; **Esc** or "no" never does.
+3. The agent works in the background. Captions show `agent: running …` / `agent: edited 3 files` (at most every 3 s while Buddy is quiet), and the panel lists each task with its status, elapsed time, last step and a **Cancel** button.
+4. When it's done, Buddy says "Agent finished rename photos." plus the first two sentences of the agent's summary, as soon as it isn't talking or listening. If it fails: "the agent couldn't finish …".
+
+| Tag | Action |
+|---|---|
+| `[TASK:short title\|full instructions]` | start a background agent in your work folder (counts as the answer's one action) |
+
+How it's sandboxed (measured on Windows with codex-cli 0.162):
+- `codex exec --sandbox workspace-write -C <your folder>` with `windows.sandbox="unelevated"`: writes inside the folder work, writes elsewhere are denied.
+- `--ignore-user-config --ignore-rules`, `mcp_servers={}`, web search, apps, hooks and sub-agents off. Your own Codex config and MCP servers are **not** loaded, so they can't become a way around the sandbox.
+- **No network** unless you tick *Allow network* in the Agent card. It's best effort: HTTPS may still fail inside the Windows sandbox.
+- Scripts are written into the folder (e.g. `scriptsename.ps1`), run, and kept, so you can read or rerun them.
+- At most 2 agents run at once (the rest queue), each is stopped after 15 minutes, and Cancel kills the whole process tree. Quitting Buddy cancels running agents.
+- A small task takes about 20 s and 35–50k input tokens of your plan's Codex usage.
+
 ## 🎛️ Control panel
 
 **Left-click the tray icon** to open it. Right-click gives Settings…, Setup…, Open log and Quit.
 
 | | |
 |---|---|
-| <img src="docs/img/panel.png" width="340" alt="control panel"> | **Status:** Codex, ears and voice, plus your plan usage<br>**Model:** anything your plan offers with image input, plus a *Fast* (priority tier) toggle<br>**Voice:** every Kokoro voice, a speed slider and **Preview**<br>**Push-to-talk:** Ctrl+Alt · Right Alt · Ctrl+Space<br>**Display:** captions, *always show buddy*, launch at login<br>**Actions:** *Let Buddy click and type (asks every time)*<br>**History:** the last 20 exchanges and *Forget conversation* |
+| <img src="docs/img/panel.png" width="340" alt="control panel"> | **Status:** Codex, ears and voice, plus your plan usage<br>**Model:** anything your plan offers with image input, plus a *Fast* (priority tier) toggle<br>**Voice:** every Kokoro voice, a speed slider and **Preview**<br>**Push-to-talk:** Ctrl+Alt · Right Alt · Ctrl+Space<br>**Display:** captions, *always show buddy*, launch at login<br>**Actions:** *Let Buddy click and type (asks every time)*<br>**Agent:** work folder, *Allow network*, live task list with Cancel<br>**History:** the last 20 exchanges and *Forget conversation* |
 
 <p align="center"><img src="docs/img/onboarding.png" alt="Welcome checklist" width="520"></p>
 
@@ -169,6 +192,7 @@ flowchart LR
 | `src/prompt.js` | System prompt, per-turn context and the streaming chunk/tag parser |
 | `src/ink.js` | User ink: DIP→screenshot mapping, burning strokes into the capture, describing them in words |
 | `src/actions.js` | Computer use: key names → virtual keys, screenshot px → physical px, action labels, yes/no replies, the act-loop state machine |
+| `src/agents.js` | Background `codex exec` agents: sandbox flags, JSONL progress parsing, folder checks, a queue of at most 2 with timeout and cancel |
 | `src/input.js` | Runs approved actions through the PowerShell helper (lazy start, queued commands with timeouts, idle shutdown) |
 | `src/engine/` | Hidden window: mic, Whisper and Kokoro Web Workers, gapless playback |
 | `src/overlay/` | Canvas buddy, flight arcs, annotations, sketches, captions, user ink (`tracer.js`), proposed-action ghost (`ghost.js`) |
@@ -193,9 +217,9 @@ If something is wrong, Buddy says so next to your cursor when you press the hotk
 ## 🧪 Development
 
 ```powershell
-npm test                              # unit tests: parser, actions, ink, settings, hotkey, status, captions, onboarding
+npm test                              # unit tests: parser, actions, agents, ink, settings, hotkey, status, captions, onboarding
 npx electron . --selftest             # Kokoro→Whisper round trip + one real Codex turn → test-results/selftest.json
-npx electron . --snapshot             # renders the panel and Welcome screenshots with live status
+npx electron . --snapshot             # renders the panel and Welcome screenshots with live status (BUDDY_SNAPSHOT_AGENTS=1 adds sample agent tasks)
 npx electron scripts/preview/main.js  # renders annotation, numbered-step, user-ink, caption and action-ghost previews (logs label overlaps)
 npm run probe                         # Codex streaming latency on a synthetic screenshot
 node scripts/draw-probe.mjs           # checks that the model emits drawing tags
@@ -203,6 +227,7 @@ npx electron scripts/point-probe/render.js  # renders the dense 3440x1440 pointi
 node scripts/point-probe.mjs [2]      # pointing accuracy on that fixture: 12 POINTs per Codex call, expects ≥ 11/12 hits
 node scripts/ink-probe.mjs            # one Codex call: orange ink around a row reaches the model
 node scripts/act-probe.mjs            # one Codex call: "set the filter to Open for me" in act mode → exactly one CLICK on the select
+node scripts/agent-probe.mjs          # two real codex exec runs in a temp folder: script written and run, outside write and network blocked, cancel leaves no codex.exe
 npx electron scripts/inject-check/main.js  # real input through the real overlay: tracer ink, every action, Enter swallowing, a scripted act loop → test-results/inject-check.json (moves your mouse and types for ~15 s)
 ```
 
@@ -213,6 +238,7 @@ The product spec and acceptance criteria live in [`docs/SPEC.md`](docs/SPEC.md).
 - Screenshots are taken **only on hotkey release** and go only to Codex under your ChatGPT account. Each question uses a fresh ephemeral thread, and the overlay is excluded from captures.
 - The mic opens on first use and closes after 2 minutes idle. Audio is transcribed locally.
 - Buddy only clicks or types after you approve that exact action (Enter or "yes"), and you can switch it off in the panel. Ctrl+Alt+<key> shortcuts pass through, and holds under 250 ms are ignored.
+- Agents only start after you approve them, only write inside the folder you picked, and have no network unless you allow it. Their progress is logged to `buddy.log`.
 - While the hotkey is held, the overlay takes the mouse so you can draw; let go and clicks reach your apps again (a 2-minute safety timer also lets go).
 - Windows only for now.
 

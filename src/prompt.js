@@ -37,6 +37,7 @@ Action tags (same coordinates and screenN as above; aim at the CENTER of the ele
 - [SCROLL:x,y,notches:screenN]  scroll with the mouse over x,y; positive notches scroll down, negative up, at most 15.
 - [DRAG:x1,y1,x2,y2:label:screenN]  drag from x1,y1 to x2,y2; label like "report to Archive".
 Never type passwords, card numbers or other secrets, and never make payments. Never send, buy, delete or publish unless the user asked for exactly that, and then say so in the label ("click Send", "click Delete").
+3. Delegate real work to a background agent: editing code or several files, running commands, researching inside a folder, and scripts (batch rename, data cleanup, automation). You can't touch files yourself, but this agent can: it reads and writes files and runs commands and scripts on this PC, inside the work folder the user picked in Buddy's settings (you don't need its path; "my folder" or "my project" means that folder, and Buddy asks for one if none is set). So never say you can't access files or run scripts: hand it off. First say in one sentence what you'll hand off, then put one [TASK:short title|full instructions] at the end of the answer. It starts only after the user approves. Write the instructions so they stand alone (the agent can't see the screen or this conversation): what to do, which files, and what done looks like. Never put passwords, keys or other secrets in instructions. TASK counts as the answer's one action.
 MODE: act continues a task you started: the user text holds the goal, the steps already done and fresh screenshots. Answer with one short sentence plus exactly one action tag for the next step, or with [DONE:short summary] once the goal is reached or cannot be reached.`;
 
 function buildUserText(transcript, history, screens, mode = 'answer') {
@@ -57,10 +58,10 @@ function buildUserText(transcript, history, screens, mode = 'answer') {
 }
 
 const SHAPES = { POINT: 2, CIRCLE: 3, ARROW: 4, BOX: 4, HIGHLIGHT: 4, UNDERLINE: 4, SPOTLIGHT: 4, CLICK: 2, DOUBLECLICK: 2, RIGHTCLICK: 2, SCROLL: 3, DRAG: 4 };
-const TAG_KINDS = /\[(POINT|CIRCLE|ARROW|BOX|HIGHLIGHT|UNDERLINE|SPOTLIGHT|SKETCH|CLICK|DOUBLECLICK|RIGHTCLICK|TYPE|KEY|SCROLL|DRAG|DONE):(?:\\]|[^\]])*\]/gi;
-const KNOWN_TAG = /^\[\s*(POINT|CIRCLE|ARROW|BOX|HIGHLIGHT|UNDERLINE|SPOTLIGHT|SKETCH|CLICK|DOUBLECLICK|RIGHTCLICK|TYPE|KEY|SCROLL|DRAG|DONE)\s*:/i; // fails to parse -> dropped, not spoken
-// Things Buddy does (only after approval) rather than draws. 'done' ends an act loop.
-const ACTIONS = new Set(['click', 'doubleclick', 'rightclick', 'type', 'key', 'scroll', 'drag', 'done']);
+const TAG_KINDS = /\[(POINT|CIRCLE|ARROW|BOX|HIGHLIGHT|UNDERLINE|SPOTLIGHT|SKETCH|CLICK|DOUBLECLICK|RIGHTCLICK|TYPE|KEY|SCROLL|DRAG|DONE|TASK):(?:\\]|[^\]])*\]/gi;
+const KNOWN_TAG = /^\[\s*(POINT|CIRCLE|ARROW|BOX|HIGHLIGHT|UNDERLINE|SPOTLIGHT|SKETCH|CLICK|DOUBLECLICK|RIGHTCLICK|TYPE|KEY|SCROLL|DRAG|DONE|TASK)\s*:/i; // fails to parse -> dropped, not spoken
+// Things Buddy does (only after approval) rather than draws. 'done' ends an act loop; 'task' starts a Codex agent.
+const ACTIONS = new Set(['click', 'doubleclick', 'rightclick', 'type', 'key', 'scroll', 'drag', 'done', 'task']);
 
 // Returns { kind, ... } for a recognised tag, or null.
 function parseTag(tag) {
@@ -71,6 +72,7 @@ function parseTag(tag) {
   if (kind === 'TYPE') { const text = body.replace(/\\]/g, ']'); return text && text.length <= 500 ? { kind: 'type', text } : null; }
   if (kind === 'KEY') { const keys = body.trim(), vks = parseKeys(keys); return vks ? { kind: 'key', keys, vks } : null; }
   if (kind === 'DONE') return { kind: 'done', summary: body.trim() };
+  if (kind === 'TASK') return parseTask(body);
   const need = SHAPES[kind];
   if (!need) return null;
   const parts = body.split(':').map(s => s.trim());
@@ -88,6 +90,14 @@ function parseTag(tag) {
   if (kind === 'CLICK' || kind === 'DOUBLECLICK' || kind === 'RIGHTCLICK') return { ...base, x: n[0], y: n[1] };
   if (kind === 'SCROLL') { const notches = Math.round(n[2]); return notches && Math.abs(notches) <= 15 ? { kind: 'scroll', x: n[0], y: n[1], notches, screen } : null; }
   return { ...base, x1: n[0], y1: n[1], x2: n[2], y2: n[3] };
+}
+
+// [TASK:short title|full instructions]: work handed to a background Codex agent. No '|' -> the title is the instructions.
+function parseTask(body) {
+  const text = body.replace(/\\]/g, ']'), bar = text.indexOf('|');
+  const title = (bar === -1 ? text : text.slice(0, bar)).trim(), instructions = (bar === -1 ? text : text.slice(bar + 1)).trim();
+  if (!title || !instructions || title.length > 80 || instructions.length > 2000) return null;
+  return { kind: 'task', title, instructions };
 }
 
 function parseSketch(body) {
@@ -145,8 +155,8 @@ class StreamParser {
       if (open === -1) break;
       const close = tagEnd(this.buf, open);
       if (close === -1) {
-        // Incomplete tag; wait for more unless it's clearly not a tag (TYPE text may run to 500 chars).
-        if (!final && this.buf.length - open < 600) break;
+        // Incomplete tag; wait for more unless it's clearly not a tag (TASK instructions may run to 2000 chars).
+        if (!final && this.buf.length - open < 2100) break;
         this.buf = this.buf.slice(0, open) + this.buf.slice(open + 1);
         continue;
       }

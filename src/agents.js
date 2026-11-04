@@ -1,0 +1,189 @@
+// Codex agents: real work (code edits, commands, folder research, scripts) runs in a background
+// `codex exec`, sandboxed to the folder the user picked. ChatGPT sign-in only, never an API key.
+// buildExecArgs, agentPrompt, parseEvent and validateAgentFolder are pure and unit tested.
+const path = require('node:path');
+const fs = require('node:fs');
+const { spawn } = require('node:child_process');
+const { createInterface } = require('node:readline');
+const { EventEmitter } = require('node:events');
+const { findCodex } = require('./codex');
+
+// The measured safe flag set (docs/SPEC.md 7.2/7.6). --ignore-user-config is mandatory: with the user's
+// own config loaded the agent escaped the sandbox through an MCP tool. The prompt goes on stdin ('-').
+function buildExecArgs({ folder, network = false }) {
+  return [
+    'exec', '--json', '--skip-git-repo-check', '--ephemeral', '--ignore-user-config', '--ignore-rules',
+    '-s', 'workspace-write', '-C', folder,
+    '-c', 'forced_login_method="chatgpt"', '-c', 'windows.sandbox="unelevated"',
+    '-c', `sandbox_workspace_write.network_access=${network ? 'true' : 'false'}`, '-c', 'approval_policy="never"',
+    '-c', 'mcp_servers={}', '-c', 'features.apps=false', '-c', 'features.hooks=false', '-c', 'features.multi_agent=false',
+    '-c', 'web_search="disabled"', '-c', 'history.persistence="none"', '-',
+  ];
+}
+
+function agentPrompt(title, instructions, folder) {
+  return [
+    `Task: ${title}`,
+    '',
+    instructions,
+    '',
+    'Rules:',
+    `- Work only inside this folder: ${folder}. Never read, write or delete anything outside it.`,
+    '- When the job is batch work, cleanup or automation, write a script file under the folder (for example scripts/<name>.ps1), run it, and keep it.',
+    '- If something is blocked or fails, say so plainly instead of working around the sandbox.',
+    '- Finish with one or two plain sentences summarising what changed. They are read aloud, so no markdown, lists or code.',
+  ].join('\n');
+}
+
+const clip = (s, n) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? `${s.slice(0, n - 1)}…` : s; };
+
+// One JSONL line of `codex exec --json` (0.162) -> { kind, text?, usage? } or null.
+// kinds: progress (a status line), message (agent text, kept as the summary), error, done, failed.
+function parseEvent(line) {
+  let ev; try { ev = JSON.parse(line); } catch { return null; }
+  if (!ev || typeof ev !== 'object') return null;
+  const item = ev.item || {};
+  const errorText = ev.type === 'error' ? ev.message : item.type === 'error' ? item.message : null;
+  if (errorText != null) return /^Codex is ignoring/.test(errorText) ? null : { kind: 'error', text: clip(errorText, 200) };
+  switch (ev.type) {
+    case 'thread.started': return { kind: 'progress', text: 'started' };
+    case 'turn.completed': return { kind: 'done', usage: ev.usage || null };
+    case 'turn.failed': return { kind: 'failed', text: clip(ev.error?.message || 'turn failed', 200) };
+    case 'item.started':
+      return item.type === 'command_execution' ? { kind: 'progress', text: `running ${clip(unwrapShell(item.command), 60)}` } : null;
+    case 'item.completed':
+      if (item.type === 'file_change') { const n = (item.changes || []).length; return { kind: 'progress', text: `edited ${n} file${n === 1 ? '' : 's'}` }; }
+      if (item.type === 'agent_message' && item.text) return { kind: 'message', text: item.text.trim() };
+      return null;
+    default: return null;
+  }
+}
+
+// Codex wraps commands as `"C:\...\powershell.exe" -Command 'real command'`; show just the real one.
+function unwrapShell(cmd) {
+  const m = /^(?:"[^"]*?|\S*?)(?:powershell|pwsh|cmd)(?:\.exe)?"?\s+(?:-NoProfile\s+)?(?:-Command|\/c)\s+['"]?([\s\S]*?)['"]?$/i.exec(String(cmd || ''));
+  return m ? m[1] : String(cmd || '');
+}
+
+// Refuses folders an agent must never get write access to. Returns null when fine, else a short reason.
+// isDir is injectable so the checks stay testable without touching the disk.
+function validateAgentFolder(p, { home = '', env = {}, isDir = d => { try { return fs.statSync(d).isDirectory(); } catch { return false; } } } = {}) {
+  const w = path.win32;
+  if (!p || typeof p !== 'string' || !p.trim()) return 'no folder chosen';
+  if (!w.isAbsolute(p) || !/^([a-z]:|\\\\)/i.test(p)) return 'not a full path';
+  const norm = d => w.resolve(d).replace(/[\\/]+$/, '').toLowerCase();
+  const target = norm(p);
+  const inside = base => base && (target === norm(base) || target.startsWith(norm(base) + '\\'));
+  if (norm(w.parse(w.resolve(p)).root) === target) return 'a whole drive is too broad';
+  if (home && norm(home) === target) return 'your whole user folder is too broad';
+  if (home && norm(home).startsWith(target + '\\')) return 'that folder contains your whole user folder';
+  if (inside(env.WINDIR || env.windir || env.SystemRoot)) return 'Windows system folders are off limits';
+  for (const k of ['ProgramFiles', 'ProgramFiles(x86)', 'ProgramW6432']) if (inside(env[k])) return 'Program Files is off limits';
+  if (!isDir(p)) return 'that folder does not exist';
+  return null;
+}
+
+// Sentences for speech: the first n of a summary.
+function firstSentences(text, n = 2) {
+  return String(text || '').replace(/\s+/g, ' ').trim().split(/(?<=[.!?])\s/).slice(0, n).join(' ');
+}
+
+const STRIP_ENV = /^(OPENAI_API_KEY|CODEX_API_KEY|OPENAI_BASE_URL)$/i;
+const PUBLIC = ['id', 'title', 'folder', 'status', 'startedAt', 'endedAt', 'last', 'summary'];
+
+// Runs at most maxRunning agents at once and queues the rest. Emits 'update' with a task's public view
+// on every change and 'line' (task, raw stdout line) for logging. Keeps the last `keep` tasks.
+class AgentManager extends EventEmitter {
+  constructor({ maxRunning = 2, timeoutMs = 15 * 60_000, keep = 20, log = () => {}, exe = () => findCodex(), spawnFn = spawn, kill = killTree } = {}) {
+    super();
+    Object.assign(this, { maxRunning, timeoutMs, keep, log, exe, spawnFn, kill });
+    this.tasks = []; this.seq = 0;
+  }
+
+  list() { return this.tasks.map(view); }
+
+  // folder must already be validated. Returns the task id.
+  start({ title, instructions, folder, network = false }) {
+    const t = { id: `a${++this.seq}`, title: clip(title, 80) || 'task', instructions, folder, network, status: 'queued', startedAt: null, endedAt: null, last: 'queued', summary: '', child: null, timer: null, completed: false };
+    this.tasks.push(t);
+    const done = this.tasks.filter(x => !['queued', 'running'].includes(x.status));
+    while (this.tasks.length > this.keep && done.length) this.tasks.splice(this.tasks.indexOf(done.shift()), 1);
+    this.log(`agent ${t.id} queued: ${t.title} in ${folder}${network ? ' (network on)' : ''}`);
+    this._emit(t);
+    this._pump();
+    return t.id;
+  }
+
+  cancel(id) {
+    const t = this.tasks.find(x => x.id === id);
+    if (!t || !['queued', 'running'].includes(t.status)) return false;
+    this._finish(t, 'cancelled', 'cancelled');
+    return true;
+  }
+
+  cancelAll() { for (const t of this.tasks) this.cancel(t.id); }
+
+  _pump() {
+    while (this.tasks.filter(t => t.status === 'running').length < this.maxRunning) {
+      const t = this.tasks.find(x => x.status === 'queued');
+      if (!t) return;
+      this._run(t);
+    }
+  }
+
+  _run(t) {
+    t.status = 'running'; t.startedAt = Date.now(); t.last = 'starting';
+    let exe;
+    try { exe = this.exe(); } catch (err) { return this._finish(t, 'failed', err.message); }
+    const env = { ...process.env };
+    for (const k of Object.keys(env)) if (STRIP_ENV.test(k)) delete env[k];
+    const child = t.child = this.spawnFn(exe, buildExecArgs({ folder: t.folder, network: t.network }), { cwd: t.folder, env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    this.log(`agent ${t.id} running pid=${child.pid}`);
+    this._emit(t);
+    child.stdin.on('error', () => {});
+    child.stdin.end(agentPrompt(t.title, t.instructions, t.folder));
+    let errTail = '';
+    child.stderr.on('data', d => { errTail = (errTail + d).slice(-2000); });
+    createInterface({ input: child.stdout }).on('line', line => {
+      if (t.child !== child) return;
+      this.emit('line', view(t), line);
+      const ev = parseEvent(line);
+      if (!ev) return;
+      if (ev.kind === 'message') { t.summary = ev.text; t.last = clip(ev.text, 120); }
+      else if (ev.kind === 'progress' || ev.kind === 'error') t.last = ev.kind === 'error' ? `error: ${ev.text}` : ev.text;
+      else if (ev.kind === 'done') { t.completed = true; if (ev.usage) this.log(`agent ${t.id} usage: ${JSON.stringify(ev.usage)}`); }
+      else if (ev.kind === 'failed') { t.failed = ev.text; t.last = `failed: ${ev.text}`; }
+      this._emit(t);
+    });
+    child.on('error', err => { if (t.child === child) this._finish(t, 'failed', err.message); });
+    child.on('exit', code => {
+      if (t.child !== child) return;
+      if (code !== 0 && errTail.trim()) this.log(`agent ${t.id} stderr: ${errTail.trim().slice(-500)}`);
+      if (t.completed && !t.failed && code === 0) this._finish(t, 'done', t.last);
+      else this._finish(t, 'failed', t.failed || (code !== 0 ? `exited with code ${code}` : 'stopped before finishing'));
+    });
+    t.timer = setTimeout(() => this._finish(t, 'failed', 'timed out after 15 minutes'), this.timeoutMs);
+  }
+
+  _finish(t, status, last) {
+    if (!['queued', 'running'].includes(t.status)) return;
+    clearTimeout(t.timer);
+    const child = t.child; t.child = null;
+    if (child && child.exitCode == null && child.pid) this.kill(child.pid, this.log);
+    Object.assign(t, { status, last: last || t.last, endedAt: Date.now() });
+    this.log(`agent ${t.id} ${status}: ${t.title}${t.summary ? ` | ${t.summary}` : ''}${status !== 'done' ? ` | ${t.last}` : ''}`);
+    this._emit(t);
+    this._pump();
+  }
+
+  _emit(t) { this.emit('update', view(t)); }
+}
+
+function view(t) { const v = {}; for (const k of PUBLIC) v[k] = t[k]; return v; }
+
+function killTree(pid, log) {
+  const k = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+  k.on('error', err => log(`taskkill failed: ${err.message}`));
+}
+
+module.exports = { buildExecArgs, agentPrompt, parseEvent, unwrapShell, validateAgentFolder, firstSentences, AgentManager };

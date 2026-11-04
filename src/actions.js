@@ -51,6 +51,7 @@ function actionLabel(a) {
     case 'key': return `press ${keysLabel(a.keys)}`;
     case 'scroll': return `scroll ${a.notches < 0 ? 'up' : 'down'} ${Math.abs(a.notches)}`;
     case 'drag': return a.label ? `drag ${a.label}` : 'drag';
+    case 'task': return `start agent: ${a.title}${a.folder ? ` · in ${a.folder.replace(/[\\/]+$/, '').split(/[\\/]/).pop()}` : ''}`;
     default: return a.kind;
   }
 }
