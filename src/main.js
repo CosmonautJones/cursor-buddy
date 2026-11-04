@@ -8,7 +8,7 @@ const { spawn } = require('node:child_process');
 const { uIOhook } = require('uiohook-napi');
 const { CodexBrain, backoffMs } = require('./codex');
 const { hintFor, micHint, turnFailureHint, usageLine, panelBounds } = require('./status');
-const { SYSTEM_PROMPT, buildUserText, StreamParser, cleanSpeech } = require('./prompt');
+const { SYSTEM_PROMPT, buildUserText, StreamParser, cleanSpeech, TARGETS } = require('./prompt');
 const { createStore, createHistory } = require('./settings');
 const { createHotkey } = require('./hotkey');
 
@@ -227,7 +227,7 @@ function mapMark(mark, screens) {
   if (!shot) return null;
   const b = shot.display.bounds, kx = b.width / shot.width, ky = b.height / shot.height;
   const out = { ...mark, displayId: shot.display.id };
-  if ('x' in mark) { out.x = mark.x * kx; out.y = mark.y * ky; out.r = mark.r * (kx + ky) / 2; }
+  if ('x' in mark) { out.x = mark.x * kx; out.y = mark.y * ky; if ('r' in mark) out.r = mark.r * (kx + ky) / 2; }
   else { out.x1 = mark.x1 * kx; out.y1 = mark.y1 * ky; out.x2 = mark.x2 * kx; out.y2 = mark.y2 * ky; }
   return out;
 }
@@ -301,11 +301,23 @@ async function runTurn(text, screens, turn) {
   const parser = new StreamParser();
   const t0 = Date.now();
   let first = true;
+  // Step badges (numberSteps, but incremental): numbering starts once a second targeting visual
+  // arrives, and the first one is numbered after the fact with 'mark-step'.
+  let visuals = 0, firstVisual = null;
+  const number = v => {
+    v.id = `${turn}.${++visuals}`;
+    if (visuals === 1) { firstVisual = v; return; }
+    v.step = visuals;
+    if (visuals === 2) { firstVisual.step = 1; toOverlays('mark-step', { id: firstVisual.id, step: 1 }); }
+  };
   const emit = segs => {
     for (const s of segs) {
       if (turn !== turnSeq) return;
       if (first && s.text) { first = false; log(`first speakable chunk after ${Date.now() - t0}ms`); }
-      toEngine('speak', { text: s.text, point: s.point ? mapPoint(s.point, screens) : null, marks: s.marks.map(m => mapMark(m, screens)).filter(Boolean), turn });
+      const point = s.point ? mapPoint(s.point, screens) : null;
+      const marks = s.marks.map(m => mapMark(m, screens)).filter(Boolean);
+      for (const v of [point, ...marks]) if (v && (v === point || TARGETS.has(v.kind))) number(v);
+      toEngine('speak', { text: s.text, point, marks, turn });
     }
   };
   try {
@@ -333,7 +345,7 @@ ipcMain.on('seg-start', (_e, seg) => {
     pointingDisplay = seg.point.displayId; lastCursorKey = '';
     const o = overlays.get(seg.point.displayId);
     for (const [id, { win }] of overlays) if (id !== seg.point.displayId) win.webContents.send('point-clear');
-    o?.win.webContents.send('point', { x: seg.point.x, y: seg.point.y, label: seg.point.label });
+    o?.win.webContents.send('point', { x: seg.point.x, y: seg.point.y, label: seg.point.label, id: seg.point.id, step: seg.point.step });
   }
   if (seg.marks?.length) {
     clearTimeout(clearMarksTimer);

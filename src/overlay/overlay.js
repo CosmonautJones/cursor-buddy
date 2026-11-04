@@ -36,11 +36,13 @@ buddy.on('caption-clear', () => { caption = null; });
 buddy.on('level', v => { level = v; });
 buddy.on('point', p => {
   const from = { x: body.visible ? body.x : (cursor ? cursor.x + OFFSET.x : p.x), y: body.visible ? body.y : (cursor ? cursor.y + OFFSET.y : p.y) };
-  target = p; startFlight(from, { x: p.x, y: p.y }, false);
+  forgetPoint();
+  target = { ...p, step: p.step ?? buddyInk.stepFor(p.id) }; startFlight(from, { x: p.x, y: p.y }, false);
 });
+buddy.on('mark-step', s => { if (target && target.id === s.id) target.step = s.step; });
 buddy.on('point-clear', () => {
   if (!target) return;
-  target = null;
+  target = null; forgetPoint();
   if (cursor) startFlight({ x: body.x, y: body.y }, { x: cursor.x + OFFSET.x, y: cursor.y + OFFSET.y }, true);
   else { flight = null; }
 });
@@ -91,16 +93,41 @@ function triangle(x, y, size, angle, alpha) {
   g.restore();
 }
 
-function bubble(x, y, text) {
+// Label registry: every keyed label is placed once (avoiding other labels, badges, marks and the
+// buddy) and keeps its spot until its mark or point goes away. Unkeyed bubbles (hints) are not stored.
+const labels = new Map(); // key -> {text, rect}
+const forget = pred => { for (const k of [...labels.keys()]) if (pred(k)) labels.delete(k); };
+const forgetPoint = () => forget(k => k === 'point' || k === 'point-badge');
+const reserve = (key, rect) => { if (!labels.has(key)) labels.set(key, { text: '', rect }); };
+const labelRects = () => [...labels.values()].map(l => l.rect);
+window.buddyLabels = labelRects; // the preview counts overlaps from this
+
+function bubble(x, y, text, key) {
   g.save();
   g.font = '600 13px "Segoe UI", system-ui, sans-serif';
   const w = g.measureText(text).width + 20, h = 26;
-  let bx = x + 16, by = y - h - 10;
-  if (bx + w > innerWidth - 8) bx = x - w - 16;
-  if (by < 8) by = y + 18;
+  let placed = key && labels.get(key);
+  if (!placed || placed.text !== text) {
+    const others = [...labels].filter(([k]) => k !== key).map(([, l]) => l.rect);
+    const avoid = [...others, ...buddyInk.obstacles(), { x: body.x - 12, y: body.y - 12, w: 24, h: 24 }];
+    placed = { text, rect: buddyLayout.placeLabel({ x, y }, { w, h }, avoid, { x: 8, y: 8, w: innerWidth - 16, h: innerHeight - 16 }, 12) };
+    if (key) labels.set(key, placed);
+  }
+  const bx = placed.rect.x, by = placed.rect.y;
   g.shadowColor = 'rgba(0,0,0,0.35)'; g.shadowBlur = 10;
   g.fillStyle = BLUE; g.beginPath(); g.roundRect(bx, by, w, h, 13); g.fill();
   g.shadowBlur = 0; g.fillStyle = '#fff'; g.textBaseline = 'middle'; g.fillText(text, bx + 10, by + h / 2 + 1);
+  g.restore();
+}
+
+// Numbered step badge: a 20 px blue disc with a white number (p scales it in).
+function badge(x, y, n, p = 1) {
+  g.save(); g.translate(x, y); g.scale(p, p);
+  g.shadowColor = 'rgba(0,0,0,0.35)'; g.shadowBlur = 6;
+  g.fillStyle = '#2563eb'; g.beginPath(); g.arc(0, 0, 10, 0, Math.PI * 2); g.fill();
+  g.shadowBlur = 0; g.strokeStyle = '#fff'; g.lineWidth = 1.5; g.stroke();
+  g.fillStyle = '#fff'; g.font = '700 12px "Segoe UI", system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(String(n), 0, 1);
   g.restore();
 }
 
@@ -168,9 +195,13 @@ function draw(now) {
     const a = now / 180;
     g.beginPath(); g.arc(x, y + 1, 16, a, a + Math.PI * 1.2); g.stroke(); g.restore();
   }
-  if (target && (!flight || flight.done) && target.label) bubble(x, y, target.label);
+  if (target && (!flight || flight.done)) {
+    if (target.step) { reserve('point-badge', { x: x - 29, y: y - 29, w: 22, h: 22 }); badge(x - 18, y - 18, target.step); }
+    const text = target.step && target.label ? `${target.step} · ${target.label}` : target.label;
+    if (text) bubble(x, y, text, 'point');
+  }
   if (hint && !target) bubble(x, y, hint);
 }
 
-buddyInk.init(g, { bubble, ease, bez });
+buddyInk.init(g, { bubble, badge, reserve, forget, labelRects, ease, bez });
 (function loop(now) { draw(now); requestAnimationFrame(loop); })(performance.now());

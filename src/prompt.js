@@ -20,6 +20,7 @@ Labels are 1-4 words. Be precise.
 - [BOX:x1,y1,x2,y2:label:screenN]  outline a rectangular region (top-left, bottom-right).
 - [HIGHLIGHT:x1,y1,x2,y2:screenN]  translucent marker over a region, e.g. a line of text or code.
 - [UNDERLINE:x1,y1,x2,y2:screenN]  underline text from x1,y1 to x2,y2 (just below the text).
+- [SPOTLIGHT:x1,y1,x2,y2:label:screenN]  dim everything except this region; use it to focus attention on one region when the screen is busy.
 - [SKETCH:Title|A->B|B->C:edge label|D]  draw a small whiteboard diagram next to the cursor. Items are separated by |; "A->B" is an arrow between boxes, optional ":label" names the arrow, a bare word is a lone box. Max 8 boxes, labels under 4 words. Use it to explain concepts, flows, architectures or comparisons that aren't on screen.
 When to draw: point for "where is X"; circle, box or highlight when showing several things or a region; arrows for steps or relationships between on-screen things; sketch when an illustration would genuinely help. Don't decorate needlessly. Several tags in one answer are fine.`;
 
@@ -38,8 +39,8 @@ function buildUserText(transcript, history, screens) {
   return parts.join('\n');
 }
 
-const SHAPES = { POINT: 2, CIRCLE: 3, ARROW: 4, BOX: 4, HIGHLIGHT: 4, UNDERLINE: 4 };
-const TAG_KINDS = /\[(POINT|CIRCLE|ARROW|BOX|HIGHLIGHT|UNDERLINE|SKETCH):[^\]]*\]/gi;
+const SHAPES = { POINT: 2, CIRCLE: 3, ARROW: 4, BOX: 4, HIGHLIGHT: 4, UNDERLINE: 4, SPOTLIGHT: 4 };
+const TAG_KINDS = /\[(POINT|CIRCLE|ARROW|BOX|HIGHLIGHT|UNDERLINE|SPOTLIGHT|SKETCH):[^\]]*\]/gi;
 
 // Returns { kind, ... } for a recognised tag, or null.
 function parseTag(tag) {
@@ -142,9 +143,10 @@ class StreamParser {
     return out;
   }
 
+  // The first POINT is where the buddy flies; any further POINTs in the segment become pins.
   _segment(text) {
     const point = this.pending.find(v => v.kind === 'point') || null;
-    const marks = this.pending.filter(v => v.kind !== 'point');
+    const marks = this.pending.filter(v => v !== point).map(v => (v.kind === 'point' ? { ...v, kind: 'pin' } : v));
     this.pending = [];
     if (point) { const { kind, ...p } = point; return { text, point: p, marks }; }
     return { text, point: null, marks };
@@ -156,6 +158,22 @@ class StreamParser {
     out.push(this._segment(text));
     this.emitted++;
   }
+}
+
+// Visuals that target something on screen; with 2+ of them in one answer each gets a step number.
+const TARGETS = new Set(['point', 'pin', 'circle', 'box', 'arrow', 'spotlight']);
+
+// Numbers the targeting visuals of an answer's segments in order of appearance (point first, then
+// marks), only when there are at least two. Returns new segments; the input is left untouched.
+function numberSteps(segments) {
+  const count = segments.reduce((n, s) => n + (s.point ? 1 : 0) + s.marks.filter(m => TARGETS.has(m.kind)).length, 0);
+  if (count < 2) return segments;
+  let n = 0;
+  return segments.map(s => ({
+    ...s,
+    point: s.point ? { ...s.point, step: ++n } : null,
+    marks: s.marks.map(m => (TARGETS.has(m.kind) ? { ...m, step: ++n } : m)),
+  }));
 }
 
 // Index just past the last sentence terminator followed by whitespace.
@@ -173,4 +191,4 @@ function firstClauseBoundary(s) {
   return m ? m[0].length : -1;
 }
 
-module.exports = { SYSTEM_PROMPT, buildUserText, StreamParser, parseTag, cleanSpeech };
+module.exports = { SYSTEM_PROMPT, buildUserText, StreamParser, parseTag, cleanSpeech, numberSteps, TARGETS };

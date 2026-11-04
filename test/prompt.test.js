@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { StreamParser, parseTag, cleanSpeech, buildUserText } = require('../src/prompt');
+const { StreamParser, parseTag, cleanSpeech, buildUserText, numberSteps } = require('../src/prompt');
 
 function feed(chunks) {
   const p = new StreamParser();
@@ -81,4 +81,33 @@ test('buildUserText includes history and screens', () => {
   assert.match(t, /User: hi/);
   assert.match(t, /screen1: 1280x720 px, the user's cursor is here at about \(5, 6\)/);
   assert.match(t, /"what is this"/);
+});
+
+test('several POINTs before one sentence: first is the point, the rest become pins in order', () => {
+  const out = feed(['Here. [POINT:10,20:One:screen1][POINT:30,40:Two:screen1][POINT:50,60:Three:screen2] These three.']);
+  assert.strictEqual(out.length, 2);
+  assert.deepStrictEqual(out[1], seg('These three.', { x: 10, y: 20, label: 'One', screen: 1 }, [
+    { kind: 'pin', x: 30, y: 40, label: 'Two', screen: 1 },
+    { kind: 'pin', x: 50, y: 60, label: 'Three', screen: 2 },
+  ]));
+});
+
+test('parseTag reads SPOTLIGHT like BOX and cleanSpeech strips it', () => {
+  assert.deepStrictEqual(parseTag('[SPOTLIGHT:10,20,300,400:Filters:screen2]'), { kind: 'spotlight', x1: 10, y1: 20, x2: 300, y2: 400, label: 'Filters', screen: 2 });
+  assert.strictEqual(cleanSpeech('Look [SPOTLIGHT:1,2,3,4:here:screen1] here.'), 'Look here.');
+});
+
+test('numberSteps numbers targeting visuals in order only when there are two or more', () => {
+  const one = [seg('a', { x: 1, y: 1, label: 'p', screen: 1 }, [{ kind: 'highlight', x1: 0, y1: 0, x2: 1, y2: 1 }])];
+  assert.deepStrictEqual(numberSteps(one), one);
+  const segs = [
+    seg('a', { x: 1, y: 1, label: 'p', screen: 1 }, [{ kind: 'pin', x: 2, y: 2 }, { kind: 'highlight', x1: 0, y1: 0, x2: 1, y2: 1 }]),
+    seg('b'),
+    seg('c', null, [{ kind: 'circle', x: 3, y: 3, r: 4 }, { kind: 'sketch', nodes: ['A'] }, { kind: 'spotlight', x1: 0, y1: 0, x2: 9, y2: 9 }]),
+  ];
+  const out = numberSteps(segs);
+  assert.strictEqual(out[0].point.step, 1);
+  assert.deepStrictEqual(out[0].marks.map(m => m.step), [2, undefined]);
+  assert.deepStrictEqual(out[2].marks.map(m => m.step), [3, undefined, 4]);
+  assert.strictEqual(segs[0].point.step, undefined); // input untouched
 });

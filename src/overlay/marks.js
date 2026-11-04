@@ -1,12 +1,26 @@
-// Annotations (circle/arrow/box/highlight/underline) and whiteboard sketches.
-// Loaded before overlay.js; shares the canvas context `g` via window.buddyInk.
+// Annotations (circle/arrow/box/highlight/underline/pin/spotlight) and whiteboard sketches.
+// Loaded after layout.js and before overlay.js; shares the canvas context `g` via window.buddyInk.
 (function () {
   const INK = '#2563eb', HL = 'rgba(250, 204, 21, 0.38)', HAND = '"Segoe Print", "Comic Sans MS", "Segoe UI", sans-serif';
-  let g, bubble, ease, bez;
-  let marks = [], fadeAt = 0;
+  const { placeSketch, markBoxes, smoothPath } = buddyLayout;
+  let g, bubble, badge, reserve, forget, labelRects, ease, bez;
+  let marks = [], fadeAt = 0, uid = 0;
+  const steps = new Map(); // step numbers sent by id, possibly before their mark arrives
 
-  buddy.on('mark', m => { fadeAt = 0; marks.push({ ...m, t0: performance.now(), seed: Math.random() * 1000 }); if (marks.length > 12) marks.shift(); });
+  buddy.on('mark', m => {
+    fadeAt = 0;
+    if (m.kind === 'spotlight') drop(x => x.kind === 'spotlight'); // one spotlight at a time
+    marks.push({ ...m, step: m.step ?? steps.get(m.id), uid: ++uid, t0: performance.now(), seed: Math.random() * 1000 });
+    if (marks.length > 12) { const first = marks[0]; drop(x => x === first); }
+  });
+  buddy.on('mark-step', s => { steps.set(s.id, s.step); for (const m of marks) if (m.id === s.id) m.step = s.step; });
   buddy.on('marks-clear', () => { if (marks.length) fadeAt = performance.now(); });
+
+  // Removes marks and their placed labels/badges from the overlay's label registry.
+  function drop(pred) {
+    for (const m of marks.filter(pred)) forget(k => k === `m${m.uid}` || k === `b${m.uid}`);
+    marks = marks.filter(m => !pred(m));
+  }
 
   const clamp01 = v => Math.max(0, Math.min(1, v));
   const wobble = (seed, t, amp) => Math.sin(seed + t * 7.3) * amp + Math.sin(seed * 1.7 + t * 13.1) * amp * 0.5;
@@ -18,19 +32,37 @@
     g.strokeStyle = INK; g.lineWidth = width; g.shadowColor = 'rgba(37,99,235,0.45)'; g.shadowBlur = 6; path(); g.stroke();
     g.restore();
   }
-  const label = (x, y, text) => { if (text) bubble(x - 16, y + 12, text); };
+  // Step badge at the label anchor (reserved so other labels keep off it), then the label beside it.
+  function label(m, x, y) {
+    if (m.step) { reserve(`b${m.uid}`, { x: x - 11, y: y - 11, w: 22, h: 22 }); badge(x, y, m.step); }
+    const text = m.step && m.label ? `${m.step} · ${m.label}` : m.label;
+    if (text) bubble(x, y, text, `m${m.uid}`);
+  }
 
   function drawCircle(m, p) {
-    const steps = 64, end = Math.PI * 2 * 1.08 * p, a0 = -2.2;
-    inkStroke(() => {
-      g.beginPath();
-      for (let i = 0; i <= steps; i++) {
-        const u = i / steps, a = a0 + end * u, r = m.r * (1 + wobble(m.seed, u, 0.04)) + u * m.r * 0.06;
-        const px = m.x + Math.cos(a) * r * 1.12, py = m.y + Math.sin(a) * r;
-        i ? g.lineTo(px, py) : g.moveTo(px, py);
-      }
-    });
-    if (p >= 1) label(m.x + m.r * 0.8, m.y - m.r - 28, m.label);
+    const n = 24, end = Math.PI * 2 * 1.03 * p, a0 = -2.2, pts = [];
+    for (let i = 0; i <= n; i++) {
+      const u = i / n, a = a0 + end * u, r = m.r * (1 + wobble(m.seed, u, 0.04)) + u * m.r * 0.06;
+      pts.push([m.x + Math.cos(a) * r * 1.12, m.y + Math.sin(a) * r]);
+    }
+    inkStroke(() => { g.beginPath(); smoothPath(g, pts); });
+    if (p >= 1) label(m, m.x + m.r * 0.8, m.y - m.r * 0.75);
+  }
+
+  // Extra POINTs in one sentence: a small dot (the step badge when numbered) with its label.
+  function drawPin(m, p) {
+    if (m.step) { if (p >= 1) label(m, m.x, m.y); else badge(m.x, m.y, m.step, p); return; }
+    g.save(); g.fillStyle = INK; g.strokeStyle = '#fff'; g.lineWidth = 2;
+    g.beginPath(); g.arc(m.x, m.y, 6 * p, 0, Math.PI * 2); g.fill(); g.stroke(); g.restore();
+    if (p >= 1) label(m, m.x, m.y);
+  }
+
+  // Dims everything except one region (even-odd hole with 8 px padding), fading in over 250 ms.
+  function drawSpotlight(m, el) {
+    const a = clamp01(el / 250), x = Math.min(m.x1, m.x2) - 8, y = Math.min(m.y1, m.y2) - 8, w = Math.abs(m.x2 - m.x1) + 16, h = Math.abs(m.y2 - m.y1) + 16;
+    g.save(); g.globalAlpha *= a; g.fillStyle = 'rgba(15,23,42,0.45)';
+    g.beginPath(); g.rect(0, 0, innerWidth, innerHeight); g.roundRect(x, y, w, h, 10); g.fill('evenodd'); g.restore();
+    if (a >= 1) label(m, x + w, y);
   }
 
   function drawArrow(m, p) {
@@ -44,7 +76,7 @@
       const [ex, ey] = at(1), [bx, by] = at(0.94), ang = Math.atan2(ey - by, ex - bx), h = 14 * clamp01((p - 0.85) / 0.15);
       inkStroke(() => { g.beginPath(); g.moveTo(ex - Math.cos(ang - 0.5) * h, ey - Math.sin(ang - 0.5) * h); g.lineTo(ex, ey); g.lineTo(ex - Math.cos(ang + 0.5) * h, ey - Math.sin(ang + 0.5) * h); });
     }
-    if (p >= 1) label(cx, cy - 34, m.label);
+    if (p >= 1) label(m, cx, cy);
   }
 
   function drawBox(m, p) {
@@ -59,24 +91,23 @@
         left -= seg;
       }
     }, 2.8);
-    if (p >= 1) label(x + w, y - 30, m.label);
+    if (p >= 1) label(m, x + w, y);
   }
 
   function drawHighlight(m, p) {
     const x = Math.min(m.x1, m.x2) - 3, y = Math.min(m.y1, m.y2) - 2, w = (Math.abs(m.x2 - m.x1) + 6) * p, h = Math.abs(m.y2 - m.y1) + 4;
     g.save(); g.fillStyle = HL; g.beginPath(); g.roundRect(x, y, w, h, 4); g.fill(); g.restore();
-    if (p >= 1) label(x + w, y - 30, m.label);
+    if (p >= 1) label(m, x + w, y);
   }
 
   function drawUnderline(m, p) {
-    inkStroke(() => {
-      g.beginPath();
-      for (let i = 0; i <= 30; i++) {
-        const u = p * i / 30, x = m.x1 + (m.x2 - m.x1) * u, y = m.y1 + (m.y2 - m.y1) * u + wobble(m.seed, u * 3, 1.4) + 3;
-        i ? g.lineTo(x, y) : g.moveTo(x, y);
-      }
-    }, 3);
-    if (p >= 1) label(m.x2, m.y2 - 30, m.label);
+    const pts = [];
+    for (let i = 0; i <= 12; i++) {
+      const u = p * i / 12;
+      pts.push([m.x1 + (m.x2 - m.x1) * u, m.y1 + (m.y2 - m.y1) * u + wobble(m.seed, u * 3, 1.4) + 3]);
+    }
+    inkStroke(() => { g.beginPath(); smoothPath(g, pts); }, 3);
+    if (p >= 1) label(m, m.x2, m.y2);
   }
 
   // Whiteboard card: boxes laid out left-to-right by dependency depth.
@@ -102,11 +133,9 @@
       cx += colW[ci] + GX;
     });
     g.restore();
-    // Place beside the cursor, flipping to stay on screen.
-    let x = m.anchorX + 40, y = m.anchorY + 30;
-    if (x + W > innerWidth - 16) x = m.anchorX - W - 40;
-    if (y + H > innerHeight - 16) y = innerHeight - H - 16;
-    x = Math.max(16, x); y = Math.max(16, y);
+    // Beside the cursor: right, left, below or above, whichever covers the least of the other marks and labels.
+    const avoid = [...marks.filter(o => o !== m).flatMap(markBoxes), ...labelRects()];
+    const { x, y } = placeSketch({ x: m.anchorX, y: m.anchorY }, { w: W, h: H }, avoid, { x: 16, y: 16, w: innerWidth - 32, h: innerHeight - 32 });
     return (m.layout = { x, y, W, H, pos });
   }
 
@@ -156,15 +185,18 @@
     g.restore();
   }
 
-  const DRAW = { circle: drawCircle, arrow: drawArrow, box: drawBox, highlight: drawHighlight, underline: drawUnderline };
+  const DRAW = { circle: drawCircle, arrow: drawArrow, box: drawBox, highlight: drawHighlight, underline: drawUnderline, pin: drawPin };
 
   window.buddyInk = {
-    init(ctx, helpers) { g = ctx; ({ bubble, ease, bez } = helpers); },
+    init(ctx, helpers) { g = ctx; ({ bubble, badge, reserve, forget, labelRects, ease, bez } = helpers); },
+    stepFor: id => steps.get(id),
+    obstacles: () => marks.flatMap(markBoxes),
     draw(now) {
       if (!marks.length) return;
       const fade = fadeAt ? 1 - clamp01((now - fadeAt) / 350) : 1;
-      if (fade <= 0) { marks = []; fadeAt = 0; return; }
+      if (fade <= 0) { drop(() => true); steps.clear(); fadeAt = 0; return; }
       g.save(); g.globalAlpha = fade;
+      for (const m of marks) if (m.kind === 'spotlight') drawSpotlight(m, now - m.t0); // under everything else
       for (const m of marks) {
         const el = now - m.t0;
         if (m.kind === 'sketch') drawSketch(m, el);

@@ -80,13 +80,16 @@ The model embeds visual tags in its answer. Each tag fires the moment Buddy *sta
 
 | Tag | What you see |
 |---|---|
-| `[POINT:x,y:label:screenN]` | the buddy flies over on an arc and points, with a label |
+| `[POINT:x,y:label:screenN]` | the buddy flies over on an arc and points, with a label; more POINTs in the same sentence become pins (small dots with labels) |
 | `[CIRCLE:x,y,r:label:screenN]` | a hand-drawn circle |
 | `[ARROW:x1,y1,x2,y2:label:screenN]` | a curved arrow ("drag this here") |
 | `[BOX:x1,y1,x2,y2:label:screenN]` | an outlined region |
 | `[HIGHLIGHT:x1,y1,x2,y2:screenN]` | a yellow marker over text or rows |
 | `[UNDERLINE:x1,y1,x2,y2:screenN]` | a wavy underline |
+| `[SPOTLIGHT:x1,y1,x2,y2:label:screenN]` | dims the rest of the screen so one region stands out (one at a time) |
 | `[SKETCH:Title\|A->B:label\|B->C\|D]` | a whiteboard card with boxes and arrows, for ideas that aren't on screen |
+
+When an answer points at two or more things, each gets a numbered badge (1, 2, 3…) in the order Buddy mentions them, and its label reads "2 · Save". Labels steer clear of each other and of the marks, and a sketch goes beside the cursor wherever it covers the fewest marks.
 
 Marks clear on your next question, or about 9 s after Buddy goes quiet.
 
@@ -156,9 +159,11 @@ If something is wrong, Buddy says so next to your cursor when you press the hotk
 npm test                              # unit tests: parser, settings, hotkey, status, captions, onboarding
 npx electron . --selftest             # Kokoro→Whisper round trip + one real Codex turn → test-results/selftest.json
 npx electron . --snapshot             # renders the panel and Welcome screenshots with live status
-npx electron scripts/preview/main.js  # renders annotation and caption previews
+npx electron scripts/preview/main.js  # renders annotation, numbered-step and caption previews (logs label overlaps)
 npm run probe                         # Codex streaming latency on a synthetic screenshot
 node scripts/draw-probe.mjs           # checks that the model emits drawing tags
+npx electron scripts/point-probe/render.js  # renders the dense 3440x1440 pointing fixture → test-results/point-probe/
+node scripts/point-probe.mjs [2]      # pointing accuracy on that fixture: 12 POINTs per Codex call, expects ≥ 11/12 hits
 ```
 
 The product spec and acceptance criteria live in [`docs/SPEC.md`](docs/SPEC.md).
