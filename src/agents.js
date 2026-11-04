@@ -255,7 +255,7 @@ class AgentManager extends EventEmitter {
       if (ev.kind === 'message') { t.summary = ev.text; t.last = clip(ev.text, 120); }
       else if (ev.kind === 'progress' || ev.kind === 'error') t.last = ev.kind === 'error' ? `error: ${ev.text}` : ev.text;
       else if (ev.kind === 'done') { t.completed = true; if (ev.usage) this.log(`agent ${t.id} usage: ${JSON.stringify(ev.usage)}`); }
-      else if (ev.kind === 'failed') { t.failed = ev.text; t.last = `failed: ${ev.text}`; }
+      else if (ev.kind === 'failed') { t.failed = ev.text; t.last = ev.text; } // the card's status already says Failed
       this._emit(t);
     });
     child.on('error', err => { if (t.child === child) this._finish(t, 'failed', err.message); });

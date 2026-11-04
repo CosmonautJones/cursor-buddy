@@ -8,12 +8,14 @@ h2, h3 { margin: 0; }
 #headline.bad { color: var(--danger); }
 .bad { color: var(--danger); }
 
-/* Tabs: the segmented control with buttons (role=tab) instead of radios. */
-.tabs { margin-bottom: var(--space-4); }
-.tabs button { border: none; background: none; padding: 0; min-width: 0; cursor: default; border-radius: var(--r-s); }
-.tabs button span { pointer-events: none; }
+/* Tabs: navigation, so a light toolbar (no track; the selected tab in --text with a 2 px accent underline over a
+   hairline), not the filled segmented control that Access and Mode use. */
+.tabs { margin-bottom: var(--space-4); background: none; padding: 0; gap: 0; border-radius: 0; box-shadow: inset 0 -1px 0 var(--hairline); }
+.tabs button { border: none; background: none; padding: 0; min-width: 0; cursor: default; border-radius: 0; }
+.tabs button span { pointer-events: none; font: 600 13px/1 var(--font-ui); color: var(--muted); border-radius: 0; min-height: 32px; }
 .tabs button:hover span { color: var(--text); }
-.tabs button[aria-selected=true] span { background: var(--seg-chip); color: var(--text); font-weight: 600; box-shadow: var(--shadow-1); }
+.tabs button[aria-selected=true] span { background: none; color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
+.tabs button:focus-visible span { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 /* Each tab scrolls on its own; the scrollbar sits in the right gutter and the list ends with 16 px. */
 main { flex: 1; min-height: 0; display: flex; flex-direction: column; margin-right: -12px; }
@@ -83,7 +85,7 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; margin-rig
 .f-accent { fill: var(--accent); }
 .f-empty { fill: var(--surface-3); }
 .f-ok { fill: var(--success); }
-.f-auto { fill: var(--level-auto); }
+.f-auto { fill: var(--accent); opacity: .5; } /* one accent: auto is approved's lighter shade */
 .f-muted { fill: var(--faint); }
 .f-bad { fill: var(--danger); }
 .f-failed { fill: var(--danger); opacity: .55; }
@@ -94,10 +96,12 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; margin-rig
 .s-p50 { stroke: var(--accent); stroke-width: 2; }
 .s-p90 { stroke: var(--faint); stroke-width: 1.5; stroke-dasharray: 3 3; }
 .k-p50 { color: var(--text); font-weight: 600; }
+.k-p90::before { content: ''; display: inline-block; width: 10px; margin-right: 4px; vertical-align: 3px; border-top: 1.5px dashed var(--faint); } /* the dashed p90 line's key */
 .legend { display: flex; flex-wrap: wrap; gap: 2px 10px; margin-top: var(--space-2); font: var(--type-caption); color: var(--muted); font-variant-numeric: tabular-nums; }
 .legend .key i { display: inline-block; width: 6px; height: 6px; border-radius: var(--r-full); margin-right: 5px; vertical-align: 1px; }
 .legend i.f-ok { background: var(--success); }
-.legend i.f-auto { background: var(--level-auto); }
+.legend i.f-accent { background: var(--accent); }
+.legend i.f-auto { background: var(--accent); opacity: .5; }
 .legend i.f-muted { background: var(--faint); }
 .legend i.f-bad { background: var(--danger); }
 .legend i.f-failed { background: var(--danger); opacity: .55; }
@@ -108,7 +112,7 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; margin-rig
 .ranked .meter { height: 4px; background: var(--surface-3); border-radius: var(--r-full); overflow: hidden; }
 .ranked .meter i { display: block; height: 100%; background: var(--accent); border-radius: var(--r-full); }
 .ranked .n { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
-.ranked.brains li { grid-template-columns: 96px 1fr 84px; }
+.ranked.brains li { grid-template-columns: 96px 1fr 120px; }
 .ranked.brains .n { white-space: nowrap; }
 .chips { display: flex; flex-wrap: wrap; gap: var(--space-1); }
 .chip { font: var(--type-footnote); padding: 3px 8px; border-radius: var(--r-full); background: var(--fill); color: var(--muted); white-space: nowrap; }

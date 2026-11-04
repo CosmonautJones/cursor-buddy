@@ -30,7 +30,16 @@
     return `${s.slice(0, head)}…${s.slice(s.length - (max - 1 - head))}`;
   }
 
-  const api = { foldHistory, middleTruncate };
+  // 'gpt-6.1-sol' -> '6.1 Sol': the plan's model ids as a person reads them (anything else stays as it is).
+  function modelName(id) {
+    const m = /^gpt-(\d+(?:\.\d+)?)(?:-(.+))?$/i.exec(String(id ?? ''));
+    if (!m) return String(id ?? '');
+    return [m[1], ...(m[2] || '').split('-').filter(Boolean).map(w => w[0].toUpperCase() + w.slice(1))].join(' ');
+  }
+  // First letter up: task titles arrive lowercase ('tidy the notes folder').
+  const sentenceCase = s => { const t = String(s ?? ''); return t ? t[0].toUpperCase() + t.slice(1) : t; };
+
+  const api = { foldHistory, middleTruncate, modelName, sentenceCase };
   globalThis.PanelView = api;
   if (typeof module !== 'undefined') module.exports = api;
 })();

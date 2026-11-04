@@ -1185,8 +1185,8 @@ function onAgentUpdate(u) {
     agentCaptionAt = Date.now();
     caption('buddy', `agent: ${u.last}`);
   }
-  if (u.status === 'done') agentNews.push(`Agent finished ${u.title}. ${firstSentences(u.summary)}`.trim());
-  if (u.status === 'failed') agentNews.push(`The agent couldn't finish ${u.title}.`);
+  if (u.status === 'done') agentNews.push(`Done with "${u.title}". ${firstSentences(u.summary)}`.trim());
+  if (u.status === 'failed') agentNews.push(`Couldn't finish "${u.title}".`);
   flushAgentNews();
 }
 
@@ -1203,7 +1203,7 @@ function flushAgentNews() {
   if (!agentNews.length || !engineHello || mode !== 'idle' || listening || act.active()) return;
   const line = agentNews.shift();
   say(line);
-  if (line.startsWith('Agent finished')) chimeTurn = turnSeq; // after the announcement, the done earcon
+  if (line.startsWith('Done with')) chimeTurn = turnSeq; // after the announcement, the done earcon
 }
 
 ipcMain.handle('agents:list', () => agents.list());
@@ -1686,7 +1686,7 @@ async function preparePanelSnapshot() {
       { id: 's2', title: 'fix failing tests', folder: 'D:\\code\\app', status: 'running', startedAt: now - 19_000, endedAt: null, last: 'running npm test', summary: '', files: [], filesChanged: 0, tier: 'deep', model: 'gpt-6-astra' },
       { id: 's3', title: 'update the changelog', folder: 'D:\\code\\app', status: 'running', startedAt: now - 7_000, endedAt: null, last: 'edited 1 file', summary: '', files: ['CHANGELOG.md'], filesChanged: 1 },
       { id: 's4', title: 'clean up csv exports', folder: 'D:\\data', status: 'queued', startedAt: null, endedAt: null, last: 'queued', summary: '', files: [], filesChanged: 0 },
-      { id: 's5', title: 'download the reports', folder: 'D:\\data', status: 'failed', startedAt: now - 300_000, endedAt: now - 290_000, last: 'failed: network is off for agents', summary: '', files: [], filesChanged: 0 },
+      { id: 's5', title: 'download the reports', folder: 'D:\\data', status: 'failed', startedAt: now - 300_000, endedAt: now - 290_000, last: "Agents can't reach the internet.", summary: '', files: [], filesChanged: 0 },
       { id: 's6', title: 'tidy the notes folder', folder: 'D:\\notes', status: 'cancelled', startedAt: now - 900_000, endedAt: now - 880_000, last: 'Buddy was closed', summary: '', files: [], filesChanged: 0 },
     ].map(t => ({ backend: 'codex', tier: 'standard', model: 'gpt-6.1-sol', ...t }));
     await panel.webContents.executeJavaScript(`setTasks(${JSON.stringify(sample)}); expandTask('s1');`);

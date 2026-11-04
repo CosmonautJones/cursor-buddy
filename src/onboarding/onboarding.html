@@ -9,7 +9,7 @@
   .lead { margin: 0 0 var(--space-5); color: var(--muted); }
   .lead b { color: var(--text); font-weight: 600; }
   .step { display: flex; gap: var(--space-3); align-items: flex-start; padding: var(--space-3) var(--space-4); position: relative; }
-  .step + .step::before { content: ''; position: absolute; top: 0; left: 50px; right: 0; height: 1px; background: var(--hairline); }
+  .step + .step::before { content: ''; position: absolute; top: 0; left: calc(var(--space-4) + 22px + var(--space-3)); right: 0; /* the text column, as panel rows inset theirs */ height: 1px; background: var(--hairline); }
   .step h3 { margin: 0; font: 600 13px/18px var(--font-ui); }
   .step .body { flex: 1; min-width: 0; padding-top: 2px; }
   .step .detail { color: var(--muted); font: var(--type-caption); margin-top: 2px; }

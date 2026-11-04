@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
-const { foldHistory, middleTruncate } = require('../src/panel/view');
+const { foldHistory, middleTruncate, modelName, sentenceCase } = require('../src/panel/view');
 
 const html = fs.readFileSync(path.join(__dirname, '..', 'src', 'panel', 'panel.html'), 'utf8');
 
@@ -55,4 +55,18 @@ test('middleTruncate keeps the last folder whole when it fits', () => {
   assert.ok(long.startsWith('C:') && long.endsWith('xxxx') && long.includes('…'));
   assert.strictEqual(middleTruncate('a/b/c/very-long-folder-name', 16).length, 16);
   assert.strictEqual(middleTruncate('', 10), '');
+});
+
+test('modelName: plan model ids as a person reads them; others unchanged', () => {
+  assert.strictEqual(modelName('gpt-6.1-sol'), '6.1 Sol');
+  assert.strictEqual(modelName('gpt-6-luna'), '6 Luna');
+  assert.strictEqual(modelName('gpt-5.6-codex-mini'), '5.6 Codex Mini');
+  assert.strictEqual(modelName('o4-mini'), 'o4-mini');
+  assert.strictEqual(modelName(''), '');
+});
+
+test('sentenceCase: first letter up, the rest kept', () => {
+  assert.strictEqual(sentenceCase('tidy the notes folder'), 'Tidy the notes folder');
+  assert.strictEqual(sentenceCase('fix README'), 'Fix README');
+  assert.strictEqual(sentenceCase(''), '');
 });

@@ -32,7 +32,7 @@ Hold a key, ask out loud, let go. Buddy looks at your screen, talks back, and po
 - 🎚️ **Modes.** Buddy (everyday), Learner (how-to questions become lessons), Dev (terse, hands work to agents) and Focus (captions only, no voice). Switch by voice: "switch to dev mode".
 - 🙂 **A buddy with a face.** A chunky dark pointer with a white outline and a tiny monospace face per state (`(•‿•)` idle, `(◔_◔)` thinking, `(•_•)` waiting for your OK…), or an **ASCII** style.
 - 🤖 **Hands real work to an agent.** "Rename these photos by date", "fix the failing test", "clean up these CSVs": Buddy delegates to a background Codex agent that writes and runs scripts, sandboxed to a folder you pick, after you approve it.
-- 📋 **Task board.** Several agents side by side (1–3), queued, running, done or failed, with Cancel, Open folder, View summary and Retry; Buddy announces each one that finishes.
+- 📋 **Task board.** Several agents side by side (1–3), queued, running, done or failed, with Cancel, Open folder, View summary and Retry (Run again for a finished one); Buddy announces each one that finishes.
 - 🧰 **Everyday helpers.** "Summarize this", "draft a reply saying…", "clean up what I copied", "remind me in 20 minutes to…", "what was I doing yesterday?". Anything that changes something waits for your OK.
 - 🎓 **Teaches you, step by step.** "Teach me how to make a pivot table": Buddy takes the lead, plans the steps, points at where each one happens, explains why, watches you do it, corrects you, and drops pro tips along the way.
 - 🧠 **Remembers the thread.** Short text history carries across questions. *Forget conversation* clears it.
@@ -135,7 +135,7 @@ Buddy is a chunky dark pointer with a thick white outline (the look of the Windo
 | idle | `(•‿•)` | a slow, barely-there breath |
 | listening | `(•o•)` | five bars that follow your mic level |
 | thinking | `(◔_◔)` | a ring turns around the pointer, a soft shimmer crosses the face |
-| thinking deeper | `(◔_◔)…` | a slower, wider ring; "thinking deeper" under the face for a moment |
+| thinking deeper | `(◔_◔)…` | a slower, slightly wider ring; "thinking deeper" trails the face for a moment |
 | speaking | `(^◡^)` / `(^o^)` | |
 | pointing | `(•◡•)→` | |
 | waiting for your OK | `(•_•)` | a `?` badge |
@@ -194,7 +194,7 @@ While you hold the hotkey, **left-drag anywhere** to circle, underline or scribb
 
 Buddy explains and points by default, even for "how do I…" questions. It acts only when you ask ("do it for me", "click it", "fill this in"), **one action at a time**, and saying and doing are one gesture: as Buddy says a short phrase ("Opening the filter."), it glides to the target and lights it up, and the click lands as the phrase ends (in Focus mode, a beat after it arrives). On **Autopilot**, the default, it just goes, step after step, with step dots for progress and one wrap-up at the end ("Done. The filter's on Open."); only a risky step (see below) waits. The first time it acts on its own in a session it adds "Esc stops me any time." At **Ask every action** each step waits:
 
-1. Buddy asks the way a person would ("Want me to open the status filter?", "Ready to send it?") and the pill names the step in plain words (`Status filter`). The keycaps `Enter ✓` `Esc ✕` appear only on a pill that is actually waiting. A risky step gets a red ring and *needs your OK*. The pill never covers the target or Buddy.
+1. Buddy asks the way a person would ("Want me to open the status filter?", "Ready to send it?") and the pill names the step in plain words (`Status filter`). The keycaps `Enter` `Esc` appear only on a pill that is actually waiting; an unasked step whose phrase is already in the caption shows no pill at all. A risky step gets a red ring and a red dot, nothing else. The pill never covers the target or Buddy.
 2. Press **Enter**, or hold the hotkey and say **"yes"** / "do it" / "go ahead" (a bare "okay" counts only on its own). Say "no", "wait" or "stop", or press **Esc**, to cancel. Anything else (a question, "yes but not that one") cancels and asks that instead. When the text to type is longer than the pill shows, the caption shows all of it.
 3. Buddy clicks or types, waits a moment, takes fresh screenshots and proposes the next step, until it says it's done. It stops after 20 steps and asks before going on.
 
@@ -222,7 +222,7 @@ Buddy explains and points by default, even for "how do I…" questions. It acts 
 
 ## 🛡️ Access levels and guardrails
 
-Pick one in the panel, the tray menu (**Access level ▸**) or by voice ("switch to autopilot", "look only", "ask me every time", "ask once"). A colored ring just outside the buddy's white outline (gray thin, blue, violet double, amber dashed) and a badge on the tray icon always show the current level. On Autopilot an `AUTO` tag rides on the face pill while Buddy acts and for 5 s after the level changes, and the dashed ring turns only while an action runs. The mode letter (L, D, F) shows at the pointer's tail when the mode isn't Buddy.
+Pick one in the panel, the tray menu (**Access level ▸**) or by voice ("switch to autopilot", "look only", "ask me every time", "ask once"). A ring just outside the buddy's white outline, all in one hue (faint thin, gray, blue double, blue), and a badge on the tray icon always show the current level. On Autopilot a small blue `AUTO` tag rides on the face pill while Buddy acts and for 5 s after the level changes (never while a step waits for you), and the ring dashes and turns only while an action runs. The mode letter (L, D, F) shows at the pointer's tail for 5 s after the mode changes. Near the right or bottom screen edge the pointer mirrors so it stays fully on screen.
 
 <p align="center"><img src="docs/img/levels-preview.png" alt="The buddy's ring and the tray badge at each access level" width="820"></p>
 
@@ -230,8 +230,8 @@ Pick one in the panel, the tray menu (**Access level ▸**) or by voice ("switch
 |---|---|---|
 | **Look only** (gray ring) | never: Buddy explains and points instead | never |
 | **Ask every action** (blue) | glide + highlight + Enter/"yes" for every step | asks before each start |
-| **Ask once per task** (violet double ring) | Buddy shows its plan as a numbered list; one Enter runs the whole task, each step shown briefly as it happens. If a step doesn't match the plan, or Buddy changes the plan, it pauses and asks again | asks before each start |
-| **Autopilot** (amber dashed ring, `AUTO`, default) | acts without asking, except the risky step; each action fires as its phrase lands, once Buddy has glided to it | starts without asking, announced |
+| **Ask once per task** (blue double ring) | Buddy shows its plan as a numbered list; one Enter runs the whole task, each step shown briefly as it happens. If a step doesn't match the plan, or Buddy changes the plan, it pauses and asks again | asks before each start |
+| **Autopilot** (blue ring, `AUTO`, default) | acts without asking, except the risky step; each action fires as its phrase lands, once Buddy has glided to it | starts without asking, announced |
 
 <p align="center"><img src="docs/img/plan-preview.png" alt="Ask once per task: the plan waiting for one Enter" width="640"></p>
 
@@ -258,9 +258,9 @@ Independent of the access level (Dev + Ask once per task is fine). Panel, tray (
 For work inside files (editing code, running commands, digging through a folder, or a **script** for a batch rename, data cleanup or automation), Buddy hands the job to a background **Codex agent**:
 
 1. Pick a work folder once: panel → **Tasks** → **Choose…**. If none is set when you ask, Buddy says "pick a folder for me to work in first", opens the panel at the Work folder card on the Tasks tab, and offers the task again as soon as you choose one. Drive roots, your whole user folder, Windows and Program Files are refused, and so is any folder inside or around Buddy's own data (`%APPDATA%\cursor-buddy`), your vault or Codex's home (`~/.codex`), also when the folder is a junction or symlink that leads there. A pending task starts in the folder its pill showed, even if you pick another one meanwhile.
-2. Buddy says what it'll hand off and shows a pill like `start agent: rename photos · in Trip · Enter ✓ · Esc ✕`. **Enter** or "yes" starts it; **Esc** or "no" never does. (On Autopilot it starts right away and says so, unless its title or instructions look risky: delete, install, push, send… then it asks. On Look only Buddy never starts agents, and switching to Look only cancels the queued ones; running ones finish.)
+2. Buddy says what it'll hand off and shows a pill like `start agent: rename photos · in Trip` with the `Enter` `Esc` keycaps. **Enter** or "yes" starts it; **Esc** or "no" never does. (On Autopilot it starts right away and says so, unless its title or instructions look risky: delete, install, push, send… then it asks. On Look only Buddy never starts agents, and switching to Look only cancels the queued ones; running ones finish.)
 3. The agent works in the background. Captions show `agent: running …` / `agent: edited 3 files` (at most every 3 s while Buddy is quiet), and a small strip above the buddy reads `⚙ 2 running · 1 done` while any task runs (in Dev mode whenever there are tasks today).
-4. When it's done, Buddy says "Agent finished rename photos." plus the first two sentences of the agent's summary, as soon as it isn't talking or listening (Focus mode: caption only). If it fails: "the agent couldn't finish …".
+4. When it's done, Buddy says 'Done with "rename photos".' plus the first two sentences of the agent's summary, as soon as it isn't talking or listening (Focus mode: caption only). If it fails: 'Couldn't finish "…".'
 5. With vault memory on, every task that started leaves one handoff note in the vault: `02-Shared Work/Handoffs/YYYY-MM-DD HHmm Cursor Buddy - agent <title>.md` in the Handoff Template shape (agent `Cursor Buddy (codex exec)`, status, the folder's **name** only, duration, changed files, the agent's summary, "Next: review the changes"). Notes are sanitized and never overwrite another note.
 
 | Tag | Action |

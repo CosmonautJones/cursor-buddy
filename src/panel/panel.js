@@ -58,7 +58,7 @@ function renderStatus() {
   // The header mascot wears the buddy's faces: happy when ready, thinking while warming up, crossed out on a problem.
   $('mascot-face').textContent = broken ? '(×_×)' : problem ? '(◔_◔)' : '(•‿•)';
   $('mascot').classList.toggle('bad', broken);
-  fillSelect($('model'), status.models || [], settings.model);
+  fillSelect($('model'), status.models || [], settings.model, PanelView.modelName); $('model').title = settings.model || '';
   renderBrains();
   // The vault in use (the setting, or the auto-detected default), or why there is none.
   const vaultText = !settings.vaultMemory ? 'Off' : status.vault || (settings.vaultPath ? `Not found: ${settings.vaultPath}` : 'No vault found');
@@ -74,8 +74,8 @@ const BRAIN_SELECTS = { thinkModel: 'think', agentQuickModel: 'quick', agentStan
 function renderBrains() {
   const b = status.brains || {};
   for (const [key, role] of Object.entries(BRAIN_SELECTS)) {
-    fillSelect($(key), ['', ...(status.models || [])], settings[key] || '', v => v || (b[role] ? `Auto · ${b[role]}` : 'Auto'));
-    $(key).title = settings[key] ? '' : b[role] ? `Automatic: ${b[role]}, picked from your plan` : 'Automatic';
+    fillSelect($(key), ['', ...(status.models || [])], settings[key] || '', v => (v ? PanelView.modelName(v) : b[role] ? `Auto (${PanelView.modelName(b[role])})` : 'Auto'));
+    $(key).title = settings[key] ? settings[key] : b[role] ? `Automatic: ${b[role]}, picked from your plan` : 'Automatic';
   }
   $('thinkModel').disabled = !settings.thinkDeeper;
   $('brains-note').textContent = settings.thinkDeeper && b.talk && b.think && b.talk === b.think
@@ -135,11 +135,11 @@ function taskButton(label, fn) { const b = el('button', 'btn plain', label); b.o
 function taskItem(t) {
   const card = el('article', `task ${t.status}`);
   const ended = !['queued', 'running'].includes(t.status), open = ended && expanded.has(t.id);
-  card.append(Object.assign(el('div', 'title', t.title), { title: t.title }));
+  card.append(Object.assign(el('div', 'title', PanelView.sentenceCase(t.title)), { title: t.title }));
   const meta = el('div', 'meta num');
   const words = [STATUS_WORD[t.status] || t.status, t.startedAt ? elapsed(t) : '', folderName(t.folder), t.filesChanged ? `${t.filesChanged} file${t.filesChanged === 1 ? '' : 's'}` : ''].filter(Boolean);
   meta.append(el('span', 'dot'), el('span', '', words.join(' · ')));
-  const brainTag = t.model ? `${t.tier || 'standard'} · ${t.model}` : t.tier && t.tier !== 'standard' ? t.tier : '';
+  const brainTag = t.model ? `${t.tier || 'standard'} · ${PanelView.modelName(t.model)}` : t.tier && t.tier !== 'standard' ? t.tier : '';
   if (brainTag) meta.append(Object.assign(el('span', 'brain', brainTag), { title: t.model ? `${t.tier || 'standard'} tier, runs on ${t.model}` : `${t.tier} tier` }));
   card.append(meta);
   const last = t.status === 'done' && t.summary ? t.summary : t.last;
@@ -148,7 +148,7 @@ function taskItem(t) {
     const d = el('div', 'detail');
     d.append(el('p', '', t.summary || (t.status === 'done' ? 'No summary.' : t.last)));
     d.append(el('div', 't-caption', t.files?.length ? `Changed files${t.filesChanged > t.files.length ? ` (first ${t.files.length} of ${t.filesChanged})` : ''}` : 'No changed files reported.'));
-    if (t.files?.length) { const ul = el('ul', 'files'); for (const f of t.files) ul.append(el('li', '', f)); d.append(ul); }
+    if (t.files?.length) { const ul = el('ul', 'files'); for (const f of t.files) ul.append(el('li', '', String(f).replace(/\//g, '\\'))); d.append(ul); } // one separator, as Windows writes it
     card.append(d);
   }
   const acts = el('div', 'acts');
@@ -156,7 +156,7 @@ function taskItem(t) {
   if (t.status !== 'queued') acts.append(taskButton('Open folder', () => buddy.invoke('agents:open-folder', t.id)));
   if (ended) {
     acts.append(taskButton(open ? 'Hide summary' : 'View summary', () => { open ? expanded.delete(t.id) : expanded.add(t.id); renderTasks(); }));
-    acts.append(taskButton('Retry', async () => { const r = await buddy.invoke('agents:retry', t.id).catch(err => ({ error: err.message })); $('board-sum').textContent = r?.error || 'Retry offered: Enter to start'; }));
+    acts.append(taskButton(t.status === 'done' ? 'Run again' : 'Retry', async () => { const r = await buddy.invoke('agents:retry', t.id).catch(err => ({ error: err.message })); $('board-sum').textContent = r?.error || 'Offered again: press Enter to start'; }));
   }
   card.append(acts);
   return card;
@@ -243,22 +243,22 @@ function renderInsights(a) {
     `p50 ${secs(a.latency.p50)}, p90 ${secs(a.latency.p90)} over 30 days`);
   $('ins-lat-sum').innerHTML = `<b class="k-p50">p50 ${secs(a.latency.p50)}</b> · <span class="k-p90">p90 ${secs(a.latency.p90)}</span>`;
   // Outcomes.
-  const actParts = [[ac.approved, 'f-ok', 'approved'], [ac.auto, 'f-auto', 'auto'], [ac.rejected, 'f-muted', 'rejected'], [ac.blocked, 'f-bad', 'blocked'], [ac.failed, 'f-failed', 'failed']];
+  const actParts = [[ac.approved, 'f-accent', 'approved'], [ac.auto, 'f-auto', 'auto'], [ac.rejected, 'f-muted', 'rejected'], [ac.blocked, 'f-bad', 'blocked'], [ac.failed, 'f-failed', 'failed']];
   stacked('ins-act', actParts, actParts.filter(([n]) => n).map(([n, , name]) => `${n} ${name}`).join(', ') || 'none');
   $('ins-act-sum').textContent = `${actionTotal} action${actionTotal === 1 ? '' : 's'}`;
   $('ins-act-legend').innerHTML = legend(actParts);
-  const agParts = [[ag.done, 'f-ok', 'done'], [ag.failed, 'f-bad', 'failed'], [ag.cancelled, 'f-muted', 'cancelled']];
+  const agParts = [[ag.done, 'f-accent', 'done'], [ag.failed, 'f-bad', 'failed'], [ag.cancelled, 'f-muted', 'cancelled']];
   stacked('ins-agents', agParts, agentTotal ? agParts.filter(([n]) => n).map(([n, , name]) => `${n} ${name}`).join(', ') : 'none');
   $('ins-agents-legend').innerHTML = legend(agParts);
   $('ins-agents-sum').textContent = agentTotal ? `${ag.done}/${agentTotal} done · median ${dur(ag.medianMs)}` : 'no agent tasks yet';
-  const lsParts = [[ls.pass, 'f-ok', 'pass'], [ls.fail, 'f-warn', 'fail'], [ls.abandon, 'f-muted', 'abandoned']];
+  const lsParts = [[ls.pass, 'f-accent', 'pass'], [ls.fail, 'f-bad', 'fail'], [ls.abandon, 'f-muted', 'abandoned']];
   const passRate = stepTotal ? Math.round(ls.pass / stepTotal * 100) : null;
   stacked('ins-lessons', lsParts, stepTotal ? `${passRate}% of ${stepTotal} steps passed` : 'none');
   $('ins-lessons-legend').innerHTML = legend(lsParts);
   $('ins-lessons-sum').textContent = stepTotal ? `${passRate}% pass · ${stepTotal} steps` : 'no lessons yet';
   // Brains: turns and first-audio p50 per model, how often talk handed off, agent runs per tier.
   const br = a.brains || { models: [], tiers: {} }, topTurns = br.models[0]?.turns || 1;
-  $('ins-brains').innerHTML = br.models.length ? br.models.map(m => `<li><span class="name" title="${esc(m.name)}">${esc(m.name)}</span><span class="meter"><i style="width:${Math.round(m.turns / topTurns * 100)}%"></i></span><span class="n">${m.turns} · ${secs(m.p50)}</span></li>`).join('') : '<li class="muted">none yet</li>';
+  $('ins-brains').innerHTML = br.models.length ? br.models.map(m => `<li><span class="name" title="${esc(m.name)}">${esc(m.name)}</span><span class="meter"><i style="width:${Math.round(m.turns / topTurns * 100)}%"></i></span><span class="n">${m.turns} turn${m.turns === 1 ? '' : 's'} · ${secs(m.p50)} p50</span></li>`).join('') : '<li class="muted">none yet</li>';
   const tierRuns = ['quick', 'standard', 'deep'].filter(k => br.tiers?.[k]).map(k => `${br.tiers[k]} ${k}`).join(', ');
   $('ins-brains-sum').textContent = [br.escalationRate != null && `${Math.round(br.escalationRate * 100)}% thought deeper`, tierRuns && `agents ${tierRuns}`].filter(Boolean).join(' · ');
   // Rankings.

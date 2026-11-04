@@ -151,7 +151,7 @@ async function actionScenes(win) {
     ['plan-edge', `fire('settings',{access:'plan',mode:'buddy',badge:'B'}); fire('cursor',{x:innerWidth-40,y:420}); fire('state',{mode:'speaking'});
       fire('plan-pending', ${JSON.stringify({ title: 'Rename every exported invoice PDF in the Downloads folder', steps: ['Open File Explorer and navigate to the Downloads folder where the invoices were saved', 'Sort the files by date modified', 'Rename each invoice using the client name from the first line of the PDF, then the invoice date'] })});`, 2500],
     ['caption-edge', `fire('settings',{access:'ask',mode:'dev',badge:'D',captions:true}); fire('cursor',{x:innerWidth-40,y:200}); fire('state',{mode:'speaking'});
-      fire('caption',{role:'buddy',text:${JSON.stringify('Agent finished fix failing tests in D:\\code\\some-really-long-project-name\\packages\\frontend. Two tests were fixed and one was skipped because it needs a running database, so I left a note in the handoff about setting one up for the next run.')}});`, 1500],
+      fire('caption',{role:'buddy',text:${JSON.stringify('Done with "fix failing tests" in D:\\code\\some-really-long-project-name\\packages\\frontend. Two tests were fixed and one was skipped because it needs a running database, so I left a note in the handoff about setting one up for the next run.')}});`, 1500],
   ];
   for (const [name, js, wait] of edges) {
     await win.loadFile(path.join(__dirname, 'preview.html'));
@@ -226,7 +226,7 @@ async function boardScenes(win) {
     ['running', { access: 'ask', mode: 'buddy', badge: 'B', boardVisible: false }, { running: 2, queued: 0, done: 1, failed: 0 }, 'cursor', ''],
     ['dev, all finished', { access: 'plan', mode: 'dev', badge: 'D', boardVisible: true }, { running: 0, queued: 0, done: 2, failed: 1 }, 'cursor', ''],
     ['queued, ascii', { access: 'auto', mode: 'dev', badge: 'D', boardVisible: true }, { running: 3, queued: 1, done: 0, failed: 0 }, 'ascii', ''],
-    ['with caption', { access: 'ask', mode: 'dev', badge: 'D', boardVisible: true }, { running: 1, queued: 0, done: 1, failed: 0 }, 'cursor', 'Agent finished fix tests. Two tests were fixed.'],
+    ['with caption', { access: 'ask', mode: 'dev', badge: 'D', boardVisible: true }, { running: 1, queued: 0, done: 1, failed: 0 }, 'cursor', 'Done with "fix tests". Two tests were fixed.'],
     ['hidden: buddy mode, none running', { access: 'ask', mode: 'buddy', badge: 'B', boardVisible: false }, { running: 0, queued: 0, done: 2, failed: 0 }, 'cursor', ''],
   ];
   const stripCrops = [];
