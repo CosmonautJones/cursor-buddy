@@ -34,6 +34,7 @@ test('buddyWanted: transient buddy hides when idle and quiet, shows when busy', 
   assert.strictEqual(buddyWanted({ ...base, flight: {} }), true);
   assert.strictEqual(buddyWanted({ ...base, caption: true }), true);
   assert.strictEqual(buddyWanted({ ...base, hint: 'warming up ears 42%' }), true);
+  assert.strictEqual(buddyWanted({ ...base, lesson: true }), true, 'stays while a lesson runs');
   assert.strictEqual(buddyWanted({ ...base, quietSince: 9500 }), true, 'holds for 1 s after going quiet');
   assert.strictEqual(buddyWanted({ ...base, quietSince: 8900 }), false);
 });

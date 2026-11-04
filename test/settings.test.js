@@ -15,6 +15,7 @@ test('defaults when no file, and new keys are written to disk', () => {
   assert.strictEqual(read(dir, 'settings.json').hotkey, 'ctrl-alt');
   assert.strictEqual(DEFAULTS.onboardingDone, false);
   assert.strictEqual(DEFAULTS.actions, true); // Buddy may click and type, always after asking
+  assert.strictEqual(DEFAULTS.teachMode, false); // lessons start only on 'teach me...' unless switched on
 });
 
 test('existing file merges over defaults and unknown keys are dropped', () => {

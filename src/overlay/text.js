@@ -19,8 +19,8 @@
   }
 
   // Transient buddy: should the body be shown? quietSince = last time anything was going on.
-  function buddyWanted({ alwaysShow, mode, target, flight, caption, hint, quietSince, now }) {
-    if (alwaysShow || hint || mode !== 'idle' || target || flight || caption) return true;
+  function buddyWanted({ alwaysShow, mode, target, flight, caption, hint, lesson, quietSince, now }) {
+    if (alwaysShow || hint || lesson || mode !== 'idle' || target || flight || caption) return true;
     return now - quietSince < 1000;
   }
 

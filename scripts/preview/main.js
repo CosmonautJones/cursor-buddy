@@ -1,6 +1,6 @@
 // Renders sample annotations + a sketch over the synthetic screenshot -> test-results/marks-preview.png,
 // numbered steps with pins, a spotlight and a sketch beside marks (marks-steps-preview.png), user ink next to Buddy's marks
-// (ink-preview.png, plus ink-composite.png: what the model gets), then the transient buddy hidden while idle (buddy-hidden-preview.png) and the captions bubble (captions-preview.png).
+// (ink-preview.png, plus ink-composite.png: what the model gets), the teach-mode step tracker above the captions (teach-preview.png), then the transient buddy hidden while idle (buddy-hidden-preview.png) and the captions bubble (captions-preview.png).
 const { app, BrowserWindow, nativeImage } = require('electron');
 const path = require('node:path'), fs = require('node:fs');
 const { parseTag, StreamParser, numberSteps, buildUserText } = require('../../src/prompt');
@@ -17,6 +17,7 @@ async function capture(win, name) {
 }
 app.whenReady().then(async () => {
   const win = new BrowserWindow({ width: 1000, height: 650, show: false, webPreferences: { preload: undefined, contextIsolation: false } });
+  win.webContents.on('console-message', e => { if (e.level === 'error') console.log(`[overlay error] ${e.message}`); });
   await win.loadFile(path.join(__dirname, 'preview.html'));
   const tags = ['[CIRCLE:120,330,34:Work order:screen1]', '[ARROW:420,120,250,330:open this:screen1]', '[BOX:60,290,940,380:screen1]',
     '[HIGHLIGHT:60,420,600,450:screen1]', '[UNDERLINE:60,520,400,520:screen1]', '[SKETCH:Work order flow|Open->In progress:assign|In progress->Done:verify|Open->Cancelled]'];
@@ -66,6 +67,19 @@ app.whenReady().then(async () => {
   const { image, ink } = inkThumbnail(nativeImage.createFromPath(path.join(__dirname, '..', '..', 'test', 'fixtures', 'synthetic-screen.png')), strokes, { x: 0, y: 0, width: 1000, height: 650 }, nativeImage);
   fs.writeFileSync(path.join(__dirname, '..', '..', 'test-results', 'ink-composite.png'), image.toPNG());
   console.log(buildUserText('what is this one about?', [], [{ width: 1000, height: 650, hasCursor: true, cursorX: 640, cursorY: 300, ink }]));
+
+  // Teach mode: the step tracker pill above the captions bubble while Buddy coaches step 2 and points at the filter.
+  await win.loadFile(path.join(__dirname, 'preview.html'));
+  const steps = ['Click the status filter', 'Choose Open', 'Check that only open orders show'];
+  await win.webContents.executeJavaScript(`fire('cursor',{x:330,y:200}); fire('state',{mode:'speaking'});
+    fire('lesson', ${JSON.stringify({ state: 'coaching', goal: 'show only open work orders', steps, step: 2, total: 3, title: steps[1], done: [true, false, false] })});
+    fire('caption',{role:'buddy',text:'Nice, the list is open. Now pick Open so only open work orders stay. Pro tip: you can type O to jump to it.'});
+    fire('point',{x:115,y:211,label:'Status filter'});`);
+  await new Promise(r => setTimeout(r, 3500));
+  await capture(win, 'teach-preview.png');
+  const [tracker, cap] = await win.webContents.executeJavaScript('[window.buddyTrackerRect, window.buddyCaptionRect]');
+  const overlap = tracker && cap && tracker.x < cap.x + cap.w && cap.x < tracker.x + tracker.w && tracker.y < cap.y + cap.h && cap.y < tracker.y + tracker.h;
+  console.log(`teach-preview tracker ${JSON.stringify(tracker)} caption ${JSON.stringify(cap)} overlap: ${!!overlap}`);
 
   // Transient buddy hidden while idle, then the captions bubble (buddy visible again while speaking).
   await win.loadFile(path.join(__dirname, 'preview.html'));

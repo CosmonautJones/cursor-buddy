@@ -45,6 +45,16 @@
   <div class="muted note">Enter or "yes" approves each action. Esc stops.</div>
 </section>
 
+<section class="card" id="teach">
+  <div class="row"><label for="teachMode">Teach mode <span class="muted">(how-to questions become lessons)</span></label><input type="checkbox" id="teachMode"></div>
+  <div class="muted note">Or say "teach me how to …". Then "done", "skip", "back", "do it" or "stop teaching".</div>
+  <div id="lesson" hidden>
+    <div class="row"><h2>Lesson</h2><button id="lesson-stop">Stop</button></div>
+    <div id="lesson-goal"></div>
+    <ol id="lesson-steps"></ol>
+  </div>
+</section>
+
 <section class="card" id="agent">
   <div class="row"><h2>Agent</h2><span class="muted">code, commands and scripts</span></div>
   <div class="row"><span id="agent-folder" class="path"></span><button id="agent-pick">Choose…</button></div>

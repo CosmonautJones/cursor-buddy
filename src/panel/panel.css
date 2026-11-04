@@ -53,5 +53,11 @@ input[type=range] { width: 160px; }
 .chip.failed { background: #7f1d1d; color: #fecaca; }
 .chip.cancelled, .chip.queued { background: #334155; }
 #agent-tasks button { padding: 0 6px; font-size: 11px; }
+#lesson-goal { color: #cbd5e1; margin-bottom: 2px; }
+#lesson-steps { margin: 2px 0 0; padding-left: 22px; color: #94a3b8; }
+#lesson-steps li { padding: 1px 0; }
+#lesson-steps li.done { color: #4ade80; }
+#lesson-steps li.done::marker { content: '✓  '; }
+#lesson-steps li.current { color: #fff; font-weight: 600; }
 footer { flex: none; display: flex; gap: 6px; justify-content: space-between; }
 footer button { flex: 1; }

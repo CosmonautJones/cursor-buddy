@@ -15,6 +15,7 @@ const { pathLength, inkThumbnail } = require('./ink');
 const { actionPoint, actionLabel, classifyReply, createActLoop, actGoalText } = require('./actions');
 const { createInput } = require('./input');
 const { AgentManager, validateAgentFolder, firstSentences } = require('./agents');
+const { teachIntent, isHowTo, teachCommand, createLesson, frameDiff, grayscale, shouldAutoCheck } = require('./teach');
 
 const ROOT = path.join(__dirname, '..');
 const SELFTEST = process.argv.includes('--selftest');
@@ -73,7 +74,7 @@ function createOverlays() {
     win.setContentProtection(true); // keep the buddy out of its own screenshots
     win.loadURL('app://buddy/src/overlay/overlay.html');
     logConsole(win, 'overlay');
-    win.webContents.on('did-finish-load', () => { const s = store.get(); win.webContents.send('settings', { captions: s.captions, alwaysShow: s.alwaysShow }); win.webContents.send('state', { mode, hint: '' }); });
+    win.webContents.on('did-finish-load', () => { const s = store.get(); win.webContents.send('settings', { captions: s.captions, alwaysShow: s.alwaysShow }); win.webContents.send('state', { mode, hint: '' }); win.webContents.send('lesson', lessonInfo()); });
     win.once('ready-to-show', () => { win.setBounds(display.bounds); win.showInactive(); });
     overlays.set(display.id, { win, display });
   }
@@ -334,11 +335,15 @@ ipcMain.on('transcript', async (_e, { text, ms, error, micError, turn }) => {
   }
   const screens = capture?.turn === turn ? await capture.promise : [];
   if (turn !== turnSeq) return;
+  if (lesson.active()) return teachTurn(text, screens, turn);
+  const goal = teachIntent(text) || (store.get().teachMode && isHowTo(text) ? text : null);
+  if (goal) { log(`lesson start: ${goal}`); return lessonEvent('start', { goal }, { said: text, screens, turn }); }
   await runTurn(text, screens, turn);
 });
 
-// mode 'act': `text` is the act loop's goal-and-steps text (actGoalText) instead of what the user said.
-async function runTurn(text, screens, turn, mode = 'answer') {
+// mode 'act': `text` is the act loop's goal-and-steps text (actGoalText) instead of what the user said;
+// opts.goal is the goal of an act loop this turn starts. Teach modes pass the lesson as opts.lesson.
+async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
   currentScreens = screens;
   let offered = false; // an action went to the engine, to be proposed when its segment plays
   const parser = new StreamParser();
@@ -360,7 +365,7 @@ async function runTurn(text, screens, turn, mode = 'answer') {
       const point = s.point ? mapPoint(s.point, screens) : null;
       const marks = s.marks.map(m => mapMark(m, screens)).filter(Boolean);
       for (const v of [point, ...marks]) if (v && (v === point || TARGETS.has(v.kind))) number(v);
-      let action = s.action && store.get().actions ? mapAction(s.action, screens, mode === 'act' ? act.goal : text) : null, speech = s.text;
+      let action = s.action && store.get().actions ? mapAction(s.action, screens, mode === 'act' ? (opts.goal ?? act.goal) : text) : null, speech = s.text;
       if (action?.kind === 'task' && agentFolderProblem()) { // kept, and offered again once a folder is chosen
         pendingTask = action; action = null;
         log(`agent task "${pendingTask.title}" waits for a folder (${agentFolderProblem()})`);
@@ -372,7 +377,7 @@ async function runTurn(text, screens, turn, mode = 'answer') {
     }
   };
   try {
-    const prompt = buildUserText(text, history.recent(10), screens, mode);
+    const prompt = buildUserText(text, history.recent(10), screens, mode, opts.lesson);
     const r = await brain.ask({ text: prompt, images: screens.map(s => s.url), onDelta: d => emit(parser.push(d)) });
     if (turn !== turnSeq) return;
     emit(parser.end());
@@ -380,17 +385,21 @@ async function runTurn(text, screens, turn, mode = 'answer') {
     if (mode === 'act' && !offered) { // finished (DONE) or nothing left to do: the loop ends with this answer
       act.dispatch(parser.done != null ? 'finish' : 'noAction');
       log(`act loop ${act.state} after ${act.steps.length} steps${parser.done ? `: ${parser.done}` : ''}`);
+      const teaching = lesson.state === 'doing';
+      if (teaching) lessonEvent('actionDone'); // Buddy did the lesson step: check it next
       endAct();
-      if (parser.done) toEngine('speak', { text: parser.done, point: null, marks: [], turn });
+      if (parser.done && !teaching) toEngine('speak', { text: parser.done, point: null, marks: [], turn });
     }
+    if (mode.startsWith('teach-')) for (const t of lessonAnswer(mode, parser, !!cleanSpeech(r.text || parser.full || ''))) toEngine('speak', { text: t, point: null, marks: [], turn });
     if (!firstTurnDone && r.text?.trim()) { firstTurnDone = true; broadcast('first-turn', { text }); }
     toEngine('speak-end', { turn });
     log(`answer (${r.status}, first token ${r.firstDeltaMs}ms, total ${r.totalMs}ms): ${r.text}`);
-    history.add({ user: mode === 'act' ? `(continuing) ${act.goal}` : text, assistant: cleanSpeech(r.text || ''), at: new Date().toISOString() });
+    history.add({ user: mode === 'act' ? `(continuing) ${act.goal}` : text || `(${mode})`, assistant: cleanSpeech(r.text || ''), at: new Date().toISOString() });
     broadcast('history', history.list());
   } catch (err) {
     log(`turn failed: ${err.message}`);
     if (mode === 'act') abortAct('turn failed');
+    if (mode.startsWith('teach-')) lessonFailed();
     if (turn === turnSeq) { toEngine('stop-speech'); toOverlays('ink-clear'); showHint(turnFailureHint(err)); }
   }
 }
@@ -532,6 +541,7 @@ function endAct() {
   clearTimeout(actTimer);
   shortcut('Enter', false); shortcut('Escape', false);
   toOverlays('action-clear');
+  if (lesson.state === 'doing') lessonEvent('actionCancelled'); // stopped before it finished the step
 }
 
 function abortAct(why, hint) {
@@ -550,6 +560,136 @@ function say(text) {
   toEngine('speak', { text, point: null, marks: [], turn: turnSeq });
   toEngine('speak-end', { turn: turnSeq });
 }
+
+// ---------- teach mode ----------
+// "teach me how to ..." starts a lesson: Buddy plans short steps, coaches one at a time and checks each
+// one. Screenshots go to Codex only for the plan, coaching and checks; in between, a 160x90 grayscale
+// thumbnail every 4 s notices when the user did something and the screen has settled.
+const WATCH_MS = 4000, DIFF_CHANGED = 6, LESSON_DONE_MS = 8000;
+const lesson = createLesson();
+let lessonOffered = false, lessonDoneTimer = null, watch = null;
+
+function lessonInfo() {
+  if (lesson.state === 'off') return null;
+  const steps = lesson.steps, finished = lesson.state === 'done';
+  return { state: lesson.state, goal: lesson.goal, steps, step: lesson.step + 1, total: steps.length, title: steps[lesson.step] || lesson.goal, done: steps.map((_, i) => finished || i < lesson.step) };
+}
+
+// Applies a lesson event and carries out its effects. ctx: {said, screens, turn} when the event comes
+// from what the user just said (its screenshots are reused), extra: lines to say after the current answer.
+function lessonEvent(type, data = {}, ctx = {}) {
+  const r = lesson.dispatch(type, data);
+  if (!r) { log(`lesson: ${type} ignored while ${lesson.state}`); return null; }
+  log(`lesson ${type} -> ${r.state}${lesson.steps.length ? ` (step ${lesson.step + 1}/${lesson.steps.length})` : ''}${r.effects.length ? ` [${r.effects.join(', ')}]` : ''}`);
+  clearTimeout(lessonDoneTimer);
+  if (r.state === 'done') lessonDoneTimer = setTimeout(() => lessonEvent('stop'), LESSON_DONE_MS); // the tracker shows the finish, then goes
+  broadcast('lesson', lessonInfo());
+  syncWatch();
+  for (const e of r.effects) {
+    if (e === 'askPlan') lessonCall('teach-plan', ctx);
+    if (e === 'askCoach') lessonCall('teach-coach', ctx);
+    if (e === 'askCheck') lessonCall('teach-check', ctx);
+    if (e === 'startAct') lessonAct(ctx);
+    if (e === 'speakHint' && !ctx.spoke && data.hint) ctx.extra?.push(data.hint);
+    if (e === 'offerDo') { lessonOffered = true; ctx.extra?.push('Want me to do this step for you? Just say do it.'); }
+    if (e === 'celebrate' && !ctx.spoke) ctx.extra?.push('You did it, that was the last step!');
+  }
+  return r;
+}
+
+// One lesson call to Codex, as a normal turn with its MODE. Without the user's own fresh turn (an
+// auto-check, a step Buddy just did) it starts a turn and takes fresh screenshots.
+async function lessonCall(kind, { said = '', screens = null, turn = null } = {}) {
+  if (turn == null || turn !== turnSeq) { turn = ++turnSeq; screens = null; clearPoint(); clearMarks(); }
+  if (watch) watch.lastCheckAt = Date.now();
+  if (!screens) {
+    setMode('thinking');
+    screens = await captureScreens().catch(err => { log(`capture failed: ${err.message}`); return []; });
+    if (turn !== turnSeq) return;
+  }
+  log(`lesson call: ${kind}`);
+  await runTurn(said, screens, turn, kind, { lesson: { goal: lesson.goal, steps: lesson.steps, step: lesson.step } });
+}
+
+// "do it": the current step goes to the act loop (each action still needs Enter or a yes); when the loop
+// ends the step is checked, and if it is stopped the lesson goes back to coaching.
+async function lessonAct({ screens = null, turn = null } = {}) {
+  if (!store.get().actions) { lessonEvent('actionCancelled'); return say("I'm not allowed to click and type. Switch on Let Buddy click and type in the panel."); }
+  if (turn == null || turn !== turnSeq) { turn = ++turnSeq; screens = null; }
+  if (!screens) { setMode('thinking'); screens = await captureScreens().catch(() => []); if (turn !== turnSeq) return; }
+  const goal = `${lesson.steps[lesson.step]} (step ${lesson.step + 1} of the lesson "${lesson.goal}")`;
+  log(`lesson: Buddy does step ${lesson.step + 1}`);
+  await runTurn(actGoalText(goal, [], ACT_MAX), screens, turn, 'act', { goal });
+}
+
+// What the user said during a lesson. Short commands steer it; anything else is a question about the step.
+function teachTurn(text, screens, turn) {
+  const cmd = teachCommand(text, { offered: lessonOffered });
+  lessonOffered = false;
+  log(`lesson command: ${cmd}`);
+  if (cmd === 'stop') { lessonEvent('stop'); return say('Okay, lesson over.'); }
+  // A call this press cut off never answered: settle it first.
+  if (lesson.state === 'checking') lesson.dispatch('verdict', { result: 'unsure' });
+  if (lesson.state === 'doing') lesson.dispatch('actionCancelled');
+  const ctx = { said: text, screens, turn };
+  if (lesson.state === 'planning') return lessonCall('teach-plan', ctx); // the plan never arrived: ask again
+  if (cmd === 'question') return lessonCall('teach-coach', ctx);
+  const r = lessonEvent(cmd, { trigger: 'voice' }, ctx);
+  if (!r) return lessonCall('teach-coach', ctx);
+  if (r.state === 'done') say('That was the last step. Lesson done!');
+}
+
+// The end of a teach-* answer: PLAN starts the steps, CHECK is the verdict. Returns lines to say after it.
+function lessonAnswer(kind, parser, spoke) {
+  const extra = [], ctx = { spoke, extra };
+  const plan = parser.teach.find(t => t.kind === 'plan'), check = parser.teach.find(t => t.kind === 'check');
+  if (kind === 'teach-plan' && lesson.state === 'planning') {
+    if (!plan || !lessonEvent('plan', { title: plan.title, steps: plan.steps })) {
+      log('lesson: the answer had no plan');
+      lessonEvent('stop');
+      if (!spoke) extra.push("Sorry, I couldn't make a plan for that.");
+    }
+  } else if (kind === 'teach-check' && lesson.state === 'checking') {
+    lessonEvent('verdict', check ? { result: check.result, hint: check.hint } : { result: 'unsure', hint: '' }, ctx);
+  } else if (lesson.state === 'coaching') lesson.dispatch('coached');
+  return extra;
+}
+
+// A lesson call failed (the turn's hint already says why): don't leave the lesson waiting for it.
+function lessonFailed() {
+  if (lesson.state === 'planning') lessonEvent('stop');
+  if (lesson.state === 'checking') lessonEvent('verdict', { result: 'unsure', hint: '' });
+}
+
+// Cheap watcher: grayscale thumbnails of the cursor's display. A change that then settles while Buddy is
+// quiet triggers a check (shouldAutoCheck adds the 15 s gap and the 30-check budget).
+function syncWatch() {
+  if (lesson.active() && !watch) watch = { timer: setInterval(watchTick, WATCH_MS), prev: null, changedAt: null, stillSince: Date.now(), lastCheckAt: Date.now(), busy: false };
+  else if (!lesson.active()) stopWatch();
+}
+function stopWatch() { if (watch) clearInterval(watch.timer); watch = null; }
+async function watchTick() {
+  const w = watch;
+  if (!w || w.busy || lesson.state !== 'coaching') return;
+  w.busy = true;
+  try {
+    const d = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
+    const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 160, height: 90 } });
+    const src = sources.find(s => String(s.display_id) === String(d.id)) || sources[0];
+    if (!src || watch !== w) return;
+    const frame = grayscale(src.thumbnail.toBitmap()), now = Date.now();
+    if (w.prev && frameDiff(w.prev, frame) > DIFF_CHANGED) { w.changedAt = now; w.stillSince = now; }
+    w.prev = frame;
+    const busy = mode !== 'idle' || act.active();
+    if (shouldAutoCheck({ now, lastCheckAt: w.lastCheckAt, changedAt: w.changedAt, stillMs: now - w.stillSince, checks: lesson.checks, speaking: busy, listening, state: lesson.state })) {
+      log('lesson auto-check: the screen changed and settled');
+      lessonEvent('check', { trigger: 'auto' });
+    }
+  } catch (err) { log(`lesson watch failed: ${err.message}`); } finally { w.busy = false; }
+}
+
+ipcMain.handle('lesson:get', () => lessonInfo());
+ipcMain.handle('lesson:stop', () => { if (lesson.state !== 'off') { lessonEvent('stop'); log('lesson stopped from the panel'); } return null; });
 
 // ---------- codex agents ----------
 // [TASK:...] runs a background `codex exec` sandboxed to the chosen folder, after the same approval as an
@@ -698,6 +838,7 @@ function refreshTray() {
   tray.setToolTip(allReady ? `Cursor Buddy: hold ${keyLabel} and talk` : `Cursor Buddy: ${hint}`);
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: 'Settings…', click: showPanel },
+    { label: 'Teach mode', type: 'checkbox', checked: settings.teachMode, click: m => store.set({ teachMode: m.checked }) },
     { label: 'Setup…', click: () => openOnboarding() },
     { label: 'Open log', click: () => shell.openPath(logFile) },
     { label: 'Quit', click: () => app.quit() },
@@ -774,6 +915,10 @@ const SNAPSHOTS = [['onboarding.png', async () => {
       { id: 's3', title: 'clean up csv exports', folder: 'D:\\data', status: 'queued', startedAt: null, endedAt: null, last: 'queued', summary: '' },
     ]);
   }
+  if (process.env.BUDDY_SNAPSHOT_LESSON) { // sample lesson, to check the Lesson card
+    const steps = ['Click the status filter', 'Choose Open', 'Check that only open orders show'];
+    panel.webContents.send('lesson', { state: 'coaching', goal: 'show only open work orders', steps, step: 2, total: 3, title: steps[1], done: [true, false, false] });
+  }
   if (process.env.BUDDY_SNAPSHOT_PREVIEW) log(`snapshot voice:preview -> ${JSON.stringify(await panel.webContents.executeJavaScript("window.buddy.invoke('voice:preview')"))}`);
   log(`snapshot panel lists ${await panel.webContents.executeJavaScript("`${document.getElementById('model').length} models, ${document.getElementById('voice').length} voices`")}`);
   return panel;
@@ -848,4 +993,4 @@ if (primary) app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', e => e.preventDefault());
-app.on('before-quit', () => { quitting = true; try { uIOhook.stop(); } catch {} brain?.stop(); endAct(); input?.stop(); agents?.cancelAll(); });
+app.on('before-quit', () => { quitting = true; stopWatch(); try { uIOhook.stop(); } catch {} brain?.stop(); endAct(); input?.stop(); agents?.cancelAll(); });

@@ -1,6 +1,7 @@
 // System prompt + streaming response parser. Pure functions, unit tested.
 const { inkSentence } = require('./ink');
 const { parseKeys } = require('./actions');
+const { lessonText } = require('./teach');
 
 const SYSTEM_PROMPT = `You are Buddy, a friendly AI companion that lives next to the user's mouse cursor on their Windows PC.
 The user holds a hotkey, speaks to you, and you answer OUT LOUD through text-to-speech while seeing their screen(s).
@@ -38,9 +39,15 @@ Action tags (same coordinates and screenN as above; aim at the CENTER of the ele
 - [DRAG:x1,y1,x2,y2:label:screenN]  drag from x1,y1 to x2,y2; label like "report to Archive".
 Never type passwords, card numbers or other secrets, and never make payments. Never send, buy, delete or publish unless the user asked for exactly that, and then say so in the label ("click Send", "click Delete").
 3. Delegate real work to a background agent: editing code or several files, running commands, researching inside a folder, and scripts (batch rename, data cleanup, automation). You can't touch files yourself, but this agent can: it reads and writes files and runs commands and scripts on this PC, inside the work folder the user picked in Buddy's settings (you don't need its path; "my folder" or "my project" means that folder, and Buddy asks for one if none is set). So never say you can't access files or run scripts: hand it off. First say in one sentence what you'll hand off, then put one [TASK:short title|full instructions] at the end of the answer. It starts only after the user approves. Write the instructions so they stand alone (the agent can't see the screen or this conversation): what to do, which files, and what done looks like. Never put passwords, keys or other secrets in instructions. TASK counts as the answer's one action.
-MODE: act continues a task you started: the user text holds the goal, the steps already done and fresh screenshots. Answer with one short sentence plus exactly one action tag for the next step, or with [DONE:short summary] once the goal is reached or cannot be reached.`;
+MODE: act continues a task you started: the user text holds the goal, the steps already done and fresh screenshots. Answer with one short sentence plus exactly one action tag for the next step, or with [DONE:short summary] once the goal is reached or cannot be reached.
 
-function buildUserText(transcript, history, screens, mode = 'answer') {
+Teach mode (MODE: teach-plan, teach-coach or teach-check). The user wants to learn to do it themselves, so you take the lead as a patient expert coach: show and explain, don't act (unless they ask you to do a step). The user text holds the lesson goal, the plan with finished steps ticked and the current step. Start the answer with the teach tags below; they are not read aloud.
+- teach-plan: first [PLAN:Short title|step one|step two|...] with 2 to 8 short imperative steps in the order a pro would do it (the best way, not just any way), then [STEP:1/n:step one], then coach step 1: what to do and why in one or two sentences, and point or draw at exactly where on screen.
+- teach-coach: [STEP:k/n:title] for the current step, then what to do, why, and point or draw at where. If the user asked something, answer it while staying on this step. Add at most one pro tip: a keyboard shortcut, a better approach, or a common mistake to avoid.
+- teach-check: the screenshots are fresh. Judge ONLY the current step from what is visible. Done: [CHECK:pass], a few words of praise, then coach the next step in the same answer ([STEP:k+1/n:title], what, why, where); after the last step, celebrate briefly and give one pro tip for next time instead. Not done or done wrong: [CHECK:fail:short hint], then say how to fix it and point or draw at where. Can't tell from the screenshots: [CHECK:unsure] and ask one short question.`;
+
+// lesson: {goal, steps, step} for the teach-* modes.
+function buildUserText(transcript, history, screens, mode = 'answer', lesson = null) {
   const parts = [`MODE: ${mode}`];
   if (history.length) {
     parts.push('Recent conversation (oldest first):');
@@ -53,15 +60,18 @@ function buildUserText(transcript, history, screens, mode = 'answer') {
   });
   const ink = inkSentence(screens.map(s => s.ink));
   if (ink) parts.push(ink);
-  parts.push('', mode === 'act' ? transcript : `The user just said: "${transcript}"`);
+  if (lesson) parts.push('', lessonText(lesson));
+  if (transcript) parts.push('', mode === 'act' ? transcript : `The user just said: "${transcript}"`);
   return parts.join('\n');
 }
 
 const SHAPES = { POINT: 2, CIRCLE: 3, ARROW: 4, BOX: 4, HIGHLIGHT: 4, UNDERLINE: 4, SPOTLIGHT: 4, CLICK: 2, DOUBLECLICK: 2, RIGHTCLICK: 2, SCROLL: 3, DRAG: 4 };
-const TAG_KINDS = /\[(POINT|CIRCLE|ARROW|BOX|HIGHLIGHT|UNDERLINE|SPOTLIGHT|SKETCH|CLICK|DOUBLECLICK|RIGHTCLICK|TYPE|KEY|SCROLL|DRAG|DONE|TASK):(?:\\]|[^\]])*\]/gi;
-const KNOWN_TAG = /^\[\s*(POINT|CIRCLE|ARROW|BOX|HIGHLIGHT|UNDERLINE|SPOTLIGHT|SKETCH|CLICK|DOUBLECLICK|RIGHTCLICK|TYPE|KEY|SCROLL|DRAG|DONE|TASK)\s*:/i; // fails to parse -> dropped, not spoken
+const TAG_KINDS = /\[(POINT|CIRCLE|ARROW|BOX|HIGHLIGHT|UNDERLINE|SPOTLIGHT|SKETCH|CLICK|DOUBLECLICK|RIGHTCLICK|TYPE|KEY|SCROLL|DRAG|DONE|TASK|PLAN|STEP|CHECK):(?:\\]|[^\]])*\]/gi;
+const KNOWN_TAG = /^\[\s*(POINT|CIRCLE|ARROW|BOX|HIGHLIGHT|UNDERLINE|SPOTLIGHT|SKETCH|CLICK|DOUBLECLICK|RIGHTCLICK|TYPE|KEY|SCROLL|DRAG|DONE|TASK|PLAN|STEP|CHECK)\s*:/i; // fails to parse -> dropped, not spoken
 // Things Buddy does (only after approval) rather than draws. 'done' ends an act loop; 'task' starts a Codex agent.
 const ACTIONS = new Set(['click', 'doubleclick', 'rightclick', 'type', 'key', 'scroll', 'drag', 'done', 'task']);
+// Lesson bookkeeping from the teach modes: ride on their segment as `teach` and are collected in parser.teach.
+const TEACH = new Set(['plan', 'step', 'check']);
 
 // Returns { kind, ... } for a recognised tag, or null.
 function parseTag(tag) {
@@ -73,6 +83,9 @@ function parseTag(tag) {
   if (kind === 'KEY') { const keys = body.trim(), vks = parseKeys(keys); return vks ? { kind: 'key', keys, vks } : null; }
   if (kind === 'DONE') return { kind: 'done', summary: body.trim() };
   if (kind === 'TASK') return parseTask(body);
+  if (kind === 'PLAN') return parsePlan(body);
+  if (kind === 'STEP') return parseStep(body);
+  if (kind === 'CHECK') return parseCheck(body);
   const need = SHAPES[kind];
   if (!need) return null;
   const parts = body.split(':').map(s => s.trim());
@@ -98,6 +111,27 @@ function parseTask(body) {
   const title = (bar === -1 ? text : text.slice(0, bar)).trim(), instructions = (bar === -1 ? text : text.slice(bar + 1)).trim();
   if (!title || !instructions || title.length > 80 || instructions.length > 2000) return null;
   return { kind: 'task', title, instructions };
+}
+
+// [PLAN:Title|step one|step two...] -> {kind:'plan', title, steps}; a plan needs at least one step.
+function parsePlan(body) {
+  const items = body.split('|').map(s => s.trim()).filter(Boolean);
+  const title = items.shift() || '';
+  return items.length ? { kind: 'plan', title, steps: items.map(s => s.slice(0, 120)) } : null;
+}
+
+// [STEP:n/total:title] -> {kind:'step', n, total, title}
+function parseStep(body) {
+  const m = /^\s*(\d+)\s*\/\s*(\d+)\s*(?::([\s\S]*))?$/.exec(body);
+  if (!m) return null;
+  const n = Number(m[1]), total = Number(m[2]);
+  return n >= 1 && n <= total ? { kind: 'step', n, total, title: (m[3] || '').trim() } : null;
+}
+
+// [CHECK:pass] [CHECK:fail:hint] [CHECK:unsure] -> {kind:'check', result, hint}
+function parseCheck(body) {
+  const m = /^\s*(pass|fail|unsure)\s*(?::([\s\S]*))?$/i.exec(body);
+  return m ? { kind: 'check', result: m[1].toLowerCase(), hint: (m[2] || '').trim() } : null;
 }
 
 function parseSketch(body) {
@@ -128,7 +162,7 @@ function cleanSpeech(text) {
 // point/marks are the visuals that should appear when that segment starts playing. The first action
 // tag of the answer rides on its segment as `action`; later ones land in `ignored`, and [DONE:...] in `done`.
 class StreamParser {
-  constructor() { this.buf = ''; this.pending = []; this.full = ''; this.emitted = 0; this.action = null; this.pendingAction = null; this.ignored = []; this.done = null; }
+  constructor() { this.buf = ''; this.pending = []; this.full = ''; this.emitted = 0; this.action = null; this.pendingAction = null; this.ignored = []; this.done = null; this.teach = []; this.pendingTeach = []; }
 
   push(delta) {
     this.buf += delta;
@@ -166,6 +200,7 @@ class StreamParser {
         // Text before the tag belongs with the previous visuals; flush it first.
         if (head.trim()) this._emit(out, head);
         if (visual.kind === 'done') this.done = this.done ?? visual.summary;
+        else if (TEACH.has(visual.kind)) { this.teach.push(visual); this.pendingTeach.push(visual); }
         else if (!ACTIONS.has(visual.kind)) this.pending.push(visual);
         else if (this.action) this.ignored.push(visual);
         else this.action = this.pendingAction = visual;
@@ -176,7 +211,7 @@ class StreamParser {
     }
     if (final) {
       if (this.buf.trim()) this._emit(out, this.buf);
-      else if (this.pending.length || this.pendingAction) out.push(this._segment(''));
+      else if (this.pending.length || this.pendingAction || this.pendingTeach.length) out.push(this._segment(''));
       this.buf = ''; this.pending = [];
     }
     return out;
@@ -190,12 +225,13 @@ class StreamParser {
     const seg = { text, point: null, marks };
     if (point) { const { kind, ...p } = point; seg.point = p; }
     if (this.pendingAction) { seg.action = this.pendingAction; this.pendingAction = null; }
+    if (this.pendingTeach.length) { seg.teach = this.pendingTeach; this.pendingTeach = []; }
     return seg;
   }
 
   _emit(out, raw) {
     const text = cleanSpeech(raw);
-    if (!text && !this.pending.length && !this.pendingAction) return;
+    if (!text && !this.pending.length && !this.pendingAction && !this.pendingTeach.length) return;
     out.push(this._segment(text));
     this.emitted++;
   }

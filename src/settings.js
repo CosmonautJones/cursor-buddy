@@ -6,10 +6,10 @@ const { EventEmitter } = require('node:events');
 const DEFAULTS = {
   model: 'gpt-6-luna', fast: true, voice: 'af_heart', speed: 1.05, sttModel: 'onnx-community/whisper-small.en',
   hotkey: 'ctrl-alt', captions: true, alwaysShow: true, launchAtLogin: false, onboardingDone: false, actions: true,
-  agentFolder: '', agentNetwork: false,
+  agentFolder: '', agentNetwork: false, teachMode: false,
 };
 const HOTKEYS = ['ctrl-alt', 'right-alt', 'ctrl-space'];
-const BOOLS = ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'onboardingDone', 'actions', 'agentNetwork'];
+const BOOLS = ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'onboardingDone', 'actions', 'agentNetwork', 'teachMode'];
 
 function normalize(obj) {
   const src = obj && typeof obj === 'object' ? obj : {};

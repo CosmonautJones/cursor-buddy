@@ -31,6 +31,7 @@ Hold a key, ask out loud, let go. Buddy looks at your screen, talks back, and po
 - 🖊️ **Draw while you talk.** While the hotkey is held, drag with the left mouse button to circle or underline something ("what is *this*?"). Your ink shows in orange and Buddy sees it.
 - 🖱️ **Does it for you, if you ask.** "Set the filter to Open for me": Buddy shows the click it wants to make, says it, and waits. **Enter** or "yes" runs it, **Esc** stops. Nothing happens without your OK.
 - 🤖 **Hands real work to an agent.** "Rename these photos by date", "fix the failing test", "clean up these CSVs": Buddy delegates to a background Codex agent that writes and runs scripts, sandboxed to a folder you pick, after you approve it.
+- 🎓 **Teaches you, step by step.** "Teach me how to make a pivot table": Buddy takes the lead, plans the steps, points at where each one happens, explains why, watches you do it, corrects you, and drops pro tips along the way.
 - 💬 **Captions** next to the buddy show what you said and what it's saying.
 - 🧠 **Remembers the thread.** Short text history carries across questions. *Forget conversation* clears it.
 - 💸 **No API key, no per-token bill.** It runs on the ChatGPT plan you already pay for.
@@ -74,7 +75,7 @@ Guard rails:
 - At boot Buddy calls `account/read` and **refuses to run unless the account type is `chatgpt`**.
 - It strips `OPENAI_API_KEY`, `CODEX_API_KEY` and `OPENAI_BASE_URL` from Codex's environment, so it can never fall back to API-key billing.
 - It forces `forced_login_method=chatgpt` and disables Codex's tools, shell, MCP, web search and history. The model can only *see, point, draw* and *propose* clicks and keystrokes, which Buddy runs only after you approve each one.
-- Background agents (below) run `codex exec` with the same sign-in and the same environment stripping.
+- Background agents (below) are separate `codex exec` runs with the same sign-in and the same environment stripping, so they count against the same plan's Codex usage. Teach mode's plan, coaching and check calls are ordinary Buddy turns.
 
 That's why sign-in feels effortless. If Codex is already logged in on your PC, Buddy just reuses that session.
 
@@ -93,6 +94,8 @@ The model embeds visual tags in its answer. Each tag fires the moment Buddy *sta
 | `[SPOTLIGHT:x1,y1,x2,y2:label:screenN]` | dims the rest of the screen so one region stands out (one at a time) |
 | `[SKETCH:Title\|A->B:label\|B->C\|D]` | a whiteboard card with boxes and arrows, for ideas that aren't on screen |
 
+<p align="center"><img src="docs/img/marks-steps-preview.png" alt="Numbered pins, a circle, a spotlight and a sketch" width="700"></p>
+
 When an answer points at two or more things, each gets a numbered badge (1, 2, 3…) in the order Buddy mentions them, and its label reads "2 · Save". Labels steer clear of each other and of the marks, and a sketch goes beside the cursor wherever it covers the fewest marks.
 
 Marks clear on your next question, or about 9 s after Buddy goes quiet.
@@ -105,6 +108,8 @@ While you hold the hotkey, **left-drag anywhere** to circle, underline or scribb
 - Buddy's overlay is hidden from screenshots, so Buddy burns your strokes into the screenshot it sends and also describes them in words ("the user circled around (812,344)").
 - Your ink stays while Buddy answers and fades shortly after the marks do. A new question clears it.
 - When you aren't holding the hotkey, the overlay is fully click-through, as before.
+
+<p align="center"><img src="docs/img/ink-preview.png" alt="Orange user ink next to Buddy's blue marks" width="700"></p>
 
 ## 🖱️ Letting Buddy do it
 
@@ -143,19 +148,48 @@ For work inside files (editing code, running commands, digging through a folder,
 
 How it's sandboxed (measured on Windows with codex-cli 0.162):
 - `codex exec --sandbox workspace-write -C <your folder>` with `windows.sandbox="unelevated"`: writes inside the folder work, writes elsewhere are denied.
-- `--ignore-user-config --ignore-rules`, `mcp_servers={}`, web search, apps, hooks and sub-agents off. Your own Codex config and MCP servers are **not** loaded, so they can't become a way around the sandbox.
+- `--ignore-user-config --ignore-rules`, `mcp_servers={}`, web search, apps, hooks and sub-agents off. Your own Codex config and MCP servers are **not** loaded. This matters: in testing, with the user config loaded, the sandboxed shell failed and the agent simply ran its commands through a user-installed MCP tool (`node_repl`), which is not sandboxed. `--ignore-user-config` closes that hole.
 - **No network** unless you tick *Allow network* in the Agent card. It's best effort: HTTPS may still fail inside the Windows sandbox.
-- Scripts are written into the folder (e.g. `scriptsename.ps1`), run, and kept, so you can read or rerun them.
+- Scripts are written into the folder (e.g. `scripts\rename.ps1`), run, and kept, so you can read or rerun them.
 - At most 2 agents run at once (the rest queue), each is stopped after 15 minutes, and Cancel kills the whole process tree. Quitting Buddy cancels running agents.
 - A small task takes about 20 s and 35–50k input tokens of your plan's Codex usage.
 
+## 🎓 Teach mode
+
+Ask Buddy to teach you and it takes the lead instead of just answering:
+
+- **Start a lesson** by saying "teach me how to …", "show me the best way to …", "walk me through …" or "how do I … step by step". Or switch on **Teach mode** (panel or tray menu) and any how-to question becomes a lesson.
+- **Buddy plans** 2 to 8 short steps in the order a pro would do them, then **coaches one step at a time**: what to do, why, and exactly where (it points, circles or spotlights the spot). Expect a pro tip now and then: a shortcut, a better approach, or a common mistake to avoid.
+- **It watches, cheaply.** Every 4 s Buddy compares a tiny 160×90 grayscale thumbnail of your screen, on your PC. When the screen changes and then settles (and at least 15 s have passed), it takes real screenshots and checks the step. Nothing streams to Codex in between; only the plan, coaching and checks do, at most 30 checks per lesson.
+- **Right or wrong.** Done right: a word of praise and straight on to the next step, in the same answer. Not quite: a corrective hint with Buddy pointing at the fix. Miss a step twice and Buddy offers "want me to do this step for you?", which goes through the usual approve-every-action flow.
+- **Step tracker.** A small blue pill above the captions shows `Step 2 of 5 · Open the Format menu` with progress dots (done filled, current ringed). The panel's Teach card shows the whole checklist and a Stop button.
+
+Hold the hotkey and say:
+
+| Say | What happens |
+|---|---|
+| "done", "next", "I did it", "finished" | check this step now |
+| "skip" | move on without a check |
+| "back", "previous" | go back one step |
+| "do it", "can you do this step?" | Buddy does the step (each action needs your Enter or yes), then checks it |
+| "stop teaching", "exit lesson", "stop" | end the lesson |
+| anything else | a question about the current step; the lesson stays where it is |
+
+<p align="center"><img src="docs/img/teach-preview.png" alt="Step tracker above the captions while Buddy points at the status filter" width="700"></p>
+
+| Tag | Meaning (never spoken) |
+|---|---|
+| `[PLAN:Title\|step one\|step two…]` | the lesson plan |
+| `[STEP:n/total:title]` | the step being coached |
+| `[CHECK:pass]` · `[CHECK:fail:hint]` · `[CHECK:unsure]` | the verdict on the current step |
+
 ## 🎛️ Control panel
 
-**Left-click the tray icon** to open it. Right-click gives Settings…, Setup…, Open log and Quit.
+**Left-click the tray icon** to open it. Right-click gives Settings…, a **Teach mode** checkbox, Setup…, Open log and Quit.
 
 | | |
 |---|---|
-| <img src="docs/img/panel.png" width="340" alt="control panel"> | **Status:** Codex, ears and voice, plus your plan usage<br>**Model:** anything your plan offers with image input, plus a *Fast* (priority tier) toggle<br>**Voice:** every Kokoro voice, a speed slider and **Preview**<br>**Push-to-talk:** Ctrl+Alt · Right Alt · Ctrl+Space<br>**Display:** captions, *always show buddy*, launch at login<br>**Actions:** *Let Buddy click and type (asks every time)*<br>**Agent:** work folder, *Allow network*, live task list with Cancel<br>**History:** the last 20 exchanges and *Forget conversation* |
+| <img src="docs/img/panel.png" width="340" alt="control panel"> | **Status:** Codex, ears and voice, plus your plan usage<br>**Model:** anything your plan offers with image input, plus a *Fast* (priority tier) toggle<br>**Voice:** every Kokoro voice, a speed slider and **Preview**<br>**Push-to-talk:** Ctrl+Alt · Right Alt · Ctrl+Space<br>**Display:** captions, *always show buddy*, launch at login<br>**Actions:** *Let Buddy click and type (asks every time)*<br>**Teach:** *Teach mode* toggle and the current lesson's checklist with Stop<br>**Agent:** work folder, *Allow network*, live task list with Cancel<br>**History:** the last 20 exchanges and *Forget conversation* |
 
 <p align="center"><img src="docs/img/onboarding.png" alt="Welcome checklist" width="520"></p>
 
@@ -191,11 +225,12 @@ flowchart LR
 | `src/codex.js` | `codex app-server` JSON-RPC client: ChatGPT-only, tools off, standby threads, streaming, interrupt |
 | `src/prompt.js` | System prompt, per-turn context and the streaming chunk/tag parser |
 | `src/ink.js` | User ink: DIP→screenshot mapping, burning strokes into the capture, describing them in words |
+| `src/teach.js` | Teach mode: lesson triggers and voice commands, the lesson state machine, the thumbnail diff and the auto-check gate |
 | `src/actions.js` | Computer use: key names → virtual keys, screenshot px → physical px, action labels, yes/no replies, the act-loop state machine |
 | `src/agents.js` | Background `codex exec` agents: sandbox flags, JSONL progress parsing, folder checks, a queue of at most 2 with timeout and cancel |
 | `src/input.js` | Runs approved actions through the PowerShell helper (lazy start, queued commands with timeouts, idle shutdown) |
 | `src/engine/` | Hidden window: mic, Whisper and Kokoro Web Workers, gapless playback |
-| `src/overlay/` | Canvas buddy, flight arcs, annotations, sketches, captions, user ink (`tracer.js`), proposed-action ghost (`ghost.js`) |
+| `src/overlay/` | Canvas buddy, flight arcs, annotations, sketches, captions, lesson step tracker, label layout (`layout.js`), user ink (`tracer.js`), proposed-action ghost (`ghost.js`) |
 | `src/input/helper.ps1` | PowerShell `SendInput` helper: click, type (unicode), keys, scroll, drag in physical pixels |
 | `src/panel/`, `src/onboarding/` | Control panel and Welcome window |
 | `src/settings.js`, `src/hotkey.js`, `src/status.js` | Settings and history stores, push-to-talk state machine, status hints |
@@ -217,16 +252,17 @@ If something is wrong, Buddy says so next to your cursor when you press the hotk
 ## 🧪 Development
 
 ```powershell
-npm test                              # unit tests: parser, actions, agents, ink, settings, hotkey, status, captions, onboarding
+npm test                              # unit tests: parser and tags, actions, agents, teach, ink, layout, settings, hotkey, status, captions, onboarding
 npx electron . --selftest             # Kokoro→Whisper round trip + one real Codex turn → test-results/selftest.json
-npx electron . --snapshot             # renders the panel and Welcome screenshots with live status (BUDDY_SNAPSHOT_AGENTS=1 adds sample agent tasks)
-npx electron scripts/preview/main.js  # renders annotation, numbered-step, user-ink, caption and action-ghost previews (logs label overlaps)
+npx electron . --snapshot             # renders the panel and Welcome screenshots with live status (BUDDY_SNAPSHOT_AGENTS=1 / BUDDY_SNAPSHOT_LESSON=1 add sample agent tasks / a lesson)
+npx electron scripts/preview/main.js  # renders annotation, numbered-step, user-ink, step-tracker, caption and action-ghost previews (logs label overlaps)
 npm run probe                         # Codex streaming latency on a synthetic screenshot
 node scripts/draw-probe.mjs           # checks that the model emits drawing tags
 npx electron scripts/point-probe/render.js  # renders the dense 3440x1440 pointing fixture → test-results/point-probe/
 node scripts/point-probe.mjs [2]      # pointing accuracy on that fixture: 12 POINTs per Codex call, expects ≥ 11/12 hits
 node scripts/ink-probe.mjs            # one Codex call: orange ink around a row reaches the model
 node scripts/act-probe.mjs            # one Codex call: "set the filter to Open for me" in act mode → exactly one CLICK on the select
+node scripts/teach-probe.mjs          # three Codex calls: a lesson plan that points at the filter, a check that fails on the unchanged screen, a check that passes on a rendered "done" screen
 node scripts/agent-probe.mjs          # two real codex exec runs in a temp folder: script written and run, outside write and network blocked, cancel leaves no codex.exe
 npx electron scripts/inject-check/main.js  # real input through the real overlay: tracer ink, every action, Enter swallowing, a scripted act loop → test-results/inject-check.json (moves your mouse and types for ~15 s)
 ```
@@ -239,6 +275,7 @@ The product spec and acceptance criteria live in [`docs/SPEC.md`](docs/SPEC.md).
 - The mic opens on first use and closes after 2 minutes idle. Audio is transcribed locally.
 - Buddy only clicks or types after you approve that exact action (Enter or "yes"), and you can switch it off in the panel. Ctrl+Alt+<key> shortcuts pass through, and holds under 250 ms are ignored.
 - Agents only start after you approve them, only write inside the folder you picked, and have no network unless you allow it. Their progress is logged to `buddy.log`.
+- Teach mode's watcher compares tiny grayscale thumbnails in memory on your PC; screenshots only go to Codex for a lesson's plan, coaching and checks.
 - While the hotkey is held, the overlay takes the mouse so you can draw; let go and clicks reach your apps again (a 2-minute safety timer also lets go).
 - Windows only for now.
 

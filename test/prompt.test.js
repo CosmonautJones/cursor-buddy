@@ -235,3 +235,57 @@ test('SYSTEM_PROMPT has the delegate rung', () => {
   assert.match(SYSTEM_PROMPT, /say in one sentence what you'll hand off/);
   assert.match(SYSTEM_PROMPT, /Never put passwords, keys or other secrets in instructions/);
 });
+
+test('parseTag reads teach tags: PLAN, STEP and CHECK', () => {
+  assert.deepStrictEqual(parseTag('[PLAN:Filter open orders|Click the status filter| Choose Open |Check the list]'), { kind: 'plan', title: 'Filter open orders', steps: ['Click the status filter', 'Choose Open', 'Check the list'] });
+  assert.strictEqual(parseTag('[PLAN:Only a title]'), null);
+  assert.deepStrictEqual(parseTag('[STEP:2/5:Open the Format menu]'), { kind: 'step', n: 2, total: 5, title: 'Open the Format menu' });
+  assert.deepStrictEqual(parseTag('[STEP: 1 / 3]'), { kind: 'step', n: 1, total: 3, title: '' });
+  assert.deepStrictEqual(parseTag('[CHECK:pass]'), { kind: 'check', result: 'pass', hint: '' });
+  assert.deepStrictEqual(parseTag('[CHECK:fail:pick Open, not Done]'), { kind: 'check', result: 'fail', hint: 'pick Open, not Done' });
+  assert.deepStrictEqual(parseTag('[CHECK:fail]'), { kind: 'check', result: 'fail', hint: '' }, 'a fail with no hint');
+  assert.deepStrictEqual(parseTag('[CHECK:Unsure]'), { kind: 'check', result: 'unsure', hint: '' });
+});
+
+test('malformed teach tags are dropped, not read aloud', () => {
+  for (const tag of ['[STEP:two of five:Open it]', '[STEP:6/5:Too far]', '[STEP:0/3:Zero]', '[CHECK:maybe]', '[PLAN:]']) {
+    assert.strictEqual(parseTag(tag), null, tag);
+    const segs = feed([`${tag} Open the menu.`]);
+    assert.deepStrictEqual(segs, [seg('Open the menu.')], tag);
+  }
+});
+
+test('teach tags ride on their segment and are collected in order, never spoken', () => {
+  const p = new StreamParser();
+  const segs = [...p.push('[CHECK:pass] Nice work! [STEP:2/3:Choose Open][POINT:115,211:Status filter:screen1] Now pick Open'), ...p.push(' from the list.'), ...p.end()];
+  assert.deepStrictEqual(segs, [
+    { text: 'Nice work!', point: null, marks: [], teach: [{ kind: 'check', result: 'pass', hint: '' }] },
+    { text: 'Now pick Open from the list.', point: { x: 115, y: 211, label: 'Status filter', screen: 1 }, marks: [], teach: [{ kind: 'step', n: 2, total: 3, title: 'Choose Open' }] },
+  ]);
+  assert.deepStrictEqual(p.teach.map(t => t.kind), ['check', 'step']);
+  assert.strictEqual(p.action, null);
+  assert.strictEqual(cleanSpeech('[PLAN:T|a|b][STEP:1/2:a] Go.'), 'Go.');
+});
+
+test('a PLAN with nothing to say still reaches main as a silent segment', () => {
+  const p = new StreamParser();
+  const segs = [...p.push('[PLAN:T|a|b]'), ...p.end()];
+  assert.deepStrictEqual(segs, [{ text: '', point: null, marks: [], teach: [{ kind: 'plan', title: 'T', steps: ['a', 'b'] }] }]);
+});
+
+test('buildUserText adds the lesson context for teach modes', () => {
+  const shot = [{ width: 1000, height: 650, hasCursor: true, cursorX: 1, cursorY: 2 }];
+  const t = buildUserText('done', [], shot, 'teach-check', { goal: 'show only open work orders', steps: ['Click the status filter', 'Choose Open'], step: 1 });
+  assert.match(t, /^MODE: teach-check\n/);
+  assert.match(t, /Lesson goal: "show only open work orders"\nPlan:\n✓ 1\. Click the status filter\n→ 2\. Choose Open\nCurrent step: 2 of 2: Choose Open/);
+  assert.ok(t.indexOf('Lesson goal') < t.indexOf('The user just said: "done"'));
+  const plan = buildUserText('teach me how to show only open work orders', [], shot, 'teach-plan', { goal: 'show only open work orders', steps: [], step: 0 });
+  assert.match(plan, /No plan yet\./);
+  const auto = buildUserText('', [], shot, 'teach-check', { goal: 'g', steps: ['a'], step: 0 });
+  assert.doesNotMatch(auto, /The user just said/);
+  assert.doesNotMatch(buildUserText('hi', [], shot), /Lesson goal/);
+});
+
+test('SYSTEM_PROMPT has the teach modes', () => {
+  for (const s of ['teach-plan', 'teach-coach', 'teach-check', '[PLAN:', '[STEP:1/n:', '[CHECK:pass]', '[CHECK:fail:', '[CHECK:unsure]', 'pro tip', '2 to 8']) assert.ok(SYSTEM_PROMPT.includes(s), s);
+});

@@ -12,6 +12,7 @@ let flight = null;   // {from, to, ctrl, t0, dur, back}
 let target = null;   // {x, y, label}
 let settings = { captions: true, alwaysShow: true };
 let caption = null;  // {role, text, updatedAt}
+let lesson = null;   // {state, goal, step, total, title, done[]} while a lesson runs
 let idleAt = 0, quietSince = -Infinity, bodyAlpha = 1, lastNow = 0;
 const CAPTION_HOLD = 6000, CAPTION_FADE = 400;
 
@@ -33,6 +34,7 @@ buddy.on('caption', c => {
   caption = { role: c.role, text, updatedAt: performance.now() };
 });
 buddy.on('caption-clear', () => { caption = null; });
+buddy.on('lesson', l => { lesson = l; });
 buddy.on('level', v => { level = v; });
 buddy.on('point', p => {
   const from = { x: body.visible ? body.x : (cursor ? cursor.x + OFFSET.x : p.x), y: body.visible ? body.y : (cursor ? cursor.y + OFFSET.y : p.y) };
@@ -139,22 +141,54 @@ function captionAlpha(now) {
   return quiet <= 0 ? 1 : Math.max(0, 1 - quiet / CAPTION_FADE);
 }
 
-function captionBubble(x, y, alpha) {
+// gap: room kept between the buddy and a bubble below it (for the lesson tracker).
+function captionBubble(x, y, alpha, gap = 0) {
   const lines = wrapLines(t => g.measureText(t).width, (caption.role === 'user' ? 'you: ' : '') + caption.text, 310, 4);
   if (!lines.length) return;
   g.save(); g.globalAlpha = alpha;
   g.font = '13px "Segoe UI", system-ui, sans-serif';
   const lh = 18, w = Math.max(...lines.map(l => g.measureText(l).width)) + 30, h = lines.length * lh + 14;
-  let bx = x + 18, by = y + 20;
+  let bx = x + 18, by = y + 20 + gap;
   if (bx + w > innerWidth - 8) bx = x - 18 - w;
   if (by + h > innerHeight - 8) by = y - 20 - h;
   bx = Math.max(8, Math.min(bx, innerWidth - 8 - w)); by = Math.max(8, Math.min(by, innerHeight - 8 - h));
+  window.buddyCaptionRect = { x: bx, y: by, w, h };
   g.shadowColor = 'rgba(0,0,0,0.35)'; g.shadowBlur = 10;
   g.fillStyle = 'rgba(15,23,42,0.86)'; g.beginPath(); g.roundRect(bx, by, w, h, 10); g.fill();
   g.shadowBlur = 0; g.fillStyle = caption.role === 'user' ? BLUE_LIGHT : BLUE;
   g.beginPath(); g.roundRect(bx + 7, by + 8, 3, h - 16, 1.5); g.fill();
   g.fillStyle = '#fff'; g.textBaseline = 'middle';
   lines.forEach((l, i) => g.fillText(l, bx + 18, by + 7 + lh * i + lh / 2 + 1));
+  g.restore();
+  return { x: bx, y: by, w, h };
+}
+
+// Lesson step tracker: a buddy-blue pill above the captions bubble (or where it would be without one),
+// "Step 2 of 5 · Open the Format menu" with progress dots: done filled, current ringed.
+function trackerPill(x, y, cap, alpha) {
+  const l = lesson, total = l.total || 0;
+  const head = l.state === 'planning' ? 'Planning your lesson' : l.state === 'done' ? 'Lesson done' : `Step ${l.step} of ${total}`;
+  g.save(); g.globalAlpha = alpha;
+  g.font = '600 12px "Segoe UI", system-ui, sans-serif';
+  let title = l.state === 'done' || l.state === 'planning' ? l.goal : l.title;
+  if (title && g.measureText(title).width > 250) { while (title.length > 1 && g.measureText(`${title}…`).width > 250) title = title.slice(0, -1); title = `${title.trimEnd()}…`; }
+  const text = title ? `${head} · ${title}` : head;
+  const dotsW = total ? total * 11 + 4 : 0, h = 24, w = 12 + dotsW + g.measureText(text).width + 12;
+  let bx = cap ? cap.x : x + 18, by = cap ? cap.y - h - 6 : y + 20;
+  if (!cap && bx + w > innerWidth - 8) bx = x - 18 - w;
+  if (by < 8) by = cap ? cap.y + cap.h + 6 : 8;
+  bx = Math.max(8, Math.min(bx, innerWidth - 8 - w)); by = Math.min(by, innerHeight - 8 - h);
+  window.buddyTrackerRect = { x: bx, y: by, w, h };
+  g.shadowColor = 'rgba(0,0,0,0.35)'; g.shadowBlur = 10;
+  g.fillStyle = '#2563eb'; g.beginPath(); g.roundRect(bx, by, w, h, 12); g.fill();
+  g.shadowBlur = 0;
+  for (let i = 0; i < total; i++) {
+    const cx = bx + 15 + i * 11, cy = by + h / 2, current = l.state !== 'done' && i === l.step - 1;
+    g.beginPath(); g.arc(cx, cy, current ? 3.5 : 3, 0, Math.PI * 2);
+    if (current) { g.strokeStyle = '#fff'; g.lineWidth = 1.6; g.stroke(); }
+    else { g.fillStyle = l.done?.[i] ? '#fff' : 'rgba(255,255,255,0.35)'; g.fill(); }
+  }
+  g.fillStyle = '#fff'; g.textBaseline = 'middle'; g.fillText(text, bx + 12 + dotsW, by + h / 2 + 1);
   g.restore();
 }
 
@@ -170,15 +204,16 @@ function draw(now) {
   const capA = captionAlpha(now);
   if (caption && capA <= 0 && mode === 'idle') caption = null;
   // Transient buddy: fade in fast (~150 ms) when a turn starts, out (~300 ms) 1 s after it is fully quiet.
-  const busy = mode !== 'idle' || target || flight || capA > 0 || hint;
+  const busy = mode !== 'idle' || target || flight || capA > 0 || hint || lesson;
   if (busy) quietSince = now;
-  const wanted = buddyWanted({ alwaysShow: settings.alwaysShow, mode, target, flight, caption: capA > 0, hint, quietSince, now });
+  const wanted = buddyWanted({ alwaysShow: settings.alwaysShow, mode, target, flight, caption: capA > 0, hint, lesson: !!lesson, quietSince, now });
   bodyAlpha = wanted ? Math.min(1, bodyAlpha + dt / 150) : Math.max(0, bodyAlpha - dt / 300);
   if (!body.visible || bodyAlpha <= 0) return;
   const { x, y } = body;
   const pulse = mode === 'speaking' ? 1 + Math.sin(now / 140) * 0.08 : 1;
   g.globalAlpha = bodyAlpha;
-  if (capA > 0) captionBubble(x, y, capA * bodyAlpha);
+  const cap = capA > 0 ? captionBubble(x, y, capA * bodyAlpha, lesson ? 30 : 0) : null;
+  if (lesson) trackerPill(x, y, cap, bodyAlpha);
 
   if (mode === 'listening' && !target) {
     // Live waveform bars in place of the triangle.
