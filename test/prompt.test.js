@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { StreamParser, parseTag, cleanSpeech, buildUserText, numberSteps } = require('../src/prompt');
+const { StreamParser, parseTag, cleanSpeech, buildUserText, numberSteps, SYSTEM_PROMPT } = require('../src/prompt');
 
 function feed(chunks) {
   const p = new StreamParser();
@@ -81,6 +81,19 @@ test('buildUserText includes history and screens', () => {
   assert.match(t, /User: hi/);
   assert.match(t, /screen1: 1280x720 px, the user's cursor is here at about \(5, 6\)/);
   assert.match(t, /"what is this"/);
+  assert.doesNotMatch(t, /drew/);
+});
+
+test('buildUserText describes user ink per screen, before what the user said', () => {
+  const t = buildUserText('what is this', [], [
+    { width: 2048, height: 857, hasCursor: true, cursorX: 5, cursorY: 6 },
+    { width: 1920, height: 1080, hasCursor: false, ink: [{ kind: 'circle', cx: 812, cy: 344, r: 60 }] },
+  ]);
+  assert.match(t, /screen2: 1920x1080 px\nThe user drew on screen2 while talking: circled around \(812,344\) r≈60\.\n\nThe user just said: "what is this"/);
+});
+
+test('SYSTEM_PROMPT explains orange user ink', () => {
+  assert.match(SYSTEM_PROMPT, /Orange ink on a screenshot is the USER's own drawing/);
 });
 
 test('several POINTs before one sentence: first is the point, the rest become pins in order', () => {

@@ -1,4 +1,5 @@
 // System prompt + streaming response parser. Pure functions, unit tested.
+const { inkSentence } = require('./ink');
 
 const SYSTEM_PROMPT = `You are Buddy, a friendly AI companion that lives next to the user's mouse cursor on their Windows PC.
 The user holds a hotkey, speaks to you, and you answer OUT LOUD through text-to-speech while seeing their screen(s).
@@ -22,7 +23,8 @@ Labels are 1-4 words. Be precise.
 - [UNDERLINE:x1,y1,x2,y2:screenN]  underline text from x1,y1 to x2,y2 (just below the text).
 - [SPOTLIGHT:x1,y1,x2,y2:label:screenN]  dim everything except this region; use it to focus attention on one region when the screen is busy.
 - [SKETCH:Title|A->B|B->C:edge label|D]  draw a small whiteboard diagram next to the cursor. Items are separated by |; "A->B" is an arrow between boxes, optional ":label" names the arrow, a bare word is a lone box. Max 8 boxes, labels under 4 words. Use it to explain concepts, flows, architectures or comparisons that aren't on screen.
-When to draw: point for "where is X"; circle, box or highlight when showing several things or a region; arrows for steps or relationships between on-screen things; sketch when an illustration would genuinely help. Don't decorate needlessly. Several tags in one answer are fine.`;
+When to draw: point for "where is X"; circle, box or highlight when showing several things or a region; arrows for steps or relationships between on-screen things; sketch when an illustration would genuinely help. Don't decorate needlessly. Several tags in one answer are fine.
+Orange ink on a screenshot is the USER's own drawing made while talking; "this", "that" and "here" usually mean what they marked. It is not part of the app. Answer about the marked thing, and point at it rather than re-circling it.`;
 
 function buildUserText(transcript, history, screens) {
   const parts = [];
@@ -35,6 +37,8 @@ function buildUserText(transcript, history, screens) {
   screens.forEach((s, i) => {
     parts.push(`- screen${i + 1}: ${s.width}x${s.height} px${s.hasCursor ? `, the user's cursor is here at about (${s.cursorX}, ${s.cursorY})` : ''}`);
   });
+  const ink = inkSentence(screens.map(s => s.ink));
+  if (ink) parts.push(ink);
   parts.push('', `The user just said: "${transcript}"`);
   return parts.join('\n');
 }

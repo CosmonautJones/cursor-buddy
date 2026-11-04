@@ -165,6 +165,7 @@ function draw(now) {
   g.globalAlpha = 1;
   g.clearRect(0, 0, innerWidth, innerHeight);
   buddyInk.draw(now);
+  buddyTracer.draw(g, now);
   const capA = captionAlpha(now);
   if (caption && capA <= 0 && mode === 'idle') caption = null;
   // Transient buddy: fade in fast (~150 ms) when a turn starts, out (~300 ms) 1 s after it is fully quiet.

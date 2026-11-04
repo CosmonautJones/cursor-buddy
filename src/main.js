@@ -11,6 +11,7 @@ const { hintFor, micHint, turnFailureHint, usageLine, panelBounds } = require('.
 const { SYSTEM_PROMPT, buildUserText, StreamParser, cleanSpeech, TARGETS } = require('./prompt');
 const { createStore, createHistory } = require('./settings');
 const { createHotkey } = require('./hotkey');
+const { pathLength, inkThumbnail } = require('./ink');
 
 const ROOT = path.join(__dirname, '..');
 const SELFTEST = process.argv.includes('--selftest');
@@ -73,7 +74,26 @@ function createOverlays() {
     win.once('ready-to-show', () => { win.setBounds(display.bounds); win.showInactive(); });
     overlays.set(display.id, { win, display });
   }
+  setInk(false); // new windows start click-through
 }
+
+// Tracer: while listening the overlays take the mouse so a left-drag draws user ink instead of
+// reaching the app beneath (focusable:false keeps the foreground window). Off on every exit path.
+let inkOn = false, inkWatchdog = null, currentInk = null; // currentInk: strokes of this press until capture
+function setInk(on) {
+  clearTimeout(inkWatchdog);
+  for (const { win } of overlays.values()) if (!win.isDestroyed()) win.setIgnoreMouseEvents(!on);
+  toOverlays('ink-mode', { on });
+  if (on) inkWatchdog = setTimeout(() => { log('ink watchdog'); setInk(false); }, 120_000);
+  if (on !== inkOn) log(on ? 'ink on' : 'ink off');
+  inkOn = on;
+}
+ipcMain.on('ink-stroke', (e, { points } = {}) => {
+  const displayId = [...overlays].find(([, o]) => !o.win.isDestroyed() && o.win.webContents.id === e.sender.id)?.[0];
+  if (!currentInk || displayId == null || !Array.isArray(points) || pathLength(points) < 6) return; // late, unknown or a stray click
+  currentInk.push({ displayId, points });
+  log(`ink stroke: ${points.length} points on display ${displayId}`);
+});
 
 // Scale, work-area or rotation changes: move the existing windows so a turn keeps its pointer and marks.
 function updateOverlayBounds() {
@@ -189,6 +209,7 @@ async function captureScreens() {
   const displays = screen.getAllDisplays();
   const cursorDisplay = screen.getDisplayNearestPoint(cursor);
   const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 2048, height: 1152 } });
+  const strokes = currentInk || []; currentInk = null; // strokes arriving after this are ignored
   const ordered = [cursorDisplay, ...displays.filter(d => d.id !== cursorDisplay.id)];
   const shots = [];
   for (const d of ordered) {
@@ -197,10 +218,13 @@ async function captureScreens() {
     const { width, height } = src.thumbnail.getSize();
     const sx = width / d.bounds.width, sy = height / d.bounds.height;
     const hasCursor = d.id === cursorDisplay.id;
+    const mine = strokes.filter(s => s.displayId === d.id).map(s => s.points);
+    const inked = mine.length ? inkThumbnail(src.thumbnail, mine, d.bounds, nativeImage) : null; // overlays are content-protected, so burn the ink in
     shots.push({
       display: d, width, height, hasCursor,
       cursorX: Math.round((cursor.x - d.bounds.x) * sx), cursorY: Math.round((cursor.y - d.bounds.y) * sy),
-      url: 'data:image/jpeg;base64,' + src.thumbnail.toJPEG(72).toString('base64'),
+      url: 'data:image/jpeg;base64,' + (inked ? inked.image : src.thumbnail).toJPEG(72).toString('base64'),
+      ...(inked && { ink: inked.ink }),
     });
   }
   return shots;
@@ -245,7 +269,8 @@ let takeOverTimer = null, thinkingTimer = null;
 
 async function beginListening() {
   const hint = hintFor(status, store.get());
-  if (hint) { log(`not ready: ${hint}`); showHint(hint); return; }
+  if (hint) { log(`not ready: ${hint}`); setInk(false); showHint(hint); return; }
+  setInk(true);
   listening = true; cancelled = false; tookOver = false; listenStartedAt = Date.now();
   resumeMode = mode;
   brain.start().catch(() => {});
@@ -259,16 +284,18 @@ function takeOver() {
   if (!listening || tookOver) return;
   tookOver = true;
   turnSeq++;
+  currentInk = [];
   toEngine('stop-speech'); clearPoint(); clearMarks(); toOverlays('caption-clear');
   brain.interrupt().catch(() => {});
 }
 
 function endListening() {
+  setInk(false); // before capture, so a stroke still being drawn is finished and sent
   if (!listening) return;
   listening = false;
   clearTimeout(takeOverTimer);
   const tooShort = Date.now() - listenStartedAt < CONFIRM_MS;
-  if (cancelled || tooShort) { toEngine('rec-stop', { cancel: true }); setMode(tookOver ? 'idle' : resumeMode); return; }
+  if (cancelled || tooShort) { toEngine('rec-stop', { cancel: true }); if (tookOver) toOverlays('ink-clear'); setMode(tookOver ? 'idle' : resumeMode); return; }
   takeOver();
   const turn = turnSeq;
   toEngine('rec-stop', { cancel: false, turn });
@@ -278,6 +305,7 @@ function endListening() {
   thinkingTimer = setTimeout(() => {
     if (turn !== turnSeq || mode !== 'thinking') return;
     log('turn watchdog: no answer in time');
+    toOverlays('ink-clear');
     turnSeq++; // drop whatever this turn produces later
     brain.interrupt().catch(() => {});
     showHint('that took too long, try again');
@@ -286,9 +314,9 @@ function endListening() {
 
 ipcMain.on('transcript', async (_e, { text, ms, error, micError, turn }) => {
   if (error) log(`stt: ${error}`);
-  if (micError) { listening = false; clearTimeout(takeOverTimer); return showHint(micHint(micError) || 'mic unavailable: tray > Open log'); }
+  if (micError) { listening = false; clearTimeout(takeOverTimer); setInk(false); toOverlays('ink-clear'); return showHint(micHint(micError) || 'mic unavailable: tray > Open log'); }
   if (turn !== turnSeq) return; // a recording from before the latest press
-  if (!text) return mode === 'thinking' ? showHint(error ? 'mic or speech model not ready' : "didn't catch that") : null;
+  if (!text) { toOverlays('ink-clear'); return mode === 'thinking' ? showHint(error ? 'mic or speech model not ready' : "didn't catch that") : null; }
   log(`heard (${ms}ms): ${text}`);
   caption('user', text);
   const screens = capture?.turn === turn ? await capture.promise : [];
@@ -332,7 +360,7 @@ async function runTurn(text, screens, turn) {
     broadcast('history', history.list());
   } catch (err) {
     log(`turn failed: ${err.message}`);
-    if (turn === turnSeq) { toEngine('stop-speech'); showHint(turnFailureHint(err)); }
+    if (turn === turnSeq) { toEngine('stop-speech'); toOverlays('ink-clear'); showHint(turnFailureHint(err)); }
   }
 }
 
@@ -594,7 +622,7 @@ if (primary) app.whenReady().then(async () => {
     uIOhook.on('keyup', e => ptt.keyup(e.keycode));
     uIOhook.start();
     // Keyups over the lock screen or Ctrl+Alt+Del never reach the hook.
-    for (const ev of ['lock-screen', 'unlock-screen', 'resume']) powerMonitor.on(ev, () => { if (ptt.listening) { cancelled = true; endListening(); } ptt.reset(); });
+    for (const ev of ['lock-screen', 'unlock-screen', 'resume']) powerMonitor.on(ev, () => { if (ptt.listening) { cancelled = true; endListening(); } ptt.reset(); setInk(false); });
   }
   log('Cursor Buddy started');
 });

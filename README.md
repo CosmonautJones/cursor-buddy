@@ -28,6 +28,7 @@ Hold a key, ask out loud, let go. Buddy looks at your screen, talks back, and po
 - 👀 **Sees every display.** It captures a screenshot only when you release the key, and knows where your cursor is.
 - 🗣️ **Talks back while it thinks.** Answers stream token by token and speech starts at the first clause.
 - 👉 **Points and draws.** It flies to buttons, and draws circles, arrows, boxes, highlights, underlines and whiteboard sketches, each timed to the sentence it belongs to.
+- 🖊️ **Draw while you talk.** While the hotkey is held, drag with the left mouse button to circle or underline something ("what is *this*?"). Your ink shows in orange and Buddy sees it.
 - 💬 **Captions** next to the buddy show what you said and what it's saying.
 - 🧠 **Remembers the thread.** Short text history carries across questions. *Forget conversation* clears it.
 - 💸 **No API key, no per-token bill.** It runs on the ChatGPT plan you already pay for.
@@ -93,6 +94,15 @@ When an answer points at two or more things, each gets a numbered badge (1, 2, 3
 
 Marks clear on your next question, or about 9 s after Buddy goes quiet.
 
+### Your ink (tracer)
+
+While you hold the hotkey, **left-drag anywhere** to circle, underline or scribble on what you mean, then ask "what is this?" or "why is that red?". The cursor turns into a crosshair and your strokes draw live in **orange**, never Buddy's blue.
+
+- The drag goes to Buddy's overlay, not the app underneath: nothing gets clicked, selected or dragged, and the focused window stays focused. Right-click and the mouse wheel are swallowed while you hold the key.
+- Buddy's overlay is hidden from screenshots, so Buddy burns your strokes into the screenshot it sends and also describes them in words ("the user circled around (812,344)").
+- Your ink stays while Buddy answers and fades shortly after the marks do. A new question clears it.
+- When you aren't holding the hotkey, the overlay is fully click-through, as before.
+
 ## 🎛️ Control panel
 
 **Left-click the tray icon** to open it. Right-click gives Settings…, Setup…, Open log and Quit.
@@ -134,8 +144,10 @@ flowchart LR
 | `src/main.js` | Electron main process: overlays per display, hotkey, capture, turn orchestration, Codex supervisor, tray, windows |
 | `src/codex.js` | `codex app-server` JSON-RPC client: ChatGPT-only, tools off, standby threads, streaming, interrupt |
 | `src/prompt.js` | System prompt, per-turn context and the streaming chunk/tag parser |
+| `src/ink.js` | User ink: DIP→screenshot mapping, burning strokes into the capture, describing them in words |
 | `src/engine/` | Hidden window: mic, Whisper and Kokoro Web Workers, gapless playback |
-| `src/overlay/` | Canvas buddy, flight arcs, annotations, sketches, captions |
+| `src/overlay/` | Canvas buddy, flight arcs, annotations, sketches, captions, user ink (`tracer.js`) |
+| `src/input/helper.ps1` | PowerShell `SendInput` helper (used by the inject-check harness) |
 | `src/panel/`, `src/onboarding/` | Control panel and Welcome window |
 | `src/settings.js`, `src/hotkey.js`, `src/status.js` | Settings and history stores, push-to-talk state machine, status hints |
 | `Start-Buddy.cmd` | One-click setup check and launcher (`--check` prints PASS/FAIL only) |
@@ -156,14 +168,16 @@ If something is wrong, Buddy says so next to your cursor when you press the hotk
 ## 🧪 Development
 
 ```powershell
-npm test                              # unit tests: parser, settings, hotkey, status, captions, onboarding
+npm test                              # unit tests: parser, ink, settings, hotkey, status, captions, onboarding
 npx electron . --selftest             # Kokoro→Whisper round trip + one real Codex turn → test-results/selftest.json
 npx electron . --snapshot             # renders the panel and Welcome screenshots with live status
-npx electron scripts/preview/main.js  # renders annotation, numbered-step and caption previews (logs label overlaps)
+npx electron scripts/preview/main.js  # renders annotation, numbered-step, user-ink and caption previews (logs label overlaps)
 npm run probe                         # Codex streaming latency on a synthetic screenshot
 node scripts/draw-probe.mjs           # checks that the model emits drawing tags
 npx electron scripts/point-probe/render.js  # renders the dense 3440x1440 pointing fixture → test-results/point-probe/
 node scripts/point-probe.mjs [2]      # pointing accuracy on that fixture: 12 POINTs per Codex call, expects ≥ 11/12 hits
+node scripts/ink-probe.mjs            # one Codex call: orange ink around a row reaches the model
+npx electron scripts/inject-check/main.js  # real input through the real overlay → test-results/inject-check.json (moves your mouse for a few seconds)
 ```
 
 The product spec and acceptance criteria live in [`docs/SPEC.md`](docs/SPEC.md).
@@ -173,6 +187,7 @@ The product spec and acceptance criteria live in [`docs/SPEC.md`](docs/SPEC.md).
 - Screenshots are taken **only on hotkey release** and go only to Codex under your ChatGPT account. Each question uses a fresh ephemeral thread, and the overlay is excluded from captures.
 - The mic opens on first use and closes after 2 minutes idle. Audio is transcribed locally.
 - Buddy never clicks or types. Ctrl+Alt+<key> shortcuts pass through, and holds under 250 ms are ignored.
+- While the hotkey is held, the overlay takes the mouse so you can draw; let go and clicks reach your apps again (a 2-minute safety timer also lets go).
 - Windows only for now.
 
 ## 🙏 Credits

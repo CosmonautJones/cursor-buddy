@@ -1,8 +1,10 @@
 // Renders sample annotations + a sketch over the synthetic screenshot -> test-results/marks-preview.png,
-// numbered steps with pins, a spotlight and a sketch beside marks (marks-steps-preview.png), then the transient buddy hidden while idle (buddy-hidden-preview.png) and the captions bubble (captions-preview.png).
-const { app, BrowserWindow } = require('electron');
+// numbered steps with pins, a spotlight and a sketch beside marks (marks-steps-preview.png), user ink next to Buddy's marks
+// (ink-preview.png, plus ink-composite.png: what the model gets), then the transient buddy hidden while idle (buddy-hidden-preview.png) and the captions bubble (captions-preview.png).
+const { app, BrowserWindow, nativeImage } = require('electron');
 const path = require('node:path'), fs = require('node:fs');
-const { parseTag, StreamParser, numberSteps } = require('../../src/prompt');
+const { parseTag, StreamParser, numberSteps, buildUserText } = require('../../src/prompt');
+const { inkThumbnail } = require('../../src/ink');
 async function logOverlaps(win, name) {
   const n = await win.webContents.executeJavaScript('buddyLayout.countOverlaps(buddyLabels())');
   console.log(`${name} label overlaps: ${n}`);
@@ -41,6 +43,29 @@ app.whenReady().then(async () => {
   await new Promise(r => setTimeout(r, 3500));
   await capture(win, 'marks-steps-preview.png');
   await logOverlaps(win, 'marks-steps-preview');
+
+  // User ink (orange, drawn with real pointer events through tracer.js) next to Buddy's blue marks.
+  await win.loadFile(path.join(__dirname, 'preview.html'));
+  const ring = Array.from({ length: 41 }, (_, i) => { const a = -2.4 + i / 40 * Math.PI * 2.05; return [222 + Math.cos(a) * 175, 390 + Math.sin(a) * 30]; });
+  const under = Array.from({ length: 21 }, (_, i) => [200 + i * 8, 470 + Math.sin(i) * 2]);
+  const sent = await win.webContents.executeJavaScript(`(async () => {
+    const sent = []; buddy.send = (c, d) => sent.push([c, d]);
+    fire('cursor',{x:640,y:300}); fire('state',{mode:'listening'}); fire('ink-mode',{on:true});
+    const pe = (type, [x, y]) => dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, button: type === 'pointermove' ? -1 : 0, pointerType: 'mouse' }));
+    for (const s of ${JSON.stringify([ring, under])}) { pe('pointerdown', s[0]); s.slice(1).forEach(p => pe('pointermove', p)); pe('pointerup', s[s.length - 1]); }
+    fire('ink-mode',{on:false}); fire('state',{mode:'speaking'});
+    fire('mark', ${JSON.stringify(parseTag('[CIRCLE:122,330,32:Open order:screen1]'))});
+    fire('mark', ${JSON.stringify(parseTag('[HIGHLIGHT:60,435,560,465:screen1]'))});
+    fire('point', {x:300,y:390,label:'Replace bearing'});
+    return { sent, cursor: document.body.style.cursor };
+  })()`);
+  await new Promise(r => setTimeout(r, 1500));
+  await capture(win, 'ink-preview.png');
+  console.log(`ink-preview strokes sent: ${sent.sent.filter(([c]) => c === 'ink-stroke').length}, cursor after ink off: '${sent.cursor}'`);
+  const strokes = sent.sent.filter(([c]) => c === 'ink-stroke').map(([, d]) => d.points);
+  const { image, ink } = inkThumbnail(nativeImage.createFromPath(path.join(__dirname, '..', '..', 'test', 'fixtures', 'synthetic-screen.png')), strokes, { x: 0, y: 0, width: 1000, height: 650 }, nativeImage);
+  fs.writeFileSync(path.join(__dirname, '..', '..', 'test-results', 'ink-composite.png'), image.toPNG());
+  console.log(buildUserText('what is this one about?', [], [{ width: 1000, height: 650, hasCursor: true, cursorX: 640, cursorY: 300, ink }]));
 
   // Transient buddy hidden while idle, then the captions bubble (buddy visible again while speaking).
   await win.loadFile(path.join(__dirname, 'preview.html'));

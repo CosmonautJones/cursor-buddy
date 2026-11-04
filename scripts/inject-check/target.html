@@ -1,0 +1,12 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>inject-check target</title>
+<style>body{margin:0;padding:24px;font:18px "Segoe UI",sans-serif;background:#f8fafc;color:#0f172a;user-select:text}p{line-height:1.6}</style></head>
+<body><h2>Scratch target</h2>
+<p id="text">The quick brown fox jumps over the lazy dog. Selecting this text by dragging would show up in window.getSelection().
+Pack my box with five dozen liquor jugs. How vexingly quick daft zebras jump. Sphinx of black quartz, judge my vow.
+The five boxing wizards jump quickly. Jackdaws love my big sphinx of quartz.</p>
+<script>
+window.counts = { pointerdown: 0, mousedown: 0, click: 0, pointermove: 0 };
+for (const k of Object.keys(counts)) document.addEventListener(k, () => counts[k]++, true);
+window.reset = () => { for (const k of Object.keys(counts)) counts[k] = 0; getSelection().removeAllRanges(); };
+</script></body></html>
