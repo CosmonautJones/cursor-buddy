@@ -57,6 +57,8 @@ cd cursor-buddy
 
 Then **hold `Ctrl + Alt`, ask, and let go.**
 
+Want an icon? `npm run shortcuts` adds **Cursor Buddy** to your Desktop and Start menu (no console window). To get it on the taskbar, right-click the Start menu entry and choose **Pin to taskbar**. Clicking the icon while Buddy is already running opens the panel.
+
 <details>
 <summary>Prefer plain npm?</summary>
 

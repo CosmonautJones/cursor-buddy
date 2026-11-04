@@ -8,7 +8,9 @@
     "start": "electron .",
     "test": "node --test",
     "probe": "node scripts/latency-probe.mjs",
-    "dist": "electron-builder --win portable"
+    "dist": "electron-builder --win portable",
+    "shortcuts": "electron scripts/shortcuts.js",
+    "icon": "node scripts/make-app-icon.js"
   },
   "license": "MIT",
   "author": "CosmonautJones",
@@ -41,7 +43,7 @@
     },
     "win": {
       "target": "portable",
-      "icon": "assets/icon-256.png"
+      "icon": "assets/app-icon.ico"
     }
   }
 }
