@@ -1,34 +1,39 @@
 // First-run onboarding: live checklist for Codex, mic, speech models and a first turn.
 const $ = id => document.getElementById(id);
-const { codexStep, modelsStep, createLevelGate, doneLabel } = OnboardingSteps;
+const { codexStep, modelsStep, createLevelGate, doneButton, showRecheck } = OnboardingSteps;
 const HOTKEYS = { 'ctrl-alt': 'Ctrl+Alt', 'right-alt': 'Right Alt', 'ctrl-space': 'Ctrl+Space' };
 const states = { codex: 'working', mic: 'pending', models: 'working', try: 'pending' };
 let status = {}, settings = {};
 
 function setStep(name, state) {
   states[name] = state;
-  $(`step-${name}`).querySelector('.icon').className = `icon ${state}`;
-  $('done').textContent = doneLabel(Object.values(states));
+  $(`step-${name}`).querySelector('.glyph').className = `glyph ${state}`;
+  const done = doneButton(Object.values(states));
+  $('done').textContent = done.label;
+  $('done').className = `btn large ${done.primary ? 'primary' : 'secondary'}`;
+  $('meter').hidden = states.mic !== 'working'; // the live level only while the mic step listens
 }
 
 function renderStatus() {
   const c = status.codex;
   setStep('codex', codexStep(status));
   $('codex-detail').textContent =
-    c === 'ready' ? `Signed in with ChatGPT. Model: ${status.codexDetail}` :
-    c === 'signed-out' ? 'Codex is installed but not signed in.' :
-    c === 'not-installed' ? 'The Codex CLI is not installed. Install it with:' :
-    c === 'error' ? `Codex error: ${status.codexDetail}` : 'Connecting to Codex…';
+    c === 'ready' ? `Signed in. Talking on ${status.codexDetail}.` :
+    c === 'signed-out' ? 'Codex is installed. Sign in to start.' :
+    c === 'not-installed' ? 'I need the Codex CLI. Install it with:' :
+    c === 'error' ? `Codex hit an error: ${status.codexDetail}` : 'Connecting to Codex…';
   $('login').hidden = c !== 'signed-out';
+  $('recheck').hidden = !showRecheck(status);
   $('codex-install').hidden = c !== 'not-installed';
 
   setStep('models', modelsStep(status));
   for (const n of ['stt', 'tts']) {
     const pct = status[n] === 'ready' ? 100 : status[`${n}Pct`] || 0;
     $(`bar-${n}`).style.width = `${pct}%`;
-    $(`pct-${n}`).textContent = status[n] === 'error' ? 'failed' : `${pct}%`;
+    $(`track-${n}`).classList.toggle('ok', status[n] === 'ready');
+    $(`pct-${n}`).textContent = status[n] === 'error' ? 'Failed' : `${pct}%`;
   }
-  $('models-detail').textContent = status.device ? `Device: ${status.device === 'webgpu' ? 'WebGPU' : status.device === 'wasm' ? 'CPU (wasm)' : status.device}` : '';
+  $('models-detail').textContent = status.stt === 'ready' && status.tts === 'ready' && status.device ? `Running on ${status.device === 'webgpu' ? 'the GPU' : status.device === 'wasm' ? 'the CPU' : status.device}.` : '';
   $('cpu-warn').hidden = status.device !== 'wasm';
 }
 
@@ -60,7 +65,7 @@ async function startMic() {
     micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
   } catch (err) {
     setStep('mic', 'problem');
-    $('mic-detail').textContent = err.name === 'NotAllowedError' ? 'Microphone access is blocked by Windows.' : err.name === 'NotFoundError' ? 'No microphone found.' : `Microphone error: ${err.message}`;
+    $('mic-detail').textContent = err.name === 'NotAllowedError' ? 'Windows is blocking the microphone.' : err.name === 'NotFoundError' ? 'No microphone found.' : `Microphone error: ${err.message}`;
     $('mic-settings').hidden = err.name !== 'NotAllowedError';
     $('mic-start').hidden = false; $('mic-start').textContent = 'Try again';
     return;
@@ -72,15 +77,17 @@ async function startMic() {
   const buf = new Float32Array(analyser.fftSize), gate = createLevelGate(0.02, 300);
   const g = $('meter').getContext('2d'), W = $('meter').width, H = $('meter').height;
   const css = getComputedStyle(document.documentElement), tok = n => css.getPropertyValue(n).trim();
+  let shown = 0;
   const draw = () => {
     analyser.getFloatTimeDomainData(buf);
     let sum = 0; for (const v of buf) sum += v * v;
     const rms = Math.sqrt(sum / buf.length);
-    g.fillStyle = tok('--surface-2'); g.fillRect(0, 0, W, H);
-    g.fillStyle = rms >= 0.02 ? tok('--success') : tok('--accent'); g.fillRect(0, 0, Math.min(1, rms * 8) * W, H);
+    shown += (Math.min(1, rms * 8) - shown) * 0.35; // eased, so the meter glides instead of flickering
+    g.clearRect(0, 0, W, H);
+    g.fillStyle = tok('--surface-3'); g.fillRect(0, 0, W, H);
+    g.fillStyle = tok('--accent'); g.fillRect(0, 0, shown * W, H);
     if (gate.feed(rms, performance.now())) {
-      setStep('mic', 'done'); $('mic-detail').textContent = 'Heard you!';
-      g.fillStyle = tok('--success'); g.fillRect(0, 0, W, H);
+      setStep('mic', 'done'); $('mic-detail').textContent = 'Heard you.';
       return stopMic();
     }
     micRaf = requestAnimationFrame(draw);
@@ -94,7 +101,7 @@ window.addEventListener('beforeunload', stopMic);
 // ---------- try it ----------
 buddy.on('first-turn', ({ text }) => {
   setStep('try', 'done');
-  $('heard').hidden = false; $('heard').textContent = `You said: "${text}"`;
+  $('heard').hidden = false; $('heard').textContent = `“${text}”`;
 });
 
 $('done').onclick = () => { stopMic(); buddy.invoke('onboarding:done'); };

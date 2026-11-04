@@ -10,10 +10,11 @@ const DEFAULTS = {
   vaultMemory: true, vaultPath: '',
   // Brains (SPEC §9.3): `model` above is the Talk model. '' = automatic (brains.pick checks the plan's model list).
   thinkModel: '', thinkDeeper: true, agentQuickModel: '', agentStandardModel: '', agentDeepModel: '',
+  sounds: true, // soft earcons (SPEC §9.6); off in Focus mode
 };
 const HOTKEYS = ['ctrl-alt', 'right-alt', 'ctrl-space'];
 const ACCESS = ['look', 'ask', 'plan', 'auto'], MODES = ['buddy', 'learner', 'dev', 'focus'], STYLES = ['cursor', 'ascii'];
-const BOOLS = ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'onboardingDone', 'agentNetwork', 'vaultMemory', 'thinkDeeper'];
+const BOOLS = ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'onboardingDone', 'agentNetwork', 'vaultMemory', 'thinkDeeper', 'sounds'];
 const BRAIN_MODELS = ['thinkModel', 'agentQuickModel', 'agentStandardModel', 'agentDeepModel'];
 
 function normalize(obj) {
@@ -73,4 +74,16 @@ function createHistory(dir, max = 50) {
   };
 }
 
-module.exports = { createStore, createHistory, normalize, DEFAULTS, HOTKEYS };
+// --snapshot renders the panel with this synthetic conversation, never the real history.json (SPEC §9.2 item 8).
+// The second request is an act loop, so its '(continuing)' step shows folded in Recent.
+function snapshotHistory(now = Date.now()) {
+  const at = minsAgo => new Date(now - minsAgo * 60_000).toISOString();
+  return [
+    { user: "what's this error about?", assistant: "It's a missing closing bracket on line 12. I circled it.", at: at(42) },
+    { user: 'filter the list to open orders', assistant: 'Opening the status filter.', at: at(18) },
+    { user: '(continuing) filter the list to open orders', assistant: "Done. The filter's on Open.", at: at(17) },
+    { user: 'remind me to stretch in twenty minutes', assistant: "Okay, I'll remind you at the top of the hour.", at: at(3) },
+  ];
+}
+
+module.exports = { createStore, createHistory, snapshotHistory, normalize, DEFAULTS, HOTKEYS };

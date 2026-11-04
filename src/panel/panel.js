@@ -1,141 +1,175 @@
-// Control panel: tabs Home (status, level, mode, lesson, conversation), Tasks (agents), Insights (charts,
-// diagnostics export) and Settings.
-// Talks to main via window.buddy.
+// Control panel: tabs Home (status, access level, mode, lesson, reminders, recent), Tasks (work folder and
+// agent board), Insights (charts) and Settings. Talks to main via window.buddy.
 const $ = id => document.getElementById(id);
+const { foldHistory, middleTruncate } = PanelView;
 const HOTKEYS = { 'ctrl-alt': 'Ctrl+Alt', 'right-alt': 'Right Alt', 'ctrl-space': 'Ctrl+Space' };
 const VOICE_NAMES = { af_heart: 'Heart', af_bella: 'Bella', am_michael: 'Michael', am_fenrir: 'Fenrir', bf_emma: 'Emma', bm_george: 'George' };
-let settings = {}, status = {}, tasks = [];
+let settings = {}, status = {}, tasks = [], statusOpen = false;
 
 function fillSelect(sel, items, value, label = x => x) {
   const list = items.includes(value) ? items : [value, ...items];
-  const key = list.join('|');
+  const key = list.map(v => `${v}=${label(v)}`).join('|');
   if (sel.dataset.key !== key) {
     sel.dataset.key = key;
     sel.replaceChildren(...list.map(v => new Option(label(v), v)));
   }
   sel.value = value;
 }
+const checkRadio = (name, value) => { for (const r of document.querySelectorAll(`input[name=${name}]`)) r.checked = r.value === String(value); };
 
+// Status: [text, dot class] per part; the summary row says "All set" and stays folded unless something is
+// not ready (or the user opens it).
 const speech = (name) => {
   const s = status[name];
-  if (s === 'downloading') return [`downloading ${status[`${name}Pct`]}%`, ''];
-  if (s === 'ready') return [`ready${status.device ? ` (${status.device})` : ''}`, 'ok'];
-  return [s || 'loading', s === 'error' ? 'bad' : ''];
+  if (s === 'downloading') return [`Downloading ${status[`${name}Pct`] || 0}%`, 'busy'];
+  if (s === 'ready') return [status.device === 'webgpu' ? 'Ready · GPU' : status.device === 'wasm' ? 'Ready · CPU' : 'Ready', 'ok'];
+  return s === 'error' ? ['Failed', 'bad'] : ['Loading…', 'busy'];
 };
-const CODEX = { ready: 'ready', starting: 'starting…', restarting: 'reconnecting…', 'signed-out': 'signed out', 'not-installed': 'not installed', error: 'error' };
+const CODEX = { starting: 'Starting…', restarting: 'Reconnecting…', 'signed-out': 'Signed out', 'not-installed': 'Not installed', error: 'Error' };
+const codexBad = () => ['signed-out', 'not-installed', 'error'].includes(status.codex);
+// The header's one caption line: the hotkey hint, or what is in the way.
+function problemLine() {
+  const c = status.codex;
+  if (c === 'not-installed') return 'Codex isn’t installed. Open Setup.';
+  if (c === 'signed-out') return 'Sign in to ChatGPT in Setup.';
+  if (c === 'error') return 'Codex hit an error. See the log.';
+  if (status.stt === 'error' || status.tts === 'error') return 'A speech model failed. See the log.';
+  if (c !== 'ready') return c === 'restarting' ? 'Reconnecting to Codex…' : 'Starting Codex…';
+  if (status.stt !== 'ready') return `Warming up ears${status.sttPct ? ` ${status.sttPct}%` : '…'}`;
+  if (status.tts !== 'ready') return `Warming up voice${status.ttsPct ? ` ${status.ttsPct}%` : '…'}`;
+  return '';
+}
 
 function renderStatus() {
-  const set = (id, [text, cls]) => { $(id).textContent = text; $(id).className = `val ${cls}`; };
-  set('st-codex', [status.codex === 'ready' ? `ready (${status.codexDetail})` : CODEX[status.codex] || status.codex,
-    status.codex === 'ready' ? 'ok' : ['signed-out', 'not-installed', 'error'].includes(status.codex) ? 'bad' : '']);
-  set('st-stt', speech('stt'));
-  set('st-tts', speech('tts'));
-  $('usage-row').hidden = !status.usage;
+  const set = (id, [text, cls]) => { $(`st-${id}`).textContent = text; $(`dot-${id}`).className = `dot ${cls}`; };
+  set('codex', status.codex === 'ready' ? ['Ready', 'ok'] : [CODEX[status.codex] || status.codex, codexBad() ? 'bad' : 'busy']);
+  set('stt', speech('stt'));
+  set('tts', speech('tts'));
   $('st-usage').textContent = status.usage || '';
-  const waiting = [status.codex !== 'ready' && 'Codex', status.stt !== 'ready' && 'ears', status.tts !== 'ready' && 'voice'].filter(Boolean);
-  $('headline').textContent = waiting.length ? `Warming up: ${waiting.join(', ')}…` : `Hold ${HOTKEYS[settings.hotkey] || 'Ctrl+Alt'} and talk`;
+  const problem = problemLine(), broken = codexBad() || status.stt === 'error' || status.tts === 'error';
+  const open = statusOpen || !!problem;
+  $('st-summary').textContent = !problem ? 'All set' : broken ? 'Needs attention' : 'Getting ready…';
+  $('st-dot').className = `dot ${!problem ? 'ok' : broken ? 'bad' : 'busy'}`;
+  $('st-chevron').classList.toggle('down', open);
+  $('status-summary').setAttribute('aria-expanded', String(open));
+  for (const r of document.querySelectorAll('#status .detail')) r.hidden = !open || (r.id === 'usage-row' && !status.usage);
+  $('headline').textContent = problem || `Hold ${HOTKEYS[settings.hotkey] || 'Ctrl+Alt'} and talk`;
+  $('headline').classList.toggle('bad', broken);
   // The header mascot wears the buddy's faces: happy when ready, thinking while warming up, crossed out on a problem.
-  const problem = ['signed-out', 'not-installed', 'error'].includes(status.codex) || status.stt === 'error' || status.tts === 'error';
-  $('mascot-face').textContent = problem ? '(×_×)' : waiting.length ? '(◔_◔)' : '(•‿•)';
-  $('mascot').classList.toggle('bad', problem);
+  $('mascot-face').textContent = broken ? '(×_×)' : problem ? '(◔_◔)' : '(•‿•)';
+  $('mascot').classList.toggle('bad', broken);
   fillSelect($('model'), status.models || [], settings.model);
   renderBrains();
   // The vault in use (the setting, or the auto-detected default), or why there is none.
-  const vaultText = !settings.vaultMemory ? 'off' : status.vault || (settings.vaultPath ? `not found: ${settings.vaultPath}` : 'not found');
-  $('vault-path').textContent = vaultText; $('vault-path').title = status.vault || settings.vaultPath || '';
+  const vaultText = !settings.vaultMemory ? 'Off' : status.vault || (settings.vaultPath ? `Not found: ${settings.vaultPath}` : 'No vault found');
+  $('vault-path').textContent = middleTruncate(vaultText); $('vault-path').title = status.vault || settings.vaultPath || '';
   $('vault-path').classList.toggle('unset', !status.vault);
   $('vault-profile').disabled = !status.vault;
-  fillSelect($('voice'), status.voices || [], settings.voice, v => VOICE_NAMES[v] ? `${VOICE_NAMES[v]} (${v})` : v);
+  fillSelect($('voice'), status.voices || [], settings.voice, v => VOICE_NAMES[v] || v);
 }
+$('status-summary').onclick = () => { statusOpen = !statusOpen; renderStatus(); };
 
-// Brains: each role is Automatic (the model Buddy picked from your plan, in brackets) or one of the plan's models.
+// Brains: each role is Auto (the model Buddy picked from your plan) or one of the plan's models.
 const BRAIN_SELECTS = { thinkModel: 'think', agentQuickModel: 'quick', agentStandardModel: 'standard', agentDeepModel: 'deep' };
 function renderBrains() {
   const b = status.brains || {};
   for (const [key, role] of Object.entries(BRAIN_SELECTS)) {
-    fillSelect($(key), ['', ...(status.models || [])], settings[key] || '', v => v || (b[role] ? `Automatic (${b[role]})` : 'Automatic'));
+    fillSelect($(key), ['', ...(status.models || [])], settings[key] || '', v => v || (b[role] ? `Auto · ${b[role]}` : 'Auto'));
+    $(key).title = settings[key] ? '' : b[role] ? `Automatic: ${b[role]}, picked from your plan` : 'Automatic';
   }
   $('thinkModel').disabled = !settings.thinkDeeper;
   $('brains-note').textContent = settings.thinkDeeper && b.talk && b.think && b.talk === b.think
     ? 'Think deeper needs a different model than Talk.' : 'Deeper models use more of your ChatGPT plan.';
 }
 
+const TOGGLES = ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'agentNetwork', 'vaultMemory', 'thinkDeeper', 'sounds'];
 function renderSettings() {
-  for (const k of ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'agentNetwork', 'vaultMemory', 'thinkDeeper']) $(k).checked = !!settings[k];
-  $('access').value = settings.access; $('access').dataset.level = settings.access;
+  for (const k of TOGGLES) $(k).checked = !!settings[k];
+  checkRadio('access', settings.access);
   $('access-note').textContent = ACCESS_NOTES[settings.access] || '';
-  $('mode').value = settings.mode;
-  $('buddyStyle').value = settings.buddyStyle;
+  checkRadio('mode', settings.mode);
   $('mode-note').textContent = MODE_NOTES[settings.mode] || '';
-  $('agent-folder').textContent = settings.agentFolder || 'not set';
+  checkRadio('buddyStyle', settings.buddyStyle);
+  checkRadio('hotkey', settings.hotkey);
+  checkRadio('agentMaxRunning', settings.agentMaxRunning || 2);
+  $('agent-folder').textContent = settings.agentFolder ? middleTruncate(settings.agentFolder) : 'No folder yet';
   $('agent-folder').title = settings.agentFolder || '';
   $('agent-folder').classList.toggle('unset', !settings.agentFolder);
-  $('agentMaxRunning').value = String(settings.agentMaxRunning || 2);
   $('speed').value = settings.speed;
-  $('speed-val').textContent = `${Number(settings.speed).toFixed(2)}x`;
-  for (const r of document.querySelectorAll('input[name=hotkey]')) r.checked = r.value === settings.hotkey;
+  showSpeed(settings.speed);
   renderStatus();
 }
-
-function renderHistory(items) {
-  const recent = items.slice(-20).reverse();
-  const li = (u, b) => { const el = document.createElement('li'); el.innerHTML = '<div class="u"></div><div class="b"></div>'; el.firstChild.textContent = u; el.lastChild.textContent = b; return el; };
-  $('history').replaceChildren(...(recent.length ? recent.map(h => li(`you: ${h.user}`, h.assistant)) : [Object.assign(document.createElement('li'), { className: 'empty', textContent: '(•‿•) nothing yet' })]));
+function showSpeed(v) {
+  const el = $('speed');
+  el.style.setProperty('--pct', `${(v - el.min) / (el.max - el.min) * 100}%`);
+  $('speed-val').textContent = `${Number(v).toFixed(2)}×`;
 }
 
-// Agent task board: groups Running · Queued · Done · Failed / cancelled, newest first. Each task: status chip,
-// title, folder, elapsed time, last line and its actions; View summary expands the summary and changed files.
+// Recent: newest first, act-loop continuations folded into their request.
+function renderHistory(items) {
+  const recent = foldHistory(items).slice(-12).reverse();
+  if (!recent.length) {
+    const empty = el('div', 'empty');
+    empty.append(el('div', 'mascot', '(•‿•)'), el('div', '', `Hold ${HOTKEYS[settings.hotkey] || 'Ctrl+Alt'} and ask about your screen.`));
+    $('forget').hidden = true;
+    return $('history').replaceChildren(empty);
+  }
+  $('forget').hidden = false;
+  $('history').replaceChildren(...recent.map(h => {
+    const item = el('div', 'item'), u = el('div', 'u', h.user);
+    if (h.steps > 1) u.append(el('span', 'steps', ` · ${h.steps} steps`));
+    item.append(u, el('div', 'b', h.assistant || '…'));
+    return item;
+  }));
+}
+
+// Agent task board: running, queued, then ended (newest first). Each card: title, a caption line (status dot,
+// status, elapsed, tier · model), the last line and plain actions; View summary expands the summary and files.
 const elapsed = t => { const s = Math.max(0, Math.round(((t.endedAt || Date.now()) - (t.startedAt || Date.now())) / 1000)); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`; };
 const folderName = f => String(f || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop();
-const GROUPS = [['running', 'Running', s => s === 'running'], ['queued', 'Queued', s => s === 'queued'], ['done', 'Done', s => s === 'done'], ['ended', 'Failed / cancelled', s => s === 'failed' || s === 'cancelled']];
+const ORDER = { running: 0, queued: 1, done: 2, failed: 2, cancelled: 2 };
+const STATUS_WORD = { running: 'Running', queued: 'Queued', done: 'Done', failed: 'Failed', cancelled: 'Cancelled' };
 const expanded = new Set();
 const el = (tag, className, text) => Object.assign(document.createElement(tag), className ? { className } : {}, text != null ? { textContent: text } : {});
-function taskButton(label, fn) { const b = el('button', '', label); b.onclick = fn; return b; }
+function taskButton(label, fn) { const b = el('button', 'btn plain', label); b.onclick = fn; return b; }
 function taskItem(t) {
-  const li = el('li', `task ${t.status}`);
-  const head = el('div', 'head');
-  head.append(el('span', `chip ${t.status}`, t.status), Object.assign(el('span', 'title', t.title), { title: t.title }), el('span', 'time muted', t.startedAt ? elapsed(t) : ''));
-  const ended = !['queued', 'running'].includes(t.status);
+  const card = el('article', `task ${t.status}`);
+  const ended = !['queued', 'running'].includes(t.status), open = ended && expanded.has(t.id);
+  card.append(Object.assign(el('div', 'title', t.title), { title: t.title }));
+  const meta = el('div', 'meta num');
+  const words = [STATUS_WORD[t.status] || t.status, t.startedAt ? elapsed(t) : '', folderName(t.folder), t.filesChanged ? `${t.filesChanged} file${t.filesChanged === 1 ? '' : 's'}` : ''].filter(Boolean);
+  meta.append(el('span', 'dot'), el('span', '', words.join(' · ')));
   const brainTag = t.model ? `${t.tier || 'standard'} · ${t.model}` : t.tier && t.tier !== 'standard' ? t.tier : '';
-  const meta = [folderName(t.folder), t.filesChanged ? `${t.filesChanged} file${t.filesChanged === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ');
-  li.append(head);
-  const row = el('div', 'last-row'); // the last line (expanded: the detail shows it in full) and the brain it runs on
-  if (!(ended && expanded.has(t.id))) row.append(Object.assign(el('span', 'last', t.status === 'done' && t.summary ? t.summary : t.last), { title: t.folder }));
-  if (brainTag) row.append(Object.assign(el('span', 'brain', brainTag), { title: t.model ? `${t.tier || 'standard'} tier, runs on ${t.model}` : `${t.tier} tier` }));
-  if (row.childNodes.length) li.append(row);
+  if (brainTag) meta.append(Object.assign(el('span', 'brain', brainTag), { title: t.model ? `${t.tier || 'standard'} tier, runs on ${t.model}` : `${t.tier} tier` }));
+  card.append(meta);
+  const last = t.status === 'done' && t.summary ? t.summary : t.last;
+  if (!open && last && last !== 'queued') card.append(Object.assign(el('div', 'last', last), { title: t.folder }));
+  if (open) {
+    const d = el('div', 'detail');
+    d.append(el('p', '', t.summary || (t.status === 'done' ? 'No summary.' : t.last)));
+    d.append(el('div', 't-caption', t.files?.length ? `Changed files${t.filesChanged > t.files.length ? ` (first ${t.files.length} of ${t.filesChanged})` : ''}` : 'No changed files reported.'));
+    if (t.files?.length) { const ul = el('ul', 'files'); for (const f of t.files) ul.append(el('li', '', f)); d.append(ul); }
+    card.append(d);
+  }
   const acts = el('div', 'acts');
-  acts.append(el('span', 'meta', meta));
   if (!ended) acts.append(taskButton('Cancel', () => buddy.invoke('agents:cancel', t.id)));
   if (t.status !== 'queued') acts.append(taskButton('Open folder', () => buddy.invoke('agents:open-folder', t.id)));
   if (ended) {
-    acts.append(taskButton(expanded.has(t.id) ? 'Hide summary' : 'View summary', () => { expanded.has(t.id) ? expanded.delete(t.id) : expanded.add(t.id); renderTasks(); }));
-    acts.append(taskButton('Retry', async () => { const r = await buddy.invoke('agents:retry', t.id).catch(err => ({ error: err.message })); $('board-sum').textContent = r?.error || 'retry offered: Enter to start'; }));
+    acts.append(taskButton(open ? 'Hide summary' : 'View summary', () => { open ? expanded.delete(t.id) : expanded.add(t.id); renderTasks(); }));
+    acts.append(taskButton('Retry', async () => { const r = await buddy.invoke('agents:retry', t.id).catch(err => ({ error: err.message })); $('board-sum').textContent = r?.error || 'Retry offered: Enter to start'; }));
   }
-  li.append(acts);
-  if (ended && expanded.has(t.id)) {
-    const d = el('div', 'detail');
-    d.append(el('p', '', t.summary || (t.status === 'done' ? 'No summary.' : t.last)));
-    d.append(el('div', 'muted', t.files?.length ? `Changed files${t.filesChanged > t.files.length ? ` (first ${t.files.length} of ${t.filesChanged})` : ''}:` : 'No changed files reported.'));
-    if (t.files?.length) { const ul = el('ul', 'files'); for (const f of t.files) ul.append(el('li', '', f)); d.append(ul); }
-    li.append(d);
-  }
-  return li;
+  card.append(acts);
+  return card;
 }
 function renderTasks() {
-  const newest = tasks.slice().reverse();
-  const groups = GROUPS.map(([id, name, match]) => [id, name, newest.filter(t => match(t.status))]).filter(([, , list]) => list.length);
+  const list = tasks.slice().reverse().sort((a, b) => (ORDER[a.status] ?? 3) - (ORDER[b.status] ?? 3));
   $('board-sum').textContent = ['running', 'queued', 'done', 'failed', 'cancelled'].map(s => [s, tasks.filter(t => t.status === s).length]).filter(([, n]) => n).map(([s, n]) => `${n} ${s}`).join(' · ');
-  if (!groups.length) {
-    const empty = el('div', 'empty-state');
-    empty.append(el('div', 'mascot big', '(•‿•)⚙'), el('div', '', 'no agent tasks yet'), el('div', 'muted note', 'Ask Buddy for code, file or script work in your folder. In Dev mode it can start up to three at once.'));
+  if (!list.length) {
+    const empty = el('div', 'empty');
+    empty.append(el('div', 'mascot', '(•‿•)⚙'), el('div', '', 'Ask Buddy for code, file or script work in your folder.'));
     return $('agent-tasks').replaceChildren(empty);
   }
-  $('agent-tasks').replaceChildren(...groups.map(([id, name, list]) => {
-    const g = el('section', `group ${id}`);
-    g.append(el('h3', '', `${name} · ${list.length}`));
-    const ol = el('ol'); ol.append(...list.map(taskItem)); g.append(ol);
-    return g;
-  }));
+  $('agent-tasks').replaceChildren(...list.map(taskItem));
 }
 // For main's snapshots: a sample board, and a task shown expanded.
 window.setTasks = list => { tasks = list; renderTasks(); };
@@ -147,9 +181,9 @@ const whenText = at => { const d = new Date(at), today = new Date().toDateString
 function renderReminders(list) {
   $('reminders-card').hidden = !list.length;
   $('reminders').replaceChildren(...list.map(r => {
-    const li = el('li');
-    li.append(el('span', 'when', whenText(r.at)), Object.assign(el('span', 'what', r.timer ? 'timer' : r.text), { title: r.text }), taskButton('Cancel', () => buddy.invoke('reminders:cancel', r.id).then(renderReminders)));
-    return li;
+    const row = el('div', 'row');
+    row.append(el('span', 'when', whenText(r.at)), Object.assign(el('span', 'what', r.timer ? 'Timer' : r.text), { title: r.text }), taskButton('Cancel', () => buddy.invoke('reminders:cancel', r.id).then(renderReminders)));
+    return row;
   }));
 }
 
@@ -182,7 +216,7 @@ function stacked(id, parts, summary) {
   for (const [n, cls] of parts) { if (!n) continue; const pw = n / total * w; inner += `<rect class="${cls}" x="${x.toFixed(2)}" y="0" width="${pw.toFixed(2)}" height="12"/>`; x += pw; }
   setChart(id, inner, summary);
 }
-const legend = parts => parts.map(([n, cls, name]) => `<span class="key"><i class="${cls}"></i>${esc(name)} ${n}</span>`).join('');
+const legend = parts => parts.filter(([n]) => n).map(([n, cls, name]) => `<span class="key"><i class="${cls}"></i>${esc(name)} ${n}</span>`).join('');
 
 function renderInsights(a) {
   const ac = a.actions, ag = a.agents, ls = a.lessons;
@@ -233,7 +267,7 @@ function renderInsights(a) {
   $('ins-feats').innerHTML = a.features.length ? a.features.map(f => `<span class="chip">${esc(f.name)} ×${f.count}</span>`).join('') : '<span class="muted">none yet</span>';
 }
 const loadInsights = () => buddy.invoke('insights:get').then(renderInsights).catch(() => {});
-const EXPORT_NOTE = 'Log, events and settings, no transcripts';
+const EXPORT_NOTE = 'Diagnostics hold the log, events and settings, no transcripts.';
 $('export').onclick = async () => {
   $('export').disabled = true;
   const r = await buddy.invoke('diagnostics:export').catch(err => ({ error: err.message }));
@@ -243,43 +277,52 @@ $('export').onclick = async () => {
 };
 
 const ACCESS_NOTES = {
-  look: 'Buddy points, draws and talks, never clicks, types or starts agents.',
-  ask: 'Enter or "yes" approves each action. Esc stops.',
-  plan: 'Buddy shows its plan; one Enter runs it all. Risky steps still ask. Esc stops.',
-  auto: 'Buddy just does it. Only the risky step (send, delete, pay, install…) asks first. Esc stops.',
+  look: 'Points, draws and talks. Never clicks, types or starts agents.',
+  ask: 'Asks before every action. Enter or “yes” approves, Esc stops.',
+  plan: 'Shows the plan first; one OK runs it. Risky steps still ask.',
+  auto: 'Just does it. Asks only before a risky step. Esc stops.',
 };
 const MODE_NOTES = {
-  buddy: 'Everyday companion: short answers, points and draws.',
-  learner: 'How-to questions become step-by-step lessons.',
-  dev: 'Terse; hands real work to agents in your folder.',
-  focus: 'Captions only, no voice, minimal motion.',
+  buddy: 'Everyday help: short answers, points and draws.',
+  learner: 'How-to questions become lessons. Say “done”, “skip” or “stop teaching”.',
+  dev: 'Terse. Hands real work to agents in your folder.',
+  focus: 'Captions only. No voice, minimal motion.',
 };
 // Tabs. showTab is also called by main (tray 'Tasks…', snapshots) through 'panel-tab' or executeJavaScript.
+const TAB_BUTTONS = [...document.querySelectorAll('.tabs button')];
 function showTab(name) {
   if (!$(`tab-${name}`)) return;
-  for (const b of document.querySelectorAll('.tabs button')) b.setAttribute('aria-selected', String(b.dataset.tab === name));
+  for (const b of TAB_BUTTONS) { const on = b.dataset.tab === name; b.setAttribute('aria-selected', String(on)); b.tabIndex = on ? 0 : -1; }
   for (const t of document.querySelectorAll('.tab')) t.hidden = t.id !== `tab-${name}`;
   if (name === 'insights') loadInsights();
 }
 window.showTab = showTab;
-for (const b of document.querySelectorAll('.tabs button')) b.onclick = () => showTab(b.dataset.tab);
+for (const b of TAB_BUTTONS) {
+  b.onclick = () => showTab(b.dataset.tab);
+  b.onkeydown = e => { // arrow keys move between tabs, like the segmented radios
+    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const next = TAB_BUTTONS[(TAB_BUTTONS.indexOf(b) + step + TAB_BUTTONS.length) % TAB_BUTTONS.length];
+    showTab(next.dataset.tab); next.focus();
+  };
+}
 
 const save = patch => buddy.invoke('settings:set', patch).then(s => { settings = s; renderSettings(); });
 $('model').onchange = e => save({ model: e.target.value });
 $('voice').onchange = e => save({ voice: e.target.value });
-$('speed').oninput = e => { $('speed-val').textContent = `${Number(e.target.value).toFixed(2)}x`; };
+$('speed').oninput = e => showSpeed(Number(e.target.value));
 $('speed').onchange = e => save({ speed: Number(e.target.value) });
-for (const k of ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'agentNetwork', 'vaultMemory', 'thinkDeeper']) $(k).onchange = e => save({ [k]: e.target.checked });
+for (const k of TOGGLES) $(k).onchange = e => save({ [k]: e.target.checked });
 for (const k of Object.keys(BRAIN_SELECTS)) $(k).onchange = e => save({ [k]: e.target.value });
-$('access').onchange = e => save({ access: e.target.value });
-$('mode').onchange = e => save({ mode: e.target.value });
-$('buddyStyle').onchange = e => save({ buddyStyle: e.target.value });
-$('agentMaxRunning').onchange = e => save({ agentMaxRunning: Number(e.target.value) });
-for (const r of document.querySelectorAll('input[name=hotkey]')) r.onchange = e => save({ hotkey: e.target.value });
+for (const name of ['access', 'mode', 'buddyStyle', 'hotkey']) {
+  for (const r of document.querySelectorAll(`input[name=${name}]`)) r.onchange = e => save({ [name]: e.target.value });
+}
+for (const r of document.querySelectorAll('input[name=agentMaxRunning]')) r.onchange = e => save({ agentMaxRunning: Number(e.target.value) });
 $('preview').onclick = async () => {
   $('preview').disabled = true; $('preview').textContent = 'Speaking…';
   const r = await buddy.invoke('voice:preview').catch(err => ({ error: err.message }));
-  $('preview').disabled = false; $('preview').textContent = r?.error ? 'Voice not ready' : 'Preview';
+  $('preview').disabled = false; $('preview').textContent = r?.error ? 'Not ready' : 'Preview';
   if (r?.error) setTimeout(() => { $('preview').textContent = 'Preview'; }, 2000);
 };
 $('agent-pick').onclick = async () => {
@@ -302,7 +345,9 @@ buddy.on('history', renderHistory);
 buddy.on('agents', list => { tasks = list; renderTasks(); });
 buddy.on('lesson', renderLesson);
 buddy.on('reminders', renderReminders);
-// Buddy needs a folder before it can start an agent: bring the Agent card (Tasks tab) into view.
+// Main applied a system material (mica) behind the window: the page background turns translucent.
+buddy.on('material', on => document.documentElement.classList.toggle('material', !!on));
+// Buddy needs a folder before it can start an agent: bring the Work folder group (Tasks tab) into view.
 buddy.on('panel-tab', showTab);
 buddy.on('panel-focus', id => { const el = $(id); if (!el) return; showTab(el.closest('.tab').id.slice(4)); el.scrollIntoView({ block: 'nearest' }); el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 2500); });
 Promise.all([buddy.invoke('settings:get'), buddy.invoke('status:get'), buddy.invoke('history:get'), buddy.invoke('agents:list'), buddy.invoke('lesson:get'), buddy.invoke('reminders:list')]).then(([s, st, h, a, l, rem]) => {

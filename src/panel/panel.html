@@ -5,178 +5,192 @@
 <body>
 <header>
   <div class="mascot" id="mascot" aria-hidden="true"><svg class="hotspot" viewBox="-2 -2 21 28"><path d="M0 0L0 24L17 16Z"/></svg><span id="mascot-face">(•‿•)</span></div>
-  <div class="title"><h1>Cursor Buddy</h1><div id="headline" class="muted">Starting…</div></div>
+  <div class="title"><h1 class="t-title">Cursor Buddy</h1><div id="headline" class="t-caption muted">Starting…</div></div>
 </header>
-<nav class="tabs" role="tablist">
-  <button role="tab" data-tab="home" aria-selected="true">Home</button>
-  <button role="tab" data-tab="tasks">Tasks</button>
-  <button role="tab" data-tab="insights">Insights</button>
-  <button role="tab" data-tab="settings">Settings</button>
+<nav class="segmented tabs" role="tablist" aria-label="Panel">
+  <button role="tab" data-tab="home" aria-selected="true"><span>Home</span></button>
+  <button role="tab" data-tab="tasks" aria-selected="false" tabindex="-1"><span>Tasks</span></button>
+  <button role="tab" data-tab="insights" aria-selected="false" tabindex="-1"><span>Insights</span></button>
+  <button role="tab" data-tab="settings" aria-selected="false" tabindex="-1"><span>Settings</span></button>
 </nav>
 
 <main>
 <div class="tab" id="tab-home" role="tabpanel">
-  <section class="card" id="status">
-    <div class="row"><span>Codex</span><span id="st-codex" class="val"></span></div>
-    <div class="row"><span>Ears</span><span id="st-stt" class="val"></span></div>
-    <div class="row"><span>Voice</span><span id="st-tts" class="val"></span></div>
-    <div class="row" id="usage-row" hidden><span>Plan usage</span><span id="st-usage" class="val"></span></div>
+  <section class="group" id="status">
+    <button class="row" id="status-summary" aria-expanded="false" aria-controls="status"><span class="dot" id="st-dot"></span><span class="label" id="st-summary">Starting…</span><span class="chevron" id="st-chevron"></span></button>
+    <div class="row detail" hidden><span class="dot" id="dot-codex"></span><span class="label">Codex</span><span id="st-codex" class="value"></span></div>
+    <div class="row detail" hidden><span class="dot" id="dot-stt"></span><span class="label">Ears</span><span id="st-stt" class="value"></span></div>
+    <div class="row detail" hidden><span class="dot" id="dot-tts"></span><span class="label">Voice</span><span id="st-tts" class="value"></span></div>
+    <div class="row detail" id="usage-row" hidden><span class="dot"></span><span class="label">Plan usage</span><span id="st-usage" class="value num"></span></div>
   </section>
 
-  <section class="card" id="access-card">
-    <div class="row"><label for="access">Access level</label><select id="access">
-      <option value="auto">Autopilot (asks only when risky)</option><option value="plan">Ask once per task</option>
-      <option value="ask">Ask every action</option><option value="look">Look only</option>
-    </select></div>
-    <div id="access-note" class="muted note"></div>
-    <div class="row"><label for="mode">Mode</label><select id="mode">
-      <option value="buddy">Buddy</option><option value="learner">Learner</option>
-      <option value="dev">Dev</option><option value="focus">Focus (quiet)</option>
-    </select></div>
-    <div id="mode-note" class="muted note"></div>
-  </section>
+  <h2 class="group-header">Access</h2>
+  <div id="access-card"><div class="segmented levels" role="radiogroup" aria-label="Access level" id="access">
+      <label><input type="radio" name="access" value="look"><span>Look</span></label>
+      <label><input type="radio" name="access" value="ask"><span>Ask</span></label>
+      <label><input type="radio" name="access" value="plan"><span>Plan</span></label>
+      <label><input type="radio" name="access" value="auto"><span>Auto</span></label>
+    </div></div>
+  <div id="access-note" class="group-footer"></div>
 
-  <section class="card" id="teach">
-    <div class="muted note">Lessons: say "teach me how to …" (in Learner mode any how-to question). Then "done", "skip", "back", "do it" or "stop teaching".</div>
-    <div id="lesson" hidden>
-      <div class="row"><h2>Lesson</h2><button id="lesson-stop">Stop</button></div>
-      <div id="lesson-goal"></div>
+  <h2 class="group-header">Mode</h2>
+  <div><div class="segmented" role="radiogroup" aria-label="Mode" id="mode">
+      <label><input type="radio" name="mode" value="buddy"><span>Buddy</span></label>
+      <label><input type="radio" name="mode" value="learner"><span>Learner</span></label>
+      <label><input type="radio" name="mode" value="dev"><span>Dev</span></label>
+      <label><input type="radio" name="mode" value="focus"><span>Focus</span></label>
+    </div></div>
+  <div id="mode-note" class="group-footer"></div>
+
+  <div id="lesson" hidden>
+    <h2 class="group-header"><span>Lesson</span><button id="lesson-stop" class="btn plain">Stop</button></h2>
+    <section class="group"><div class="row block">
+      <div id="lesson-goal" class="t-headline"></div>
       <ol id="lesson-steps"></ol>
-    </div>
-  </section>
+    </div></section>
+  </div>
 
-  <section class="card" id="reminders-card" hidden>
-    <div class="row"><h2>Reminders</h2><span class="muted">say "cancel my reminder"</span></div>
-    <ol id="reminders"></ol>
-  </section>
+  <div id="reminders-card" hidden>
+    <h2 class="group-header">Reminders</h2>
+    <section class="group" id="reminders"></section>
+  </div>
 
-  <section class="card grow">
-    <div class="row"><h2>Conversation</h2><button id="forget" class="link">Forget conversation</button></div>
-    <ol id="history"></ol>
-  </section>
+  <h2 class="group-header"><span>Recent</span><button id="forget" class="btn plain">Clear</button></h2>
+  <section class="group" id="history"></section>
 </div>
 
 <div class="tab" id="tab-tasks" role="tabpanel" hidden>
-  <section class="card" id="agent">
-    <div class="row"><h2>Work folder</h2><span class="muted">agents work only in here</span></div>
-    <div class="row"><span id="agent-folder" class="path"></span><button id="agent-pick">Choose…</button></div>
-    <div id="agent-error" class="note bad" hidden></div>
-    <div class="row"><label for="agentMaxRunning">Agents at once</label><select id="agentMaxRunning"><option value="1">1</option><option value="2">2</option><option value="3">3</option></select></div>
-    <div class="row"><label for="agentNetwork">Allow network <span class="muted">(best effort: HTTPS may fail in the sandbox)</span></label><input type="checkbox" id="agentNetwork"></div>
+  <h2 class="group-header">Work folder</h2>
+  <section class="group" id="agent">
+    <div class="row"><span id="agent-folder" class="label path"></span><button id="agent-pick" class="btn plain">Choose…</button></div>
+    <div class="row"><span class="label">Agents at once</span><div class="segmented compact" role="radiogroup" aria-label="Agents at once">
+      <label><input type="radio" name="agentMaxRunning" value="1"><span>1</span></label>
+      <label><input type="radio" name="agentMaxRunning" value="2"><span>2</span></label>
+      <label><input type="radio" name="agentMaxRunning" value="3"><span>3</span></label>
+    </div></div>
+    <div class="row" title="Best effort: HTTPS may fail in the sandbox"><label class="label" for="agentNetwork">Allow network</label><input type="checkbox" role="switch" class="toggle" id="agentNetwork"></div>
   </section>
-  <section class="card grow" id="board">
-    <div class="row"><h2>Task board</h2><span id="board-sum" class="muted sum"></span></div>
-    <div id="agent-tasks"></div>
-  </section>
+  <div id="agent-error" class="group-footer bad" hidden></div>
+  <div class="group-footer">Agents work only in this folder.</div>
+
+  <h2 class="group-header"><span>Board</span><span id="board-sum" class="aside num"></span></h2>
+  <div id="agent-tasks"></div>
 </div>
 
 <div class="tab" id="tab-insights" role="tabpanel" hidden>
-  <div class="empty-state" id="insights-empty">
-    <div class="mascot big" aria-hidden="true">(•‿•)</div>
-    <div>nothing to chart yet</div>
-    <div class="muted note">Turn times, actions and agent runs will show up here. Everything stays on this PC.</div>
+  <div class="empty" id="insights-empty">
+    <div class="mascot" aria-hidden="true">(•‿•)</div>
+    <div>Turn times, actions and agent runs show up here.</div>
   </div>
   <div id="insights" hidden>
     <section class="card">
-      <div class="row"><h2>Turns · 14 days</h2><span id="ins-turns-sum" class="muted sum"></span></div>
+      <div class="card-head"><h3>Turns</h3><span id="ins-turns-sum" class="sum num"></span></div>
       <svg id="ins-turns" class="chart" viewBox="0 0 352 54" role="img" aria-labelledby="ins-turns-title"><title id="ins-turns-title">Turns per day, last 14 days</title></svg>
     </section>
     <section class="card">
-      <div class="row"><h2>First audio</h2><span id="ins-lat-sum" class="muted sum"></span></div>
+      <div class="card-head"><h3>First audio</h3><span id="ins-lat-sum" class="sum num"></span></div>
       <svg id="ins-lat" class="chart" viewBox="0 0 352 44" role="img" aria-labelledby="ins-lat-title"><title id="ins-lat-title">Time to first audio per day, p50 and p90</title></svg>
     </section>
     <section class="card">
-      <div class="row"><h2>Brains</h2><span id="ins-brains-sum" class="muted sum"></span></div>
+      <div class="card-head"><h3>Brains</h3><span id="ins-brains-sum" class="sum"></span></div>
       <ol id="ins-brains" class="ranked brains" aria-label="Turns and first audio p50 per model"></ol>
     </section>
     <section class="card">
-      <div class="row"><h2>Actions</h2><span id="ins-act-sum" class="muted sum"></span></div>
+      <div class="card-head"><h3>Actions</h3><span id="ins-act-sum" class="sum num"></span></div>
       <svg id="ins-act" class="chart bar" viewBox="0 0 352 12" role="img" aria-labelledby="ins-act-title" preserveAspectRatio="none"><title id="ins-act-title">Action outcomes</title></svg>
       <div id="ins-act-legend" class="legend"></div>
     </section>
-    <section class="card pair-card">
-      <div>
-        <h2>Agents</h2>
+    <div class="pair-card">
+      <section class="card">
+        <div class="card-head"><h3>Agents</h3></div>
         <svg id="ins-agents" class="chart bar" viewBox="0 0 160 12" role="img" aria-labelledby="ins-agents-title" preserveAspectRatio="none"><title id="ins-agents-title">Agent task outcomes</title></svg>
         <div id="ins-agents-legend" class="legend"></div>
-        <div id="ins-agents-sum" class="muted sum"></div>
-      </div>
-      <div>
-        <h2>Lesson steps</h2>
+        <div id="ins-agents-sum" class="sum num"></div>
+      </section>
+      <section class="card">
+        <div class="card-head"><h3>Lessons</h3></div>
         <svg id="ins-lessons" class="chart bar" viewBox="0 0 160 12" role="img" aria-labelledby="ins-lessons-title" preserveAspectRatio="none"><title id="ins-lessons-title">Lesson step pass rate</title></svg>
         <div id="ins-lessons-legend" class="legend"></div>
-        <div id="ins-lessons-sum" class="muted sum"></div>
-      </div>
-    </section>
-    <section class="card pair-card">
-      <div>
-        <h2>Top questions</h2>
+        <div id="ins-lessons-sum" class="sum num"></div>
+      </section>
+    </div>
+    <div class="pair-card">
+      <section class="card">
+        <div class="card-head"><h3>Top questions</h3></div>
         <ol id="ins-cats" class="ranked" aria-label="Top question categories"></ol>
-      </div>
-      <div>
-        <h2>Features</h2>
+      </section>
+      <section class="card">
+        <div class="card-head"><h3>Features</h3></div>
         <div id="ins-feats" class="chips" aria-label="Feature usage"></div>
-      </div>
-    </section>
-  </div>
-  <div class="row export-row">
-    <span id="export-note" class="muted note">Log, events and settings, no transcripts</span>
-    <button id="export">Export diagnostics…</button>
+      </section>
+    </div>
+    <div class="group-footer">Last 30 days. Everything stays on this PC.</div>
   </div>
 </div>
 
 <div class="tab" id="tab-settings" role="tabpanel" hidden>
-  <section class="card" id="brains">
-    <h2>Brains</h2>
-    <div class="row"><label for="model">Talk</label><select id="model"></select></div>
-    <div class="row"><label for="fast">Fast replies</label><input type="checkbox" id="fast"></div>
-    <div class="row"><label for="thinkDeeper">Think deeper when needed</label><input type="checkbox" id="thinkDeeper"></div>
-    <div class="row"><label for="thinkModel">Think deeper with</label><select id="thinkModel"></select></div>
-    <div class="row"><label for="agentQuickModel">Quick agent tasks</label><select id="agentQuickModel"></select></div>
-    <div class="row"><label for="agentStandardModel">Agent tasks</label><select id="agentStandardModel"></select></div>
-    <div class="row"><label for="agentDeepModel">Deep agent tasks</label><select id="agentDeepModel"></select></div>
-    <div class="muted note" id="brains-note">Deeper models use more of your ChatGPT plan.</div>
+  <h2 class="group-header">Brains</h2>
+  <section class="group" id="brains">
+    <div class="row"><label class="label" for="model">Talk</label><select class="popup" id="model"></select></div>
+    <div class="row"><label class="label" for="fast">Fast replies</label><input type="checkbox" role="switch" class="toggle" id="fast"></div>
+    <div class="row"><label class="label" for="thinkDeeper">Think deeper when needed</label><input type="checkbox" role="switch" class="toggle" id="thinkDeeper"></div>
+    <div class="row"><label class="label" for="thinkModel">Think deeper with</label><select class="popup" id="thinkModel"></select></div>
+    <div class="row"><label class="label" for="agentQuickModel">Quick agent tasks</label><select class="popup" id="agentQuickModel"></select></div>
+    <div class="row"><label class="label" for="agentStandardModel">Agent tasks</label><select class="popup" id="agentStandardModel"></select></div>
+    <div class="row"><label class="label" for="agentDeepModel">Deep agent tasks</label><select class="popup" id="agentDeepModel"></select></div>
+  </section>
+  <div class="group-footer" id="brains-note">Deeper models use more of your ChatGPT plan.</div>
+
+  <h2 class="group-header">Voice</h2>
+  <section class="group">
+    <div class="row"><label class="label" for="voice">Voice</label><button id="preview" class="btn plain">Preview</button><select class="popup" id="voice"></select></div>
+    <div class="row"><label class="label" for="speed">Speed <span id="speed-val" class="muted num"></span></label><input type="range" class="slider" id="speed" min="0.8" max="1.4" step="0.05"></div>
   </section>
 
-  <section class="card">
-    <div class="row"><label for="voice">Voice</label><span class="pair"><select id="voice"></select><button id="preview">Preview</button></span></div>
-    <div class="row"><label for="speed">Speed <span id="speed-val" class="muted"></span></label><input type="range" id="speed" min="0.8" max="1.4" step="0.05"></div>
+  <h2 class="group-header">Push to talk</h2>
+  <div><div class="segmented" role="radiogroup" aria-label="Push to talk">
+      <label><input type="radio" name="hotkey" value="ctrl-alt"><span>Ctrl+Alt</span></label>
+      <label><input type="radio" name="hotkey" value="right-alt"><span>Right Alt</span></label>
+      <label><input type="radio" name="hotkey" value="ctrl-space"><span>Ctrl+Space</span></label>
+    </div></div>
+  <div class="group-footer">Hold to talk. Ctrl+Space also types a space.</div>
+
+  <h2 class="group-header">Display</h2>
+  <section class="group">
+    <div class="row"><span class="label">Buddy style</span><div class="segmented compact" role="radiogroup" aria-label="Buddy style">
+      <label><input type="radio" name="buddyStyle" value="cursor"><span>Cursor</span></label>
+      <label><input type="radio" name="buddyStyle" value="ascii"><span>ASCII</span></label>
+    </div></div>
+    <div class="row"><label class="label" for="captions">Captions</label><input type="checkbox" role="switch" class="toggle" id="captions"></div>
+    <div class="row"><label class="label" for="alwaysShow">Always show buddy</label><input type="checkbox" role="switch" class="toggle" id="alwaysShow"></div>
   </section>
 
-  <section class="card">
-    <h2>Push to talk (hold)</h2>
-    <div class="radios">
-      <label class="radio"><input type="radio" name="hotkey" value="ctrl-alt"> Ctrl+Alt</label>
-      <label class="radio"><input type="radio" name="hotkey" value="right-alt"> Right Alt</label>
-      <label class="radio"><input type="radio" name="hotkey" value="ctrl-space"> Ctrl+Space</label>
-    </div>
-    <div class="muted note">Ctrl+Space: the focused app also receives the space.</div>
+  <h2 class="group-header">Sounds</h2>
+  <section class="group">
+    <div class="row"><label class="label" for="sounds">Sound effects</label><input type="checkbox" role="switch" class="toggle" id="sounds"></div>
   </section>
+  <div class="group-footer">Soft cues when Buddy listens, asks and finishes. Off in Focus.</div>
 
-  <section class="card">
-    <h2>Display</h2>
-    <div class="row"><label for="buddyStyle">Buddy style</label><select id="buddyStyle">
-      <option value="cursor">Cursor</option><option value="ascii">ASCII (•‿•)</option>
-    </select></div>
-    <div class="row"><label for="captions">Captions</label><input type="checkbox" id="captions"></div>
-    <div class="row"><label for="alwaysShow">Always show buddy</label><input type="checkbox" id="alwaysShow"></div>
-    <div class="row"><label for="launchAtLogin">Launch at login</label><input type="checkbox" id="launchAtLogin"></div>
+  <h2 class="group-header">Memory</h2>
+  <section class="group" id="vault">
+    <div class="row"><label class="label" for="vaultMemory">Vault memory</label><input type="checkbox" role="switch" class="toggle" id="vaultMemory"></div>
+    <div class="row"><span id="vault-path" class="label path"></span><button id="vault-pick" class="btn plain">Choose…</button></div>
+    <button class="row action" id="vault-profile">Open profile</button>
   </section>
+  <div id="vault-error" class="group-footer bad" hidden></div>
+  <div class="group-footer">Say "remember that…" to add a fact.</div>
 
-  <section class="card" id="vault">
-    <h2>Memory</h2>
-    <div class="row"><label for="vaultMemory">Vault memory</label><input type="checkbox" id="vaultMemory"></div>
-    <div class="row"><span id="vault-path" class="path"></span><span class="pair"><button id="vault-pick">Choose…</button><button id="vault-profile">Open profile</button></span></div>
-    <div id="vault-error" class="note bad" hidden></div>
-    <div class="muted note">Shared Agent Brain vault. Say "remember that …" to add a fact; each session leaves a short summary note.</div>
+  <h2 class="group-header">System</h2>
+  <section class="group">
+    <div class="row"><label class="label" for="launchAtLogin">Launch at login</label><input type="checkbox" role="switch" class="toggle" id="launchAtLogin"></div>
+    <button class="row action" id="setup">Setup…</button>
+    <button class="row action" id="open-log">Open log</button>
+    <button class="row action" id="export">Export diagnostics…</button>
+    <button class="row action" id="quit">Quit Cursor Buddy</button>
   </section>
-
-  <footer>
-    <button id="setup">Run setup again</button>
-    <button id="open-log">Open log</button>
-    <button id="quit">Quit</button>
-  </footer>
+  <div id="export-note" class="group-footer">Diagnostics hold the log, events and settings, no transcripts.</div>
 </div>
 </main>
+<script src="view.js"></script>
 <script src="panel.js"></script>
 </body></html>

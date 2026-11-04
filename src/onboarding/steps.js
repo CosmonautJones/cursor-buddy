@@ -26,9 +26,13 @@
     };
   }
 
-  const doneLabel = states => (states.every(s => s === 'done') ? 'Finish' : 'Skip setup');
+  // The one bottom button: primary 'Done' once every step is done, else a quiet 'Skip for now'.
+  const doneButton = states => (states.every(s => s === 'done') ? { label: 'Done', primary: true } : { label: 'Skip for now', primary: false });
 
-  const api = { codexStep, modelsStep, createLevelGate, doneLabel };
+  // Recheck only helps when the Codex step failed or is signed out, never under a step that is fine or busy.
+  const showRecheck = status => codexStep(status) === 'problem';
+
+  const api = { codexStep, modelsStep, createLevelGate, doneButton, showRecheck };
   globalThis.OnboardingSteps = api;
   if (typeof module !== 'undefined') module.exports = api;
 })();

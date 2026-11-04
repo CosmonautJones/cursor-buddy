@@ -3,7 +3,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { createStore, createHistory, DEFAULTS } = require('../src/settings');
+const { createStore, createHistory, snapshotHistory, DEFAULTS } = require('../src/settings');
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'buddy-'));
 const read = (dir, f) => JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
@@ -144,4 +144,25 @@ test('brains: Talk stays `model`; think and agent tier models default to automat
   assert.strictEqual(DEFAULTS.thinkDeeper, true);
   assert.strictEqual(normalize({ thinkDeeper: 0 }).thinkDeeper, false);
   assert.strictEqual(normalize({ model: 'gpt-6.1-sol' }).model, 'gpt-6.1-sol'); // no migration
+});
+
+test('sounds: on by default, stored as a boolean', () => {
+  const { normalize } = createStore(tmp());
+  assert.strictEqual(DEFAULTS.sounds, true);
+  assert.strictEqual(normalize({ sounds: 0 }).sounds, false);
+  assert.strictEqual(normalize({}).sounds, true);
+});
+
+test('snapshotHistory: three short synthetic exchanges (one act loop), oldest first', () => {
+  const now = Date.parse('2026-11-04T12:00:00Z');
+  const h = snapshotHistory(now);
+  const { foldHistory } = require('../src/panel/view');
+  assert.strictEqual(foldHistory(h).length, 3);
+  assert.ok(h.some(x => x.user.startsWith('(continuing) ')));
+  for (const x of h) {
+    assert.ok(x.user && x.assistant && x.user.length < 60 && x.assistant.length < 80);
+    assert.ok(Date.parse(x.at) < now);
+  }
+  assert.deepStrictEqual(h.map(x => x.at), h.map(x => x.at).slice().sort());
+  assert.deepStrictEqual(snapshotHistory(now), h); // deterministic for a given clock
 });

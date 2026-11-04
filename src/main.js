@@ -9,9 +9,9 @@ const { spawn, execFile } = require('node:child_process');
 const { uIOhook, UiohookKey } = require('uiohook-napi');
 const { CodexBrain, backoffMs } = require('./codex');
 const { pick, routeTurn } = require('./brains');
-const { hintFor, micHint, turnFailureHint, usageLine, panelBounds } = require('./status');
+const { hintFor, micHint, turnFailureHint, usageLine, panelBounds, trayStatus, windowMaterial } = require('./status');
 const { SYSTEM_PROMPT, buildUserText, StreamParser, cleanSpeech, TARGETS, recallText, SUMMARIZE_HINT, REPLY_HINT } = require('./prompt');
-const { createStore, createHistory } = require('./settings');
+const { createStore, createHistory, snapshotHistory } = require('./settings');
 const { createHotkey } = require('./hotkey');
 const { pathLength, inkThumbnail } = require('./ink');
 const { actionPoint, actionLabel, classifyReply, createActLoop, actGoalText, planGoalText, lineCount } = require('./actions');
@@ -120,13 +120,20 @@ function updateOverlayBounds() {
 
 // Control panel: frameless, next to the tray icon, hides on blur. Window backgrounds match tokens.css --bg.
 const PANEL_W = 400, PANEL_H = 640;
-const windowBg = () => (nativeTheme.shouldUseDarkColors ? '#141414' : '#F7F7F7');
+const windowBg = () => (nativeTheme.shouldUseDarkColors ? '#141414' : '#F2F2F2');
+// The panel sits on mica where Windows 11 has it (the page then makes --bg translucent), else on the solid
+// background. Onboarding, a framed window, keeps the solid background (SPEC §9.4 as built).
+const MATERIAL = windowMaterial(process.platform, os.release(), SNAPSHOT);
+const materialOptions = () => (MATERIAL === 'none' ? { backgroundColor: windowBg() } : { backgroundMaterial: MATERIAL, backgroundColor: '#00000000' });
+const sendMaterial = win => win.webContents.on('did-finish-load', () => win.webContents.send('material', MATERIAL !== 'none'));
 let panelHiddenAt = 0, pickingFolder = false;
 function createPanel() {
   panel = new BrowserWindow({
     width: PANEL_W, height: PANEL_H, frame: false, resizable: false, skipTaskbar: true, show: false, alwaysOnTop: true,
-    backgroundColor: windowBg(), webPreferences: { preload: path.join(__dirname, 'preload.js') },
+    ...materialOptions(), webPreferences: { preload: path.join(__dirname, 'preload.js') },
   });
+  log(`panel material: ${MATERIAL} (${os.release()})`);
+  sendMaterial(panel);
   panelLoaded = new Promise(r => panel.webContents.once('did-finish-load', r));
   panel.loadURL('app://buddy/src/panel/panel.html');
   logConsole(panel, 'panel');
@@ -1131,6 +1138,7 @@ function onAgentUpdate(u) {
     if (u.status !== 'cancelled' || u.startedAt) agentHandoff(u);
   }
   broadcast('agents', agents.list());
+  if (agents.list().filter(t => t.status === 'running').length !== trayRunning) refreshTray(); // the header counts them
   pushState();
   if (u.status === 'running' && mode === 'idle' && !listening && Date.now() - agentCaptionAt >= AGENT_CAPTION_MS) {
     agentCaptionAt = Date.now();
@@ -1484,7 +1492,7 @@ function voiceLevel(level) {
 }
 
 // ---------- tray ----------
-let trayLevel = null;
+let trayLevel = null, trayRunning = 0;
 function refreshTray() {
   if (!tray) return;
   const settings = store.get(), keyLabel = HOTKEY_LABELS[settings.hotkey];
@@ -1496,8 +1504,9 @@ function refreshTray() {
   }
   const where = `${LEVEL_NAMES[settings.access]} · ${modeFor(settings.mode).name} mode`;
   tray.setToolTip(allReady ? `Cursor Buddy: hold ${keyLabel} and talk (${where})` : `Cursor Buddy: ${hint}`);
+  trayRunning = agents ? agents.list().filter(t => t.status === 'running').length : 0;
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: allReady ? `Cursor Buddy · hold ${keyLabel} and talk` : `Cursor Buddy · ${hint}`, enabled: false },
+    { label: `Cursor Buddy · ${trayStatus(status, trayRunning)}`, enabled: false },
     { type: 'separator' },
     { label: 'Access level', submenu: LEVELS.map(l => ({ label: LEVEL_NAMES[l], type: 'radio', checked: settings.access === l, click: () => setAccess(l, 'tray') })) },
     { label: 'Mode', submenu: MODE_IDS.map(m => ({ label: MODES[m].name, type: 'radio', checked: settings.mode === m, click: () => setBuddyMode(m, 'tray') })) },
@@ -1505,8 +1514,10 @@ function refreshTray() {
     { label: 'Tasks…', click: () => showPanel('tasks') },
     { label: 'Insights…', click: () => showPanel('insights') },
     { label: 'Settings…', click: () => showPanel('settings') },
+    { type: 'separator' },
     { label: 'Setup…', click: () => openOnboarding() },
     { label: 'Open log', click: () => shell.openPath(logFile) },
+    { type: 'separator' },
     { label: 'Quit', click: () => app.quit() },
   ]));
 }
@@ -1598,11 +1609,11 @@ async function snapshotPanel(tab) {
 const SNAPSHOTS = [['onboarding', async () => {
   const win = openOnboarding();
   await win.loaded;
-  log(`snapshot onboarding codex step: ${await win.webContents.executeJavaScript("document.querySelector('#step-codex .icon').className + ' | ' + document.getElementById('codex-detail').textContent")}`);
+  log(`snapshot onboarding codex step: ${await win.webContents.executeJavaScript("document.querySelector('#step-codex .glyph').className + ' | ' + document.getElementById('codex-detail').textContent")}`);
   return win;
 }], ...PANEL_TABS.map(t => [`panel-${t}`, () => snapshotPanel(t)]),
   ['panel-settings-end', async () => { await snapshotPanel('settings'); await panel.webContents.executeJavaScript("document.getElementById('tab-settings').scrollTop = 1e6"); return panel; }],
-  ...(process.env.BUDDY_SNAPSHOT_AGENTS ? [['panel-tasks-end', async () => { await snapshotPanel('tasks'); await panel.webContents.executeJavaScript("document.getElementById('agent-tasks').scrollTop = 1e6"); return panel; }]] : [])];
+  ...(process.env.BUDDY_SNAPSHOT_AGENTS ? [['panel-tasks-end', async () => { await snapshotPanel('tasks'); await panel.webContents.executeJavaScript("document.getElementById('tab-tasks').scrollTop = 1e6"); return panel; }]] : [])];
 async function preparePanelSnapshot() {
   await panelLoaded;
   await refreshUsage().catch(() => {});
@@ -1649,6 +1660,14 @@ function snapshotEventsDir() {
   log(`snapshot events dir: ${dir}`);
   return dir;
 }
+// Snapshots never show the real conversation: a temp dir holding the synthetic snapshotHistory.
+function snapshotHistoryDir() {
+  if (!SNAPSHOT) return null;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'buddy-snapshot-history-'));
+  fs.writeFileSync(path.join(dir, 'history.json'), JSON.stringify(snapshotHistory()));
+  log(`snapshot history dir: ${dir}`);
+  return dir;
+}
 let snapshotStarted = false;
 const settled = () => ['ready', 'not-installed', 'signed-out', 'error'].includes(status.codex) && ['ready', 'error'].includes(status.stt) && ['ready', 'error'].includes(status.tts);
 async function maybeSnapshot(force) {
@@ -1670,7 +1689,7 @@ async function maybeSnapshot(force) {
 // ---------- boot ----------
 if (primary) app.whenReady().then(async () => {
   store = createStore(app.getPath('userData'));
-  history = createHistory(app.getPath('userData'));
+  history = createHistory(snapshotHistoryDir() || app.getPath('userData'));
   const settings = store.get();
   eventLog = createEventLog(snapshotEventsDir() || path.join(app.getPath('userData'), 'events'));
   lastAccess = settings.access; lastMode = settings.mode;

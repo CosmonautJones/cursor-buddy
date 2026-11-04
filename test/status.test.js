@@ -57,3 +57,27 @@ test('panelBounds: above a bottom tray, clamped to the work area', () => {
   assert.deepStrictEqual(panelBounds({ x: 900, y: 0, width: 24, height: 24 }, { x: 0, y: 30, width: 1920, height: 1050 }, 380, 600), { x: 722, y: 38, width: 380, height: 600 });
   assert.deepStrictEqual(panelBounds({ x: 0, y: 0, width: 0, height: 0 }, area, 380, 600), { x: 1532, y: 432, width: 380, height: 600 });
 });
+
+const { trayStatus, windowMaterial } = require('../src/status');
+
+test('trayStatus: a short sentence-case header word', () => {
+  assert.strictEqual(trayStatus(ready), 'Ready');
+  assert.strictEqual(trayStatus(ready, 1), '1 agent running');
+  assert.strictEqual(trayStatus(ready, 2), '2 agents running');
+  assert.strictEqual(trayStatus({ ...ready, codex: 'signed-out' }, 2), 'Signed out'); // problems win
+  assert.strictEqual(trayStatus({ ...ready, codex: 'not-installed' }), 'Codex not installed');
+  assert.strictEqual(trayStatus({ ...ready, codex: 'error' }), 'Codex error');
+  assert.strictEqual(trayStatus({ ...ready, codex: 'starting' }), 'Starting…');
+  assert.strictEqual(trayStatus({ ...ready, stt: 'downloading' }), 'Warming up…');
+  assert.strictEqual(trayStatus({ ...ready, tts: 'error' }), 'Speech model failed');
+});
+
+test('windowMaterial: mica on Windows 11 22H2+ outside snapshots, else none', () => {
+  assert.strictEqual(windowMaterial('win32', '10.0.26300', false), 'mica');
+  assert.strictEqual(windowMaterial('win32', '10.0.22621', false), 'mica');
+  assert.strictEqual(windowMaterial('win32', '10.0.22000', false), 'none'); // Windows 11 21H2
+  assert.strictEqual(windowMaterial('win32', '10.0.19045', false), 'none'); // Windows 10
+  assert.strictEqual(windowMaterial('win32', '10.0.26300', true), 'none'); // --snapshot shows the solid fallback
+  assert.strictEqual(windowMaterial('linux', '6.8.0', false), 'none');
+  assert.strictEqual(windowMaterial('win32', '', false), 'none');
+});

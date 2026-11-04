@@ -59,4 +59,26 @@ function panelBounds(tray, area, width, height) {
   return { x, y, width, height };
 }
 
-module.exports = { hintFor, micHint, turnFailureHint, usageLine, panelBounds };
+// The tray menu's disabled header after 'Cursor Buddy · ': a word or two, sentence case.
+function trayStatus(status, runningAgents = 0) {
+  const c = status.codex;
+  if (c === 'not-installed') return 'Codex not installed';
+  if (c === 'signed-out') return 'Signed out';
+  if (c === 'error') return 'Codex error';
+  if (status.stt === 'error' || status.tts === 'error') return 'Speech model failed';
+  if (c === 'starting') return 'Starting…';
+  if (c === 'restarting') return 'Reconnecting…';
+  if (status.stt !== 'ready' || status.tts !== 'ready') return 'Warming up…';
+  if (runningAgents > 0) return `${runningAgents} agent${runningAgents === 1 ? '' : 's'} running`;
+  return 'Ready';
+}
+
+// The system material behind the panel: mica on Windows 11 22H2 (build 22621) and later, never in --snapshot
+// (capturePage only sees web contents, so snapshots show the solid fallback). Acrylic was tried first: on the
+// frameless panel it drew nothing at all, not even the page (SPEC §9.4 as built).
+function windowMaterial(platform, release, snapshot) {
+  const build = Number(String(release || '').split('.')[2]) || 0;
+  return platform === 'win32' && build >= 22621 && !snapshot ? 'mica' : 'none';
+}
+
+module.exports = { hintFor, micHint, turnFailureHint, usageLine, panelBounds, trayStatus, windowMaterial };
