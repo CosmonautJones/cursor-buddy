@@ -158,3 +158,21 @@ test('sanitizeEvent: correction and learn events are enums and counts only', () 
   assert.deepStrictEqual(sanitizeEvent('learn', { what: 'rule', op: 'add', by: 'voice', count: 2.4, text: 'Always explain shortcuts.' }), { what: 'rule', op: 'add', by: 'voice', count: 2 });
   assert.deepStrictEqual(sanitizeEvent('correction', { app: 'Report.docx - Word' }), {});
 });
+
+test('redactLog drops the log lines that echo what Buddy learned (SPEC §11.10)', () => {
+  const out = redactLog([
+    '[2026-11-05T02:00:00.000Z] learned: rule added (everywhere): Always explain shortcuts.',
+    '[2026-11-05T02:00:01.000Z] learned: lesson added (quiet, winword): "save as pdf" not "click Save As", wanted "click Export"',
+    '[2026-11-05T02:00:02.000Z] learned: recipe run 3 (winword, 3 steps): save as pdf',
+    '[2026-11-05T02:00:03.000Z] correction: phrase',
+    '[2026-11-05T02:00:04.000Z] learned shots pruned: 1 with a lesson, 0 orphaned',
+  ].join('\n'));
+  assert.doesNotMatch(out, /shortcuts|save as pdf|Export/);
+  assert.match(out, /correction: phrase/);
+  assert.match(out, /learned shots pruned/);
+});
+
+test('sanitizeEvent keeps the learning events enum-only', () => {
+  assert.deepStrictEqual(sanitizeEvent('correction', { signal: 'phrase', app: 'winword', committed: true, text: 'no, the blue one' }), { signal: 'phrase', app: 'winword', committed: true });
+  assert.deepStrictEqual(sanitizeEvent('learn', { what: 'recipe', op: 'promote', by: 'auto', goal: 'save as pdf' }), { what: 'recipe', op: 'promote', by: 'auto' });
+});

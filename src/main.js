@@ -27,9 +27,9 @@ const vault = require('./vault');
 const { createEventLog, categorize, redactLog, localDate } = require('./events');
 const { aggregate, weeklyRollup, sampleEvents } = require('./insights');
 const { zip } = require('./zip');
-const { drawingCommand, reminderIntent, cancelReminderIntent, reminderSpeech, reminderLine, clipboardIntent, summarizeIntent, replyIntent, recallIntent } = require('./intents');
+const { drawingCommand, reminderIntent, cancelReminderIntent, reminderSpeech, reminderLine, clipboardIntent, summarizeIntent, replyIntent, recallIntent, ruleIntent, correctionIntent, reaskIntent } = require('./intents');
 const { createReminders } = require('./reminders');
-const { createLearned, pickLearned, learnedBlock, appFrom } = require('./learned');
+const { createLearned, pickLearned, learnedBlock, appFrom, promote, mergeTarget, recipeFrom, recipeUpdate, shotsToPrune } = require('./learned');
 
 const ROOT = path.join(__dirname, '..');
 const SELFTEST = process.argv.includes('--selftest');
@@ -463,6 +463,7 @@ ipcMain.on('transcript', async (_e, { text, ms, error, micError, turn }) => {
   if (error) log(`stt: ${error}`);
   if (micError) { listening = false; clearTimeout(takeOverTimer); if (ducked) { ducked = false; toEngine('unduck'); } setInk(false); toOverlays('ink-clear'); unholdMarks(); return showHint(micHint(micError) || HINTS.noMic, 2500, true); }
   if (turn !== turnSeq) return; // a recording from before the latest press
+  let movedOn = false; // the user went past a proposed action: that is the correction already
   if (!text) { toOverlays('ink-clear'); unholdMarks(); return mode === 'thinking' ? showHint(error ? HINTS.waking : HINTS.missed, 2500, !!error) : null; }
   log(`heard (${ms}ms): ${text}`);
   voiceStat = { turn, transcriptMs: ms, start: releasedAt || Date.now() - (ms || 0), category: categorize(text) };
@@ -488,7 +489,10 @@ ipcMain.on('transcript', async (_e, { text, ms, error, micError, turn }) => {
     if (reply === 'approve' && !early) return approveAction('voice');
     track('action', { outcome: 'rejected', by: reply === 'reject' ? 'voice' : 'moved-on', kind: act.action.kind, risky: !!act.action.risk?.risky, access: store.get().access });
     const skip = reply === 'reject' && act.action.kind === 'task' && taskQueue.length; // "no" to one task of a batch: offer the next
-    act.dispatch('reject'); endAct();
+    const proposed = act.action, from = { ask: act.goal, wrong: proposed.label, app: (act.app || turnApp).key, screens: currentScreens, turn: lastAnswer?.turn };
+    act.dispatch('reject'); endAct(); loopTrouble('reject');
+    movedOn = reply !== 'reject';
+    if (proposed.kind !== 'level') noteCorrection(reply === 'reject' ? 'reject' : 'moved-on', from, reply === 'reject' ? correctionIntent(text)?.right || '' : text);
     if (skip) return offerNextTask('Okay, skipped.');
     taskQueue = [];
     if (reply === 'reject') return say(HINTS.cancelled);
@@ -504,6 +508,8 @@ ipcMain.on('transcript', async (_e, { text, ms, error, micError, turn }) => {
   if (newMode) { toOverlays('ink-clear'); setBuddyMode(newMode, 'voice'); return say(`${MODES[newMode].name} mode.`); }
   const fact = vault.rememberIntent(text);
   if (fact) { toOverlays('ink-clear'); return rememberFact(fact); }
+  const rule = learningOn() ? ruleIntent(text, turnApp.name) : null;
+  if (rule) { toOverlays('ink-clear'); return saveRule(rule); }
   if (cancelReminderIntent(text)) { toOverlays('ink-clear'); return cancelReminder(null, 'voice'); }
   const reminder = reminderIntent(text);
   if (reminder) { toOverlays('ink-clear'); return addReminder(reminder); }
@@ -515,7 +521,9 @@ ipcMain.on('transcript', async (_e, { text, ms, error, micError, turn }) => {
   if (lesson.active()) return teachTurn(text, screens, turn);
   const goal = teachIntent(text) || (modeFor(store.get().mode).lessonOnHowTo && isHowTo(text) ? text : null);
   if (goal) { log(`lesson start: ${goal}`); sessionCount('lessons'); track('feature', { name: 'lesson' }); return lessonEvent('start', { goal }, { said: text, screens, turn }); }
-  await runTurn(text, screens, turn, 'answer', await helperOpts(text));
+  const opts = await helperOpts(text);
+  const correction = learningOn() ? correctionSignal(text, movedOn) : null;
+  await runTurn(text, screens, turn, 'answer', correction ? { ...opts, correction } : opts);
 });
 
 // Everyday helpers that ride on a normal turn: the clipboard (read only when asked about), a reply draft, a
@@ -541,7 +549,7 @@ let captionHold = null; // {turn, ms}: this turn's captions stay up ms after it 
 // answer after talk said [DEEP]; it reuses the turn's number, stats and captions).
 async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
   currentScreens = screens;
-  let offered = false; // an action went to the engine, to be proposed when its segment plays
+  let offered = false, offeredLabel = ''; // an action went to the engine, to be proposed when its segment plays
   const settingsNow = store.get(), buddyMode = modeFor(settingsNow.mode);
   const role = opts.brain === 'think' ? 'think' : 'talk', use = brainFor(role, settingsNow);
   const canDeep = !opts.escalated && routeTurn({ mode, escalate: true, deepOn: deepOn(settingsNow) }) === 'think';
@@ -551,6 +559,8 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
   // on its loop's goal in the app the loop started in; an escalation rebuilds the same block but counts nothing.
   const acting = mode === 'act' || mode === 'act-plan', appNow = acting && act.active() ? act.app || turnApp : turnApp;
   const learnedRows = settingsNow.learning && learned ? pickLearned(learned.list(), { app: appNow.key, text: acting ? opts.goal ?? act.goal : text, mode }) : [];
+  const route = learnedRows.find(r => r.kind === 'recipe');
+  blockRoute = route ? { turn, id: route.id, trusted: route.status === 'trusted' } : null; // a loop this turn starts or continues used it
   const t0 = Date.now();
   captionHold = opts.captionHold ? { turn, ms: opts.captionHold } : null;
   if (!opts.escalated) beginTurnStat(turn, mode, voiceStat?.turn === turn ? { transcriptMs: voiceStat.transcriptMs, start: voiceStat.start, category: voiceStat.category } : {});
@@ -602,7 +612,7 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
         speech = `${speech} ${HINTS.folder}`.trim();
         openAgentCard();
       }
-      if (action) offered = true;
+      if (action) { offered = true; offeredLabel = action.label || ''; }
       drawn.push({ text: speech, point, marks });
       toEngine('speak', { text: speech, point, marks, turn, brain: role, ...(action && { action }) });
     }
@@ -641,6 +651,7 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
       act.dispatch(parser.done != null ? 'finish' : 'noAction');
       log(`act loop ${act.state} after ${act.steps.length} steps${parser.done ? `: ${parser.done}` : ''}`);
       const teaching = lesson.state === 'doing';
+      if (parser.done != null && !teaching) captureRoute();
       if (teaching) lessonEvent('actionDone'); // Buddy did the lesson step: check it next
       endAct();
       if (parser.done && !teaching) { toEngine('speak', { text: parser.done, point: null, marks: [], turn }); chimeTurn = turn; } // the wrap-up, then the done earcon
@@ -654,6 +665,11 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
     history.add({ user: mode === 'act' || mode === 'act-plan' ? `(continuing) ${opts.goal ?? act.goal}` : mode === 'review' || mode === 'recall' ? opts.said || `(${mode})` : text || `(${mode})`, assistant: cleanSpeech(r.text || ''), at: new Date().toISOString() });
     sessionTurn(history.recent(1)[0]);
     broadcast('history', history.list());
+    if (mode === 'answer' || acting) { // what a correction of this turn would point at (SPEC §11.4.2)
+      const said = firstSentences(cleanSpeech(r.text || ''), 1).slice(0, 100);
+      lastAnswer = { turn, ask: acting ? (opts.goal ?? act.goal) : text, said, did: offeredLabel, app: appNow.key, screens, at: Date.now() };
+      if (learningOn()) lessonAnswered(turn, appNow.key, offeredLabel || said);
+    }
   } catch (err) {
     log(`turn failed: ${err.message}`);
     const code = String(err.code || (typeof err.info === 'string' && err.info) || 'unknown');
@@ -762,6 +778,7 @@ ipcMain.on('speech-done', (_e, { turn } = {}) => {
   if (deepWait?.turn === turn && turn === turnSeq) { if (!deepWait.streaming && (mode === 'speaking' || mode === 'thinking')) setMode('deep'); return; }
   if (turnStat?.turn === turn && turnStat.ended) flushTurnStat();
   if (chimeTurn === turn) { chimeTurn = null; if (turn === turnSeq && !listening) earcon('done'); }
+  if (lastAnswer?.turn === turn) lastAnswer.at = Date.now(); // the correction window starts once it is said
   if (turn !== turnSeq) return;
   if (act.state === 'proposed') awaitApproval();
   if (['executing', 'settling', 'observing'].includes(act.state)) return; // Focus: the step already fired before its silent phrase ended
@@ -833,6 +850,9 @@ function proposeAction(a) {
   const fresh = act.state !== 'observing';
   if (!act.dispatch('propose', { action: a, goal: a.goal })) return log(`action not proposed (loop ${act.state}): ${a.label}`);
   if (fresh) act.app = turnApp; // a new loop: its act turns keep this app (SPEC §11.2)
+  if (fresh) Object.assign(act, { route: blockRoute?.turn === turnSeq ? blockRoute : null, troubled: false }); // the recipe its block held (SPEC §11.5)
+  else if (a.replanned || (act.plan && a.kind === 'plan')) loopTrouble('replan');
+  if (!act.route && !act.troubled && blockRoute?.turn === turnSeq) act.route = blockRoute;
   const level = store.get().access;
   const risk = META_KINDS.has(a.kind) ? { risky: false, why: '' } : riskOf(a, act.goal);
   const matches = !a.replanned && stepMatches(a.step, act.plan, act.lastStep);
@@ -859,6 +879,7 @@ function proposeAction(a) {
   shortcut('Escape', true, () => abortAct('esc', HINTS.stopped));
   actProposedAt = Date.now();
   if (unasked && level === 'auto' && kind !== 'task' && !a.batch && !escHintShown) { escHintShown = true; caption('buddy', HINTS.escStops, true); } // once per session
+  if (fresh && act.route?.trusted && !META_KINDS.has(kind)) caption('buddy', HINTS.knownRoute, true);
   if (!unasked && !flies) earcon('approval'); // a card or a pill by the buddy: it is asking now
   pushState();
   if (!flies) maybeFire();
@@ -992,6 +1013,8 @@ async function approveAction(by) {
     const again = /^failed/.test(act.steps.at(-1)?.result || ''); // a second failure in a row ends the loop
     if (refused || again || !RETRY_KINDS.has(a.kind)) {
       if (act.state === 'executing') { taskQueue = []; act.dispatch('abort'); endAct(); showHint(err.hint || HINTS.failed, 2500, true); }
+      loopTrouble('fail');
+      if (again) { noteCorrection('fail', { ask: act.goal, wrong: a.label, app: (act.app || turnApp).key, screens: currentScreens, turn: lastAnswer?.turn }); }
       return;
     }
     failed = String(err.message || 'error').replace(/\s+/g, ' ').slice(0, 60);
@@ -1039,6 +1062,7 @@ function abortAct(why, hint) {
   taskQueue = []; // Esc and every other stop end a Dev mode batch too
   if (act.dispatch('abort')) {
     log(`act loop aborted from ${was}: ${why}`);
+    loopTrouble('stop');
     const asked = (was === 'proposed' || was === 'awaiting') && a?.decision === 'ask';
     if (a && a.kind !== 'level') track('action', { outcome: asked ? 'rejected' : 'stopped', by: ABORT_BY[why] || 'other', kind: a.kind, risky: !!a.risk?.risky, access: store.get().access });
   }
@@ -1054,6 +1078,138 @@ function abortAct(why, hint) {
 function say(text) {
   toEngine('speak', { text, point: null, marks: [], turn: turnSeq });
   toEngine('speak-end', { turn: turnSeq });
+}
+
+// ---------- learning (SPEC §11.4, §11.5) ----------
+// lastAnswer: the latest answer or act turn as a correction sees it: its question (an act loop's goal), first
+// sentence, action label, app and screens; at: when it finished being said. pendingLesson: a correction waiting to
+// be committed once the next turn in its app has finished and 60 s passed with no other correction. blockRoute: the
+// recipe in the latest turn's learned block. Only labels, goals and the user's own words are stored.
+const CORRECTION_MS = 90_000, COMMIT_MS = 60_000, SHOT_WIDTH = 1280;
+let lastAnswer = null, pendingLesson = null, blockRoute = null;
+const learningOn = () => !!(learned && store.get().learning);
+const shotsDir = () => path.join(app.getPath('userData'), 'learned-shots');
+
+// "from now on ...": stored here or everywhere, answered locally (no model call).
+function saveRule(r) {
+  if (vault.looksSecret(r.text)) { log('learned rule refused (secret)'); return say("I won't store that, it looks like a secret."); }
+  const where = r.here ? turnApp.key : '';
+  const same = learned.list().find(x => x.kind === 'rule' && x.app === where && x.text.toLowerCase() === r.text.toLowerCase());
+  const row = same || learned.add({ kind: 'rule', app: where, text: r.text });
+  if (!row) return say(HINTS.missed);
+  if (!same) track('learn', { what: 'rule', op: 'add', by: 'voice' });
+  log(`learned: rule ${same ? 'again' : 'added'} (${where || 'everywhere'}): ${row.text}`);
+  say(/\b(?:ask|asking|confirm|confirming|check|checking)\b/i.test(row.text) ? `${HINTS.ruleSaved} ${HINTS.ruleRisky}` : HINTS.ruleSaved);
+}
+
+// A spoken correction of the previous answer (within 90 s) or a re-ask of it (within 120 s): the CORRECTION hint for
+// this turn, or null. Only the phrase builds a lesson; a re-ask is an event only.
+function correctionSignal(text, noted = false) {
+  const prev = lastAnswer, now = Date.now();
+  if (!prev?.ask) return null;
+  const said = now - prev.at <= CORRECTION_MS ? correctionIntent(text) : null;
+  if (said) { if (!noted) noteCorrection('phrase', { ask: prev.ask, wrong: prev.did || prev.said, app: prev.app, screens: prev.screens, turn: prev.turn }, said.right); }
+  else if (reaskIntent(text, { text: prev.ask, at: prev.at }, now)) { log('correction: reask'); track('correction', { signal: 'reask', app: prev.app, committed: false }); }
+  else return null;
+  return { said: prev.said, did: prev.did };
+}
+
+// from: the corrected turn {ask, wrong, app, screens, turn}. A second correction of the answer that followed the
+// pending one replaces its wrong; a correction of anything else commits the pending one first.
+function noteCorrection(signal, from, right = '') {
+  if (!learningOn() || !from?.ask || !from.wrong) return;
+  const p = pendingLesson;
+  if (p && p.answered && from.turn !== p.answerTurn) commitLesson('next');
+  else if (p) {
+    log(`correction: ${signal} (replaces the pending lesson's wrong)`);
+    track('correction', { signal: p.signal, app: p.app, committed: false });
+    clearTimeout(p.timer);
+    Object.assign(p, { signal, wrong: from.wrong, answered: false, fill: '', ...(right && { right: String(right).slice(0, 100) }) });
+    return;
+  }
+  log(`correction: ${signal}`);
+  const shots = from.screens || [];
+  pendingLesson = { signal, app: from.app || '', ask: from.ask, wrong: from.wrong, right: String(right || '').slice(0, 100), shot: store.get().learnShots ? shots.find(x => x.hasCursor) || shots[0] || null : null, answered: false, fill: '', timer: null };
+}
+
+// The next turn in the pending lesson's app finished: its label (or first sentence) fills an empty right.
+function lessonAnswered(turn, key, fill) {
+  const p = pendingLesson;
+  if (!p || p.answered || (p.app && key !== p.app)) return;
+  Object.assign(p, { answered: true, answerTurn: turn, fill });
+  p.timer = setTimeout(() => commitLesson('quiet'), COMMIT_MS);
+}
+
+// why: quiet (60 s with no other correction), next (a correction of something else), session or quit (as it is).
+function commitLesson(why) {
+  const p = pendingLesson; pendingLesson = null;
+  if (!p) return;
+  clearTimeout(p.timer);
+  if (!learningOn()) return;
+  const right = p.right || (p.fill && p.fill.toLowerCase() !== p.wrong.toLowerCase() ? p.fill : '');
+  const lessonRow = { kind: 'lesson', app: p.app, ask: p.ask, wrong: p.wrong, right };
+  const twin = mergeTarget(learned.list(), lessonRow);
+  let row = twin ? learned.update(twin.id, { hits: twin.hits + 1, ...(right && { right }) }) : learned.add(lessonRow);
+  if (!row) return;
+  if (!twin && p.shot && store.get().learnShots) row = keepShot(row, p.shot) || row;
+  track('learn', { what: 'lesson', op: twin ? 'merge' : 'add', by: 'auto' });
+  track('correction', { signal: p.signal, app: p.app, committed: true });
+  log(`learned: lesson ${twin ? 'merged' : 'added'} (${why}, ${row.app || 'everywhere'}): "${row.ask}" not "${row.wrong}"${row.right ? `, wanted "${row.right}"` : ''}`);
+  if (why !== 'quit' && mode === 'idle' && !listening) { caption('buddy', HINTS.noted); earcon('done'); } // caption only, no speech
+}
+
+// The corrected turn's screen (the display under the cursor) as <id>.jpg, at most 1280 px wide, inside userData.
+function keepShot(row, shot) {
+  try {
+    let img = shot.image || nativeImage.createFromDataURL(shot.url);
+    if (img.getSize().width > SHOT_WIDTH) img = img.resize({ width: SHOT_WIDTH });
+    fs.mkdirSync(shotsDir(), { recursive: true });
+    fs.writeFileSync(path.join(shotsDir(), `${row.id}.jpg`), img.toJPEG(80));
+    const r = learned.update(row.id, { shot: `${row.id}.jpg` });
+    pruneShots();
+    return r;
+  } catch (err) { log(`learned shot not kept: ${err.message}`); return null; }
+}
+
+// Shots past 30 days, beyond the newest 30 or with no lesson go (all: every one, when learnShots is turned off).
+// A lesson that lets go of its shot keeps its text.
+function pruneShots(all = false) {
+  if (!learned || SNAPSHOT) return;
+  let names = [];
+  try { names = fs.readdirSync(shotsDir()); } catch { return; }
+  const files = names.map(name => { try { return { name, at: fs.statSync(path.join(shotsDir(), name)).mtimeMs }; } catch { return null; } }).filter(Boolean);
+  const lessons = learned.list().filter(r => r.kind === 'lesson' && r.shot);
+  const p = all ? { orphans: names, lessons: lessons.map(r => r.id) } : shotsToPrune(files, lessons);
+  for (const id of p.lessons) learned.update(id, { shot: '' }); // update deletes the file
+  for (const n of p.orphans) try { fs.unlinkSync(path.join(shotsDir(), n)); } catch {}
+  if (p.orphans.length || p.lessons.length) log(`learned shots pruned: ${p.lessons.length} with a lesson, ${p.orphans.length} orphaned`);
+}
+
+// A loop that went wrong (reject, stop, failure, re-plan) is no recipe run, and a recipe it used is demoted once.
+function loopTrouble(why) {
+  if (act.troubled) return;
+  act.troubled = true;
+  const r = act.route && learningOn() ? learned.list().find(x => x.id === act.route.id) : null;
+  act.route = null;
+  if (!r) return;
+  const next = promote(r, 'fail');
+  if (next) learned.update(r.id, { fails: next.fails, clean: next.clean, status: next.status });
+  else learned.forget(r.id);
+  track('learn', { what: 'recipe', op: next ? 'demote' : 'forget', by: 'auto' });
+  log(`learned: recipe ${next ? 'demoted' : 'dropped'} (${why}): ${r.goal}`);
+}
+
+// A clean finished loop in a known app: a new draft recipe, or a run of the one like it (trusted from 3 clean runs).
+function captureRoute() {
+  const where = act.app || turnApp;
+  const run = learningOn() && where.key ? recipeFrom({ goal: act.goal, steps: act.steps, finished: act.state === 'done', troubled: !!act.troubled }) : null;
+  if (!run) return;
+  const u = recipeUpdate(learned.list(), where.key, run);
+  const r = u.add ? learned.add(u.add) : learned.update(u.id, u.patch);
+  if (!r) return;
+  track('learn', { what: 'recipe', op: u.add ? 'add' : 'promote', by: 'auto' });
+  log(`learned: recipe ${u.add ? 'added' : `run ${r.clean}`} (${where.key}, ${r.steps.length} steps): ${r.goal}`);
+  if (u.trusted) caption('buddy', `Learned: ${r.goal} in ${where.name || r.app}.`, true); // the done earcon follows the wrap-up
 }
 
 // ---------- teach mode ----------
@@ -1403,6 +1559,7 @@ function sessionExtraLines() {
 // One text-only Codex call summarises the session; a deterministic summary from counts if it fails.
 async function endSession(why, budgetMs = SUMMARY_MS) {
   clearTimeout(sessionTimer);
+  if (why !== 'idle' || !(mode !== 'idle' || listening || act.active())) commitLesson(why === 'quit' ? 'quit' : 'session'); // as it is
   if (why === 'idle' && buddySession && (mode !== 'idle' || listening || act.active())) { sessionTimer = setTimeout(() => endSession('idle'), 60_000); return; }
   const s = buddySession; buddySession = null;
   try {
@@ -1606,6 +1763,8 @@ function onSettingsChange(keys, s) {
   }
   if (has('voice') || has('speed')) toEngine('settings', { voice: s.voice, speed: s.speed });
   if (has('hotkey')) ptt.setCombo(s.hotkey);
+  if (has('learning') && !s.learning && pendingLesson) { clearTimeout(pendingLesson.timer); pendingLesson = null; } // off: nothing is captured
+  if (has('learnShots') && !s.learnShots) pruneShots(true);
   if (has('access')) {
     audit('level', { from: lastAccess, to: s.access, by: changeBy || 'panel' });
     lastAccess = s.access;
@@ -1906,6 +2065,7 @@ if (primary) app.whenReady().then(async () => {
   agents.on('line', (t, line) => log(`agent ${t.id} | ${line.length > 400 ? `${line.slice(0, 400)}…` : line}`));
   reminders = createReminders(SNAPSHOT ? null : path.join(app.getPath('userData'), 'reminders.json'));
   learned = createLearned(SNAPSHOT ? null : path.join(app.getPath('userData'), 'learned.json'));
+  if (!SELFTEST) pruneShots(); // at boot: old, extra and orphaned shots
   if (!SNAPSHOT && !SELFTEST) { setTimeout(fireReminders, 3000); setInterval(fireReminders, REMINDER_TICK_MS); } // the first tick fires what came due while Buddy was closed
   createEngine();
   if (SELFTEST) setTimeout(() => selftestFailed('timed out waiting for codex, stt and tts'), 180_000);
@@ -1939,6 +2099,7 @@ app.on('window-all-closed', e => e.preventDefault());
 // A session with turns leaves its summary in the vault first (at most QUIT_SUMMARY_MS, then the fallback).
 let sessionFlushed = false;
 app.on('before-quit', e => {
+  commitLesson('quit');
   if (!sessionFlushed && buddySession?.turns && vaultRoot) {
     e.preventDefault(); sessionFlushed = true;
     log('vault: writing the session summary before quitting');

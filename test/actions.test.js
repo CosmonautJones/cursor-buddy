@@ -115,7 +115,7 @@ test('act loop: a full multi-step run to done', () => {
   assert.ok(loop.dispatch('spoken')); assert.strictEqual(loop.state, 'awaiting');
   assert.ok(loop.dispatch('approve')); assert.strictEqual(loop.state, 'executing');
   assert.ok(loop.dispatch('executed', { result: 'done' })); assert.strictEqual(loop.state, 'settling');
-  assert.deepStrictEqual(loop.steps, [{ label: 'click Save', result: 'done' }]);
+  assert.deepStrictEqual(loop.steps, [{ label: 'click Save', result: 'done', kind: 'click' }]); // no coordinates
   assert.ok(loop.dispatch('settled')); assert.strictEqual(loop.state, 'observing');
   assert.ok(loop.dispatch('propose', { action: { ...click, label: 'type x' }, goal: 'ignored' }));
   assert.strictEqual(loop.goal, 'save it'); assert.strictEqual(loop.steps.length, 1); // a next step keeps the task
@@ -248,7 +248,7 @@ test('act loop: escalateNext is a flag main sets; a new loop clears it, the next
   loop.dispatch('propose', { action: { kind: 'click', label: 'Save' }, goal: 'g' });
   loop.escalateNext = true;
   loop.dispatch('spoken'); loop.dispatch('approve'); loop.dispatch('executed', { result: 'failed: helper error' }); loop.dispatch('settled');
-  assert.deepStrictEqual(loop.steps, [{ label: 'Save', result: 'failed: helper error' }]);
+  assert.deepStrictEqual(loop.steps, [{ label: 'Save', result: 'failed: helper error', kind: 'click' }]);
   loop.dispatch('propose', { action: { kind: 'click', label: 'Save' } }); // from observing: same loop
   assert.strictEqual(loop.escalateNext, true);
   loop.dispatch('abort');
@@ -273,4 +273,20 @@ test('fireAt: with no voice (Focus) it waits only for the flight', () => {
   assert.strictEqual(fireAt({ speechDoneAt: null, arrivedAt: 1000, voice: false }), 1400);
   assert.strictEqual(fireAt({ speechDoneAt: 5000, arrivedAt: 1000, voice: false }), 1400);
   assert.strictEqual(fireAt({ speechDoneAt: 5000, arrivedAt: null, voice: false }), null);
+});
+
+test('act loop steps keep kind, short typed text and keys, never coordinates or secrets (SPEC §11.5)', () => {
+  const loop = createActLoop({ maxSteps: 10 });
+  const step = a => { loop.dispatch('propose', { action: a, goal: 'g' }); loop.dispatch('spoken'); loop.dispatch('approve'); loop.dispatch('executed'); loop.dispatch('settled'); };
+  step({ kind: 'type', text: 'hello', label: "type 'hello'" });
+  step({ kind: 'type', text: 'y'.repeat(61), label: 'type long' });
+  step({ kind: 'type', text: 'password: hunter2hunter2', label: 'type pw' });
+  step({ kind: 'key', keys: 'ctrl+s', vks: [17, 83], label: 'press Ctrl+S' });
+  step({ kind: 'drag', x1: 1, y1: 2, x2: 3, y2: 4, label: 'drag it' });
+  assert.deepStrictEqual(loop.steps, [
+    { label: "type 'hello'", result: 'done', kind: 'type', text: 'hello' },
+    { label: 'type long', result: 'done', kind: 'type', text: '' },
+    { label: 'type pw', result: 'done', kind: 'type', text: '' },
+    { label: 'press Ctrl+S', result: 'done', kind: 'key', keys: 'ctrl+s' },
+    { label: 'drag it', result: 'done', kind: 'drag' }]);
 });

@@ -21,6 +21,10 @@ const HINTS = {
   copied: 'Copied to the clipboard.',
   nothingAgain: 'Nothing to show again yet.',
   nothingKeep: 'Nothing to keep yet.',
+  ruleSaved: 'Got it, from now on.', // Buddy learns you (SPEC §11)
+  ruleRisky: "I'll still check before anything risky.",
+  noted: 'Noted for next time.',
+  knownRoute: 'I know this one.',
 };
 
 // What the overlay says when the hotkey is pressed but a turn can't run; '' when ready.

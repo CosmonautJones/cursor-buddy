@@ -228,3 +228,86 @@ test('policy isolation: safety never reads what Buddy learned', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'policy.js'), 'utf8');
   assert.doesNotMatch(src, /learned/);
 });
+
+// ---------- capture (SPEC §11.4, §11.5) ----------
+const { mergeTarget, recipeFrom, recipeUpdate, shotsToPrune, SHOT_MAX } = require('../src/learned');
+const { createActLoop } = require('../src/actions');
+
+test('mergeTarget: a like question in the same app with the same wrong', () => {
+  const rows = [{ id: 'l1', kind: 'lesson', app: 'winword', ask: 'save this as a pdf', wrong: 'click Save As', right: '' },
+    { id: 'l2', kind: 'lesson', app: 'excel', ask: 'save this as a pdf', wrong: 'click Save As', right: '' }];
+  assert.strictEqual(mergeTarget(rows, { app: 'winword', ask: 'how do I save this as a PDF', wrong: 'Click save as' })?.id, 'l1');
+  assert.strictEqual(mergeTarget(rows, { app: 'winword', ask: 'save as pdf', wrong: 'click Export' }), undefined); // another wrong
+  assert.strictEqual(mergeTarget(rows, { app: 'chrome', ask: 'save this as a pdf', wrong: 'click Save As' }), undefined); // another app
+  assert.strictEqual(mergeTarget(rows, { app: 'winword', ask: 'print the page', wrong: 'click Save As' }), undefined); // another question
+});
+
+// Drives the real act loop by hand: propose -> spoken -> approve -> executed -> settled per step.
+function runLoop(actions, { results = [], end = 'finish' } = {}) {
+  const loop = createActLoop({ maxSteps: 20 });
+  actions.forEach((a, i) => {
+    loop.dispatch('propose', { action: a, goal: 'save this as a pdf' });
+    loop.dispatch('spoken'); loop.dispatch('approve');
+    loop.dispatch('executed', { result: results[i] || 'done' }); loop.dispatch('settled');
+  });
+  if (end === 'abort') loop.dispatch('abort'); else loop.dispatch(end);
+  return loop;
+}
+const C = (label, x = 10) => ({ kind: 'click', label, x, y: x, screen: 1 });
+
+test('recipeFrom: only a clean finished loop of 2-12 steps; no coordinates; typed secrets and long text dropped', () => {
+  const loop = runLoop([C('click File'), C('click Export', 40), { kind: 'type', text: 'report.pdf', label: "type 'report.pdf'" },
+    { kind: 'key', keys: 'ctrl+s', vks: [17, 83], label: 'press Ctrl+S' },
+    { kind: 'type', text: 'sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcd', label: "type 'sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ01234...'" },
+    { kind: 'type', text: 'x'.repeat(61), label: "type 'xxxx...'" }]);
+  const run = recipeFrom({ goal: loop.goal, steps: loop.steps, finished: loop.state === 'done', troubled: false });
+  assert.deepStrictEqual(run, { goal: 'save this as a pdf', steps: [
+    { kind: 'click', label: 'click File' }, { kind: 'click', label: 'click Export' }, { kind: 'type', label: "type 'report.pdf'", text: 'report.pdf' },
+    { kind: 'key', label: 'press Ctrl+S', keys: 'ctrl+s' }, { kind: 'type', label: 'type the text', text: '' }, { kind: 'type', label: 'type the text', text: '' }] });
+  assert.doesNotMatch(JSON.stringify(run), /"x"|"y"|sk-proj/);
+  const s = createLearned(null); // and the store keeps it as it is
+  assert.deepStrictEqual(s.add({ kind: 'recipe', app: 'winword', ...run, runs: 1, clean: 1, fails: 0, status: 'draft' }).steps, run.steps);
+  const clean = { goal: 'g', finished: true };
+  assert.strictEqual(recipeFrom({ ...clean, steps: runLoop([C('click File')]).steps }), null); // one step
+  assert.strictEqual(recipeFrom({ ...clean, steps: runLoop([C('click File'), C('click Export')], { results: ['done', 'failed: helper error'] }).steps }), null);
+  assert.strictEqual(recipeFrom({ ...clean, steps: runLoop([C('click File'), C('click Export')]).steps, troubled: true }), null); // rejected, stopped or re-planned
+  const stopped = runLoop([C('click File'), C('click Export')], { end: 'abort' });
+  assert.strictEqual(recipeFrom({ goal: 'g', steps: stopped.steps, finished: stopped.state === 'done' }), null);
+  assert.strictEqual(recipeFrom({ goal: 'g', steps: Array.from({ length: 13 }, (_, i) => ({ kind: 'click', label: `click ${i}`, result: 'done' })), finished: true }), null);
+  assert.strictEqual(recipeFrom({ goal: '', steps: runLoop([C('click File'), C('click Export')]).steps, finished: true }), null);
+});
+
+test('recipeUpdate: a new draft, then clean runs promote it to trusted; fails demote and finally drop it', () => {
+  const s = createLearned(null);
+  const run = { goal: 'save this as a pdf', steps: [{ kind: 'click', label: 'click File' }, { kind: 'click', label: 'click Export' }] };
+  const first = recipeUpdate(s.list(), 'winword', run);
+  assert.deepStrictEqual(first.add, { kind: 'recipe', app: 'winword', goal: 'save this as a pdf', steps: run.steps, runs: 1, clean: 1, fails: 0, status: 'draft' });
+  const id = s.add(first.add).id;
+  assert.ok(recipeUpdate(s.list(), 'excel', run).add); // another app: its own recipe
+  const run2 = { goal: 'save it as a PDF', steps: [...run.steps, { kind: 'click', label: 'click Create PDF' }] };
+  let u = recipeUpdate(s.list(), 'winword', run2);
+  assert.deepStrictEqual([u.id, u.patch.clean, u.patch.status, u.trusted, u.patch.steps.length], [id, 2, 'draft', false, 3]); // the latest steps
+  s.update(u.id, u.patch);
+  u = recipeUpdate(s.list(), 'winword', run2);
+  assert.deepStrictEqual([u.patch.clean, u.patch.runs, u.patch.status, u.trusted], [3, 3, 'trusted', true]);
+  s.update(u.id, u.patch);
+  assert.strictEqual(recipeUpdate(s.list(), 'winword', run2).trusted, false); // already trusted
+  assert.ok(recipeUpdate(s.list(), 'winword', { goal: 'print the report', steps: run.steps }).add); // not alike
+  let r = s.list().find(x => x.id === id);
+  r = promote(r, 'fail'); assert.deepStrictEqual([r.status, r.clean, r.fails], ['draft', 1, 1]);
+  r = promote(promote(r, 'fail'), 'fail');
+  assert.strictEqual(r, null); // 3 fails, more than its clean runs: dropped
+});
+
+test('shotsToPrune: orphans, past 30 days, beyond the newest 30, and lessons whose file is gone', () => {
+  const day = 86_400_000, now = 100 * day;
+  const lessons = Array.from({ length: 33 }, (_, i) => ({ id: `l${i}`, shot: `l${i}.jpg` }));
+  const files = lessons.slice(0, 32).map((r, i) => ({ name: r.shot, at: now - i * 1000 })); // l32 has no file
+  files[3].at = now - 31 * day; // too old
+  files.push({ name: 'stray.jpg', at: now }, { name: 'lzz.jpg', at: now });
+  const p = shotsToPrune(files, lessons, now);
+  assert.deepStrictEqual(p.orphans, ['stray.jpg', 'lzz.jpg']);
+  assert.deepStrictEqual(p.lessons.sort(), ['l3', 'l31', 'l32']); // l3 too old (and the oldest), l31 beyond the newest 30, l32 has no file
+  assert.strictEqual(SHOT_MAX, 30);
+  assert.deepStrictEqual(shotsToPrune([], [], now), { orphans: [], lessons: [] });
+});

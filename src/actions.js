@@ -1,4 +1,5 @@
 // Computer use: key parsing, coordinate mapping, labels, spoken replies and the act loop. Pure, unit tested.
+const { looksSecret } = require('./vault');
 
 // Virtual-key codes for the names the prompt allows in [KEY:...].
 const VK = {
@@ -120,6 +121,14 @@ function classifyReply(text) {
 // escalateNext: main sets it after a failed or re-planned step so the next MODE: act turn goes to the thinker; a new
 // loop clears it.
 const META = new Set(['plan', 'level']);
+// An executed step as act.steps keeps it (SPEC §11.5): its label, result and kind; typed text only for a type step
+// of at most 60 chars that doesn't look secret ('' otherwise), and a key step's keys. Never its coordinates.
+function stepEntry(action, result) {
+  const s = { label: action?.label || '', result, kind: action?.kind || '' };
+  if (action?.kind === 'type') s.text = typeof action.text === 'string' && action.text.length <= 60 && !looksSecret(action.text) ? action.text : '';
+  if (action?.kind === 'key') s.keys = String(action.keys || '');
+  return s;
+}
 const TERMINAL = new Set(['idle', 'done', 'aborted', 'capped']);
 const MOVES = {
   propose: ['idle', 'done', 'aborted', 'capped', 'observing'],
@@ -145,7 +154,7 @@ function createActLoop({ maxSteps = 10 } = {}) {
         case 'executed':
           if (action?.kind === 'plan') { plan = { title: action.title, steps: action.steps.slice() }; lastStep = 0; }
           else if (!META.has(action?.kind)) {
-            steps.push({ label: action?.label || '', result: data.result || 'done' });
+            steps.push(stepEntry(action, data.result || 'done'));
             if (action?.step?.n) lastStep = action.step.n;
           }
           action = null; state = steps.length >= maxSteps ? 'capped' : 'settling'; break;

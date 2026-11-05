@@ -127,3 +127,55 @@ test('drawingCommand: "again" only replays a drawing of the latest answer, "next
   assert.strictEqual(I.drawingCommand('keep it', { lesson: true }), 'keep');
   assert.strictEqual(I.drawingCommand('where is the save button'), null);
 });
+
+// ---------- Buddy learns you (SPEC §11.4) ----------
+const { classifyReply } = require('../src/actions');
+
+test('ruleIntent: a rule said outright, with its lead kept, here or everywhere', () => {
+  const yes = ['from now on keep answers short', 'From now on, explain every shortcut.', 'next time ask before closing my tabs',
+    'always explain shortcuts', 'Always use metric units', 'never use the ribbon in Word, use shortcuts', 'Never read the whole page out loud',
+    'stop drawing so much', 'Stop explaining the basics to me', 'I prefer shorter answers', 'I like it when you draw arrows',
+    'Hey Buddy, from now on talk a bit slower', "I'd prefer bullet points"];
+  for (const t of yes) assert.ok(I.ruleIntent(t), t);
+  assert.deepStrictEqual(I.ruleIntent('always explain shortcuts'), { text: 'Always explain shortcuts.', here: false });
+  assert.deepStrictEqual(I.ruleIntent('Hey buddy, from now on keep it short.'), { text: 'From now on keep it short.', here: false });
+  assert.deepStrictEqual(I.ruleIntent('never use the ribbon in Word, use shortcuts', 'Word'), { text: 'Never use the ribbon in Word, use shortcuts.', here: true });
+  assert.strictEqual(I.ruleIntent('always use tabs in VS Code', 'VS Code').here, true);
+  assert.strictEqual(I.ruleIntent('always use tabs', 'VS Code').here, false);
+  assert.strictEqual(I.ruleIntent('never use the ribbon in Word', 'Excel').here, false);
+  const no = ['never mind', 'nevermind', 'Never mind the reminder', 'next', 'next one', "what's next", 'next time', 'always', 'never',
+    'always?', 'Do you always do that?', 'Next time, what should I click?', 'stop talking', 'stop doing that', 'stop', 'stop the timer',
+    'remember that I prefer tea', 'how do I always show the ruler', 'where is the next button', 'I like this one'];
+  for (const t of no) assert.strictEqual(I.ruleIntent(t), null, t);
+});
+
+test('correctionIntent: no/wrong/not that leads, the right text after them', () => {
+  const right = t => I.correctionIntent(t)?.right;
+  const yes = { no: '', 'No.': '', nope: '', nah: '', wrong: '', 'wrong one': '', "that's wrong": '', "that's not it": '', 'not that': '',
+    'not that one': '', 'the other one': '', 'no, the other one': '', 'no, the blue one': 'the blue one', 'No I wanted the blue one': 'the blue one',
+    'I meant the export button': 'the export button', "that's wrong, it's in the Insert tab": 'in the Insert tab',
+    'not that, the one below it': 'the one below it', 'Hey buddy, no, the second one': 'the second one', "no, I wanted Export": 'Export' };
+  for (const [t, r] of Object.entries(yes)) assert.strictEqual(right(t), r, t);
+  const no = ['no worries', 'no problem', 'no thanks', 'No thank you', "nope, that's fine", "no that's it", 'no idea', 'no more drawings',
+    'not now', 'not that bad', 'wrong button', 'no?', 'nothing', 'never mind', 'now open Chrome', 'know what I mean', 'next',
+    'yes', 'okay do it', 'where is the save button', 'the other day I saw a menu', "no, I'm good"];
+  for (const t of no) assert.strictEqual(I.correctionIntent(t), null, t);
+});
+
+test('learning intents leave the local commands and approval replies alone', () => {
+  assert.strictEqual(I.drawingCommand('never mind'), 'clear'); // it stays CLEAR (drawing commands run first)
+  assert.strictEqual(I.drawingCommand('next', { persistent: true }), 'next');
+  for (const t of ['never mind', 'next', "that's enough"]) { assert.strictEqual(I.ruleIntent(t), null, t); assert.strictEqual(I.correctionIntent(t), null, t); }
+  // while an action waits, classifyReply decides first: a yes approves, a no rejects (its words after the lead are still read)
+  assert.strictEqual(classifyReply('yes'), 'approve'); assert.strictEqual(I.correctionIntent('yes'), null);
+  assert.strictEqual(classifyReply('no, the blue one'), 'reject'); assert.strictEqual(I.correctionIntent('no, the blue one').right, 'the blue one');
+});
+
+test('reaskIntent: a question like the previous one within 120 s', () => {
+  const prev = { text: 'how do I save this as a pdf', at: NOW };
+  assert.strictEqual(I.reaskIntent('how do I save this as a PDF?', prev, NOW + 30_000), true);
+  assert.strictEqual(I.reaskIntent('save this as pdf', prev, NOW + 119_000), true);
+  assert.strictEqual(I.reaskIntent('how do I save this as a pdf', prev, NOW + 121_000), false); // too late
+  assert.strictEqual(I.reaskIntent('how do I print this', prev, NOW + 10_000), false);
+  assert.strictEqual(I.reaskIntent('how do I save this as a pdf', null, NOW), false);
+});

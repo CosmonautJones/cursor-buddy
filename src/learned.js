@@ -121,6 +121,48 @@ function appFrom({ exe = '', title = '', pid } = {}, prev = { key: '', name: '' 
   return { key, name: named || line(base.charAt(0).toUpperCase() + base.slice(1), 40) || key };
 }
 
+// Two lessons with questions alike (similar >= 0.7) in the same app and the same wrong merge (SPEC §11.4.2): the
+// stored lesson a new one merges into, or undefined.
+const lower = v => String(v ?? '').trim().toLowerCase();
+const mergeTarget = (rows, lesson) => rows.find(r => r.kind === 'lesson' && r.app === appKey(lesson.app) && lower(r.wrong) === lower(lesson.wrong) && similar(r.ask, lesson.ask) >= 0.7);
+
+// A finished act loop as a recipe run (SPEC §11.5): {goal, steps} when it ended in finish with 2 to 12 executed
+// steps, every one done, and nothing went wrong on the way (troubled: a reject, stop, failure or re-plan); else
+// null. steps are act.steps entries ({label, result, kind, text?, keys?}); a type step whose text wasn't kept
+// says "type the text". No coordinates are kept.
+function recipeFrom({ goal = '', steps = [], finished = false, troubled = false } = {}) {
+  if (!finished || troubled || !String(goal).trim() || steps.length < 2 || steps.length > 12 || !steps.every(s => s.result === 'done' && s.kind && s.label)) return null;
+  return { goal, steps: steps.map(s => {
+    if (s.kind === 'type') return s.text ? { kind: 'type', label: s.label, text: s.text } : { kind: 'type', label: 'type the text', text: '' };
+    if (s.kind === 'key') return { kind: 'key', label: s.label, keys: s.keys || '' };
+    return { kind: s.kind, label: s.label };
+  }) };
+}
+
+// What a clean run does to the store: the recipe here with a goal like it (similar >= 0.6) gets promote(clean)
+// and the run's steps -> {id, patch, trusted (it just became trusted)}; otherwise a new draft -> {add}.
+function recipeUpdate(rows, app, run) {
+  const key = appKey(app);
+  const twin = rows.filter(r => r.kind === 'recipe' && r.app === key).map(r => ({ r, s: similar(r.goal, run.goal) })).filter(x => x.s >= 0.6).sort((a, b) => b.s - a.s)[0]?.r;
+  if (!twin) return { add: { kind: 'recipe', app: key, goal: run.goal, steps: run.steps, runs: 1, clean: 1, fails: 0, status: 'draft' } };
+  const next = promote(twin, 'clean');
+  return { id: twin.id, patch: { runs: next.runs, clean: next.clean, status: next.status, steps: run.steps }, trusted: twin.status !== 'trusted' && next.status === 'trusted' };
+}
+
+// Self-check shots to delete (SPEC §11.1, §11.10): files no lesson names (orphans), and the shots of lessons past
+// SHOT_DAYS old or beyond the newest SHOT_MAX. files: [{name, at}] (at: mtime ms); lessons: rows with a shot.
+// -> {orphans: [file names], lessons: [ids whose shot goes]}.
+const SHOT_MAX = 30, SHOT_DAYS = 30;
+function shotsToPrune(files, lessons, now = Date.now()) {
+  const owner = new Map(lessons.filter(r => r.shot).map(r => [r.shot, r.id]));
+  const orphans = files.filter(f => !owner.has(f.name)).map(f => f.name);
+  const kept = files.filter(f => owner.has(f.name)).sort((a, b) => b.at - a.at);
+  const gone = kept.filter((f, i) => i >= SHOT_MAX || now - f.at > SHOT_DAYS * 86_400_000).map(f => owner.get(f.name));
+  const have = new Set(kept.map(f => f.name));
+  for (const r of lessons) if (r.shot && !have.has(r.shot)) gone.push(r.id); // its file is missing: the row lets go of it
+  return { orphans, lessons: gone };
+}
+
 // ---------- store ----------
 // file null: in memory only (snapshots, tests). shotsDir: where lesson shots live (forget and clear delete them).
 function createLearned(file, { now = Date.now, shotsDir = file ? path.join(path.dirname(file), 'learned-shots') : null } = {}) {
@@ -183,4 +225,4 @@ function createLearned(file, { now = Date.now, shotsDir = file ? path.join(path.
   return store;
 }
 
-module.exports = { createLearned, similar, pickLearned, learnedBlock, promote, levelFor, appFrom, MAX, BLOCK_MAX, HEADER };
+module.exports = { createLearned, similar, pickLearned, learnedBlock, promote, levelFor, appFrom, mergeTarget, recipeFrom, recipeUpdate, shotsToPrune, SHOT_MAX, SHOT_DAYS, MAX, BLOCK_MAX, HEADER };

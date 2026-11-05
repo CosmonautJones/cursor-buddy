@@ -95,7 +95,7 @@ test('HINTS: short, human, no key soup', () => {
     assert.ok(!h.includes('·'), h);
     assert.match(h, /^[A-Z]/, h);
   }
-  for (const k of ['missed', 'tooLong', 'stopped', 'cancelled', 'noMic', 'waking', 'password', 'secret', 'deepFail', 'folder', 'nothingAgain', 'nothingKeep']) assert.ok(HINTS[k], k);
+  for (const k of ['missed', 'tooLong', 'stopped', 'cancelled', 'noMic', 'waking', 'password', 'secret', 'deepFail', 'folder', 'nothingAgain', 'nothingKeep', 'ruleSaved', 'ruleRisky', 'noted', 'knownRoute']) assert.ok(HINTS[k], k);
 });
 
 test('waitingHint: warm-up and connecting clear on their own, problems do not', () => {

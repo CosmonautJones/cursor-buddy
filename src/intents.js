@@ -1,6 +1,7 @@
 // Everyday helpers (SPEC §8.8): what a short utterance asks for, parsed locally. Pure, unit tested with a fixed
 // `now`. reminderIntent -> {at, text}; recallIntent -> {fromDate, toDate, label}; clipboardIntent,
 // summarizeIntent, replyIntent -> true/false; cancelReminderIntent -> true/false.
+const { similar } = require('./learned');
 
 // Whisper writes "Remind me in 20 minutes to call Sam." and "at 3 p.m."; strip what doesn't carry meaning.
 const norm = text => String(text || '').replace(/[’‘]/g, "'").replace(/\b([ap])\.\s?m\b\.?/gi, '$1m').replace(/[.!?]+\s*$/, '').replace(/\s+/g, ' ').trim();
@@ -169,4 +170,51 @@ function drawingCommand(text, { lesson = false, replayable = false, persistent =
   return persistent && nextIntent(text) ? 'next' : null;
 }
 
-module.exports = { replayIntent, keepIntent, clearIntent, nextIntent, drawingCommand, reminderIntent, cancelReminderIntent, reminderSpeech, reminderLine, clipboardIntent, summarizeIntent, replyIntent, recallIntent, durationMs, localDate };
+// Buddy learns you (SPEC §11.4). ruleIntent: a whole utterance the user says outright to teach a standing rule
+// ("from now on keep answers short", "never use the ribbon in Word, use shortcuts", "stop drawing so much"), not a
+// question -> {text, here} or null. text is their own words with the lead kept ("Always explain shortcuts."); here:
+// it names the current app (appName, "in Word …"), so it is stored for this app only.
+const RULE_LEAD = /^(?:from now on|next time|always|never(?! ?mind\b)|stop \w+ing\b(?! (?:that|it|this|now)$)|i prefer|i like it when|i'd prefer|i would prefer)\b[\s,:]*(.*)$/i;
+function ruleIntent(text, appName = '') {
+  const raw = String(text || '').trim();
+  if (/\?\s*$/.test(raw)) return null;
+  const t = norm(raw).replace(POLITE, '');
+  const m = RULE_LEAD.exec(t);
+  if (!m || !/[a-z]{2,}/i.test(m[1]) || /^(?:mind|again|ever|before)$/i.test(m[1])) return null;
+  const said = `${t.charAt(0).toUpperCase()}${t.slice(1)}.`;
+  const words = s => ` ${String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
+  const name = words(appName).trim(), said2 = words(t);
+  const here = !!name && ['in', 'on', 'with', 'for', 'using'].some(p => said2.includes(` ${p} ${name} `));
+  return { text: said, here };
+}
+
+// correctionIntent: "that was wrong", said in a whole short utterance or as its lead: "no", "nope", "wrong",
+// "that's wrong", "not that (one)", "the other one", "wrong one", "that's not it", "I meant …", "no, I wanted …".
+// -> {right} (the words after the lead, '' for none) or null. "no worries", "no thanks", "nope, that's fine" are not.
+const NO_LEAD = /^(?:no|nope|nah)\b[\s,.!:;-]*/i;
+const WRONG_LEAD = /^(?:that's wrong|that is wrong|that's not it|that is not it|that's not right|that is not right|that's not what i (?:meant|wanted|asked)|wrong one|that's the wrong one|wrong(?=[\s,.!:;-]*$|[,.!:;-])|not that one|not that(?=[\s,.!:;-]*$|[,.!:;-])|not this one|the other one|i meant|i mean|i wanted|i said)\b[\s,.!:;-]*/i;
+const NOT_WRONG = /^(?:worries|worry|problem|prob|probs|thanks|thank you|thank|idea|clue|rush|need|way|doubt|more|longer|it's (?:fine|ok|okay|good|alright|all right)|that's (?:fine|ok|okay|good|all|it|alright|all right|right|correct|perfect|great)|i'm (?:good|fine|ok|okay)|all good|good|fine|ok|okay|i'm done|that's it)\b/i;
+function correctionIntent(text) {
+  const raw = String(text || '').trim();
+  if (/\?\s*$/.test(raw)) return null;
+  const t = norm(raw).replace(POLITE, '');
+  if (!t || t.split(' ').length > 20) return null;
+  let rest = t, lead = false;
+  const no = NO_LEAD.exec(rest);
+  if (no) {
+    rest = rest.slice(no[0].length);
+    if (NOT_WRONG.test(rest)) return null;
+    lead = true;
+  }
+  const wrong = WRONG_LEAD.exec(rest);
+  if (wrong) { rest = rest.slice(wrong[0].length); lead = true; }
+  if (!lead) return null;
+  return { right: rest.replace(/^(?:it's|its|it was|it is)\s+/i, '').replace(/[,.!\s]+$/, '').trim().slice(0, 100) };
+}
+
+// A re-ask (SPEC §11.4.2, signal 4): an answer-turn question like the previous one (similar >= 0.7) within 120 s.
+// prev: {text, at} of the previous answer turn's question and when that answer finished.
+const REASK_MS = 120_000;
+const reaskIntent = (text, prev, now = Date.now()) => !!prev?.text && now - prev.at <= REASK_MS && similar(text, prev.text) >= 0.7;
+
+module.exports = { replayIntent, keepIntent, clearIntent, nextIntent, drawingCommand, reminderIntent, cancelReminderIntent, reminderSpeech, reminderLine, clipboardIntent, summarizeIntent, replyIntent, recallIntent, durationMs, localDate, ruleIntent, correctionIntent, reaskIntent, REASK_MS };

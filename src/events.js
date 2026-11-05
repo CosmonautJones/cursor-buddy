@@ -130,7 +130,7 @@ function categorize(text) {
 // Pure: buddy.log without what the user said or Buddy answered. Transcript-bearing lines go; lines that
 // echo user text (action labels, agent titles, lesson goals) keep only what comes before the first ': ';
 // older ones with the label inline ("action auto click Notes box") keep their first two words.
-const DROP = [/heard \(/, /answer \(/, /reply to "/, /lesson start:/, /caption/i, /\bagent \S+ \|/, /\bagent a\d+ \w+: .*\|/];
+const DROP = [/heard \(/, /answer \(/, /reply to "/, /lesson start:/, /caption/i, /\bagent \S+ \|/, /\bagent a\d+ \w+: .*\|/, /\blearned: (?:rule|lesson|recipe)\b/];
 const ECHO = /^(\[[^\]]*\] )((?:action|plan approved|act loop|agent|lesson|ignored|first-turn|vault remember)\b[^]*?): /;
 // An agent note's file name carries the task title (older logs wrote it after 'vault write').
 const INLINE = /^(\[[^\]]*\] )(action \S+|agent task|vault write(?= .* - agent ))\s.+$/;
