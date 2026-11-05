@@ -1,5 +1,5 @@
 // Control panel: tabs Home (status, access level, mode, lesson, reminders, recent), Tasks (work folder and
-// agent board), Insights (charts) and Settings. Talks to main via window.buddy.
+// agent board), Insights (charts), Learned (what Buddy learned with you) and Settings. Talks to main via window.buddy.
 const $ = id => document.getElementById(id);
 const { foldHistory, middleTruncate } = PanelView;
 const HOTKEYS = { 'ctrl-alt': 'Ctrl+Alt', 'right-alt': 'Right Alt', 'ctrl-space': 'Ctrl+Space' };
@@ -83,7 +83,7 @@ function renderBrains() {
     ? 'Think deeper needs a different model than Talk.' : 'Deeper models use more of your ChatGPT plan.';
 }
 
-const TOGGLES = ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'agentNetwork', 'vaultMemory', 'thinkDeeper', 'sounds'];
+const TOGGLES = ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'agentNetwork', 'vaultMemory', 'thinkDeeper', 'sounds', 'learning', 'learnShots'];
 function renderSettings() {
   for (const k of TOGGLES) $(k).checked = !!settings[k];
   checkRadio('access', settings.access);
@@ -188,6 +188,102 @@ function renderReminders(list) {
   }));
 }
 
+// Learned (SPEC §11.9): rules, lessons, routes and apps, each with Forget; rules and lessons edit inline (Enter
+// saves, Esc cancels), an app's level is a segmented control (picking one pins it). Every call returns the new list.
+let learnedRows = [], editing = null, checkingLearned = false, clearArmed = null;
+const openRoutes = new Set();
+const learnedCall = (channel, arg) => buddy.invoke(channel, arg).then(renderLearned).catch(() => {});
+function learnedRow(main, sub, ...end) {
+  const row = el('div', 'row'), label = el('div', 'label');
+  label.append(el('div', 'text', main));
+  if (sub) label.append(el('div', 'sub', sub));
+  row.append(label, ...end);
+  return row;
+}
+// An inline editor in place of the row's text: Enter saves (field: what learned:update changes), Esc cancels.
+function editorRow(r, field, value, placeholder) {
+  const row = el('div', 'row editing'), input = Object.assign(el('input', 'edit'), { value, placeholder, maxLength: field === 'text' ? 160 : 100, spellcheck: false });
+  input.setAttribute('aria-label', placeholder);
+  const done = () => { editing = null; renderLearned(learnedRows); };
+  input.onkeydown = e => {
+    if (e.key === 'Escape') { e.preventDefault(); done(); }
+    if (e.key === 'Enter') { e.preventDefault(); editing = null; learnedCall('learned:update', { id: r.id, [field]: input.value }); }
+  };
+  row.append(input, taskButton('Cancel', done));
+  setTimeout(() => { input.focus(); input.select(); });
+  return row;
+}
+const forgetButton = id => taskButton('Forget', () => learnedCall('learned:forget', id));
+const editButton = id => taskButton('Edit', () => { editing = id; renderLearned(learnedRows); });
+const emptyRow = text => el('div', 'row none', text);
+const CHECK_WORD = { pass: 'Held at the last check', fail: 'Didn’t hold at the last check', unknown: 'Nothing wrong repeated at the last check' };
+function renderLearned(list) {
+  learnedRows = list || [];
+  const names = Object.fromEntries(learnedRows.filter(r => r.kind === 'app').map(r => [r.app, r.name]));
+  const of = kind => learnedRows.filter(r => r.kind === kind).sort((a, b) => b.created - a.created);
+  const where = key => (key ? PanelView.appName(key, names) : 'Everywhere');
+  const count = (id, n) => { $(id).textContent = n ? String(n) : ''; };
+  const rules = of('rule'), lessons = of('lesson'), routes = of('recipe').sort((a, b) => (b.status === 'trusted') - (a.status === 'trusted')), apps = of('app').sort((a, b) => b.turns - a.turns);
+  count('learned-rules-n', rules.length); count('learned-lessons-n', lessons.length); count('learned-routes-n', routes.length); count('learned-apps-n', apps.length);
+  $('learned-rules').replaceChildren(...(rules.length ? rules.map(r => (editing === r.id ? editorRow(r, 'text', r.text, 'The rule')
+    : learnedRow(r.text, where(r.app), editButton(r.id), forgetButton(r.id)))) : [emptyRow('Say “from now on …” to teach Buddy a rule.')]));
+  $('learned-lessons').replaceChildren(...(lessons.length ? lessons.map(r => {
+    if (editing === r.id) return editorRow(r, 'right', r.right, 'What you wanted');
+    const row = learnedRow(PanelView.lessonLine(r, names), `asked: ${r.ask}`, editButton(r.id), forgetButton(r.id));
+    if (r.checked) row.prepend(Object.assign(el('span', `dot ${{ pass: 'ok', fail: 'bad' }[r.checked.result] || ''}`), { title: CHECK_WORD[r.checked.result] }));
+    else if (lessons.some(x => x.checked)) row.prepend(el('span', 'dot blank')); // keeps the texts in one column
+    return row;
+  }) : [emptyRow('When you correct Buddy, it notes what you wanted.')]),
+  Object.assign(el('button', 'row action', checkingLearned ? 'Checking…' : 'Check what I’ve learned'), { id: 'learned-check', disabled: checkingLearned || !lessons.some(r => r.shot), onclick: checkLearned }));
+  const line = PanelView.checkLine(lessons);
+  $('learned-check-line').textContent = line || (lessons.length && !lessons.some(r => r.shot) ? 'Checks use a lesson’s screenshot.' : '');
+  $('learned-check-line').hidden = !$('learned-check-line').textContent;
+  $('learned-routes').replaceChildren(...(routes.length ? routes.flatMap(r => {
+    const open = openRoutes.has(r.id);
+    const row = learnedRow(PanelView.sentenceCase(r.goal), where(r.app), el('span', `badge ${r.status}`, PanelView.recipeBadge(r)), forgetButton(r.id));
+    row.classList.add('route');
+    row.prepend(el('span', `chevron${open ? ' down' : ''}`));
+    row.tabIndex = 0; row.setAttribute('role', 'button'); row.setAttribute('aria-expanded', String(open));
+    const toggle = () => { open ? openRoutes.delete(r.id) : openRoutes.add(r.id); renderLearned(learnedRows); };
+    row.onclick = e => { if (!e.target.closest('button')) toggle(); };
+    row.onkeydown = e => { if (e.target === row && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggle(); } };
+    if (!open) return [row];
+    const steps = el('ol', 'steps');
+    for (const st of r.steps) steps.append(el('li', '', PanelView.sentenceCase(st.label)));
+    const detail = el('div', 'row block route-steps'); detail.append(steps);
+    return [row, detail];
+  }) : [emptyRow('Tasks Buddy finishes cleanly show up here.')]));
+  $('learned-apps').replaceChildren(...(apps.length ? apps.map(r => {
+    const seg = el('div', 'segmented compact');
+    seg.setAttribute('role', 'radiogroup'); seg.setAttribute('aria-label', `How well you know ${r.name}`);
+    for (const level of ['new', 'familiar', 'expert']) {
+      const lab = el('label'), input = Object.assign(el('input'), { type: 'radio', name: `level-${r.id}`, value: level, checked: r.level === level });
+      input.onchange = () => learnedCall('learned:update', { id: r.id, level });
+      lab.append(input, el('span', '', PanelView.appLevelLabel(level)));
+      seg.append(lab);
+    }
+    return learnedRow(r.name, `${r.turns} turn${r.turns === 1 ? '' : 's'}${r.pinned ? ' · pinned' : ''}`, seg, forgetButton(r.id));
+  }) : [emptyRow('Apps you use with Buddy show up here.')]));
+  $('learned-clear').disabled = !learnedRows.length;
+}
+async function checkLearned() {
+  if (checkingLearned) return;
+  checkingLearned = true; renderLearned(learnedRows);
+  const list = await buddy.invoke('learned:check').catch(() => learnedRows);
+  checkingLearned = false; renderLearned(list);
+}
+// Forget everything asks first: a second tap within 3 s.
+$('learned-clear').onclick = () => {
+  if (!clearArmed) {
+    $('learned-clear').textContent = 'Tap again to forget everything';
+    clearArmed = setTimeout(() => { clearArmed = null; $('learned-clear').textContent = 'Forget everything'; }, 3000);
+    return;
+  }
+  clearTimeout(clearArmed); clearArmed = null; $('learned-clear').textContent = 'Forget everything';
+  learnedCall('learned:clear');
+};
+const loadLearned = () => buddy.invoke('learned:list').then(renderLearned).catch(() => {});
+
 // The current lesson's checklist: done steps ticked, the current one highlighted.
 function renderLesson(l) {
   $('lesson').hidden = !l;
@@ -222,7 +318,8 @@ const legend = parts => parts.filter(([n]) => n).map(([n, cls, name]) => `<span 
 function renderInsights(a) {
   const ac = a.actions, ag = a.agents, ls = a.lessons;
   const actionTotal = ac.approved + ac.auto + ac.rejected + ac.blocked + ac.failed, agentTotal = ag.done + ag.failed + ag.cancelled, stepTotal = ls.pass + ls.fail + ls.abandon;
-  const any = a.turns || actionTotal || agentTotal || stepTotal || a.features.length;
+  const lc = a.learning?.counts || {};
+  const any = a.turns || actionTotal || agentTotal || stepTotal || a.features.length || lc.lessons || lc.rules || lc.recipes;
   $('insights-empty').hidden = !!any; $('insights').hidden = !any;
   if (!any) return;
   // Turns per day: 14 bars, today last; date labels under the first, middle and last bar.
@@ -262,10 +359,29 @@ function renderInsights(a) {
   $('ins-brains').innerHTML = br.models.length ? br.models.map(m => `<li><span class="name" title="${esc(m.name)}">${esc(m.name)}</span><span class="meter"><i style="width:${Math.round(m.turns / topTurns * 100)}%"></i></span><span class="n">${m.turns} turn${m.turns === 1 ? '' : 's'} · ${secs(m.p50)} p50</span></li>`).join('') : '<li class="muted">none yet</li>';
   const tierRuns = ['quick', 'standard', 'deep'].filter(k => br.tiers?.[k]).map(k => `${br.tiers[k]} ${k}`).join(', ');
   $('ins-brains-sum').textContent = [br.escalationRate != null && `${Math.round(br.escalationRate * 100)}% thought deeper`, tierRuns && `agents ${tierRuns}`].filter(Boolean).join(' · ');
+  renderLearning(a.learning);
   // Rankings.
   const top1 = a.categories[0]?.count || 1;
   $('ins-cats').innerHTML = a.categories.length ? a.categories.map(c => `<li><span class="name">${esc(c.name)}</span><span class="meter"><i style="width:${Math.round(c.count / top1 * 100)}%"></i></span><span class="n">${c.count}</span></li>`).join('') : '<li class="muted">none yet</li>';
   $('ins-feats').innerHTML = a.features.length ? a.features.map(f => `<span class="chip">${esc(f.name)} ×${f.count}</span>`).join('') : '<span class="muted">none yet</span>';
+}
+// Learning (SPEC §11.8): corrections per 100 turns for each of the last 4 weeks (a falling line is Buddy getting
+// better), what is learned now and the last self-check.
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+function renderLearning(l) {
+  if (!l) return;
+  const W = 352, slot = W / 4, rates = l.weeks.map(w => w.rate), top = Math.max(5, ...rates.filter(v => v != null));
+  const y = v => (40 - v / top * 30).toFixed(1), cx = i => (i * slot + slot / 2).toFixed(1);
+  const path = rates.reduce((d, v, i) => v == null ? d : `${d}${i && rates[i - 1] != null ? 'L' : 'M'}${cx(i)} ${y(v)} `, '');
+  const dots = rates.map((v, i) => v == null ? '' : `<circle class="f-accent" cx="${cx(i)}" cy="${y(v)}" r="2.6"/><text x="${cx(i)}" y="${(Number(y(v)) - 6).toFixed(1)}" text-anchor="middle">${v.toFixed(1)}</text>`).join('');
+  const labels = l.weeks.map((w, i) => `<text x="${cx(i)}" y="52" text-anchor="middle">${i === 3 ? 'this week' : md(w.week)}</text>`).join('');
+  const known = l.weeks.filter(w => w.rate != null), cur = l.weeks[3].rate, prev = known.length > 1 ? known.at(-2).rate : null;
+  const summary = cur == null ? 'no turns this week' : `${cur.toFixed(1)}/100 turns${prev != null && prev !== cur ? ` ${prev > cur ? '↓' : '↑'} from ${prev.toFixed(1)}` : ''}`;
+  setChart('ins-learn', `<line class="grid" x1="0" x2="${W}" y1="40.5" y2="40.5"/><path class="s-p50" d="${path}"/>${dots}${labels}`, `corrections ${summary}`);
+  $('ins-learn-sum').textContent = cur == null ? '' : `${summary.replace('/100 turns', ' per 100')}`;
+  const c = l.counts, check = l.lastCheck;
+  $('ins-learn-counts').textContent = [plural(c.lessons, 'lesson'), plural(c.rules, 'rule'), plural(c.trusted, 'trusted route'),
+    check ? `last check ${check.held} of ${check.total} held` : ''].filter(Boolean).join(' · ');
 }
 const loadInsights = () => buddy.invoke('insights:get').then(renderInsights).catch(() => {});
 const EXPORT_NOTE = 'Diagnostics hold the log, events and settings, no transcripts.';
@@ -296,6 +412,7 @@ function showTab(name) {
   for (const b of TAB_BUTTONS) { const on = b.dataset.tab === name; b.setAttribute('aria-selected', String(on)); b.tabIndex = on ? 0 : -1; }
   for (const t of document.querySelectorAll('.tab')) t.hidden = t.id !== `tab-${name}`;
   if (name === 'insights') loadInsights();
+  if (name === 'learned') loadLearned();
 }
 window.showTab = showTab;
 for (const b of TAB_BUTTONS) {
@@ -346,6 +463,7 @@ buddy.on('history', renderHistory);
 buddy.on('agents', list => { tasks = list; renderTasks(); });
 buddy.on('lesson', renderLesson);
 buddy.on('reminders', renderReminders);
+buddy.on('learned', list => { if (!$('tab-learned').hidden || learnedRows.length) renderLearned(list); });
 // Main applied a system material (mica) behind the window: the page background turns translucent.
 buddy.on('material', on => document.documentElement.classList.toggle('material', !!on));
 // Buddy needs a folder before it can start an agent: bring the Work folder group (Tasks tab) into view.

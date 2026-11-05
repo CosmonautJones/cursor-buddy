@@ -1450,4 +1450,39 @@ The SAFETY rules of §10.10 hold for every task. The user is using this PC with 
 
 ### 11.13 As built (v0.7)
 
-(filled in by Task 3)
+Built in three commits on `main`: Task 1 `cd87bda` (foundations), Task 2 `300ddfa` (capture), Task 3 (surfaces, v0.7.0). Measured on this PC with the user's own Buddy running; no input was injected, no window was focused and the app was never started normally.
+
+**Task 1: foundations.**
+- The `app` helper op and `input.app()` (`{exe, title, pid}`, or empty on an error or after 300 ms), `turnApp` from `appFrom` on each release (Buddy's own window keeps the previous app, the title is never stored), `act.app` for a loop.
+- `src/learned.js` (atomic save, validated rows, sanitized and capped texts, LRU drop at each kind's cap, shots deleted with their lesson), `learning` and `learnShots` (default on), the `correction` and `learn` event types, the `learned` and `correction` opts of `buildUserText`, and the SYSTEM_PROMPT line (budget ceiling 13714 to 13840).
+- `runTurn` injects the block on answer, act, act-plan and teach-coach turns; `touch` and the turn count run after the ask is sent and skip escalations.
+- Measured: `pickLearned` + `learnedBlock` on a full 220-row store under 2 ms (best of 10, asserted; p50 0.99 ms with `list()`'s copy). The `app` op from a throwaway script with its own helper: cold 817 ms (helper ready in 707), warm 23 ms; it named the window in front (`chrome`), not the terminal, which is the op working as designed. Tests 370/370.
+
+**Task 2: capture.**
+- `ruleIntent`, `correctionIntent` and `reaskIntent` in `intents.js` (≥ 13/19 and ≥ 19/22 positive/negative phrases tested; "never mind" stays CLEAR, "next" stays local, approvals still win). Rules are answered locally; secret-looking ones are refused.
+- The pending-lesson lifecycle (committed 60 s after the next turn in the same app finishes; merges by `mergeTarget`; quit and session end commit it as is), shots of the display under the cursor (≤ 1280 px JPEG, pruned at boot and after each write), recipes from clean `[DONE]` loops of 2-12 steps with promote, demote and drop, the "Noted for next time.", "I know this one." and "Learned: …" captions, and the `learned: rule|lesson|recipe` log lines dropped from the export.
+- `scripts/learn-probe.mjs` (6 calls, gpt-6-luna): PASS 2/3, but weak evidence: in the lesson and recipe cases the baseline already picked Export and Reports; the "keep answers short" rule changed nothing (40 words versus 41). Tests 381/381.
+
+**Task 3: surfaces (this commit).**
+- **Learned tab** between Insights and Settings (five tabs fit at 400 px with no padding change; the snapshot logs no horizontal overflow on any tab). The sentence, both switches with the footer, then Rules, Lessons, Routes and Apps as grouped lists built with `el()` only, each row with Forget; Edit inline for a rule's text and a lesson's `right` (Enter saves, Esc cancels); a check dot per lesson; routes expand to their steps; an app's level is a segmented control that pins it. **Forget everything** asks with a second tap within 3 s (the panel has no confirm dialog).
+- **IPC** `learned:list`, `learned:update` (`{id, text}` for a rule, `{id, right}` for a lesson, `{id, level}` for an app, which pins it; nothing else can be patched), `learned:forget`, `learned:clear` and `learned:check`, each returning the new list. Every store write reaches open panels as `learned` through `createLearned`'s new `onChange`, coalesced to one send per 250 ms.
+- **`src/selfcheck.js`:** `selfCheck(lesson, brain, shotsDir, {appName, ask})` asks once with the lesson's shot, its `ask`, mode answer, access ask and a block holding only that lesson, parses the answer and never acts. `judge` compares the answer's action label, every POINT/CLICK target and its first sentence with `wrong`, with the verb stripped too, so "click Save As" and a POINT at "Save As" match. It returns `fail` on similar ≥ 0.6. When `right` starts with a verb (a control), it returns `pass` when that control is hit (≥ 0.5), else `fail`. Free-text `right` gives `pass` on a hit, else `unknown`; an empty `right` gives `pass`. `jpegSize` reads the shot's size from its SOF segment.
+- **The check button** runs up to 10 lessons with a shot, newest first, on the talk brain. It never starts while a turn runs, and a turn that starts mid-run interrupts the call and ends the run. One run's results share one `checked.at`, the line reads "2 of 3 lessons hold" (`checkLine`: a lesson holds unless it failed), and the run records a `learn` check event with the count.
+- **Insights Learning card** (after First audio): corrections per 100 answer and act turns for each of the last 4 weeks as a line with values, "3.5 per 100 ↓ from 7.0", and "3 lessons · 2 rules · 1 trusted route · last check 2 of 3 held". `aggregate(events, now, rows)` gains `learning: {weeks, counts, lastCheck}`. Counts and the last check come from the store rows main passes in, not from events, because events can't know what was forgotten. `weeklyRollup` adds "corrections 3.1/100 turns (↓ from 5.0)" and now reads 14 days of events for the comparison. `sampleEvents` adds corrections that fall week by week without drawing from its random sequence, so the rest of the sample is unchanged.
+- **Snapshots:** `snapshotLearned()` (2 rules, 3 lessons with one failed check, 2 routes with one trusted, 3 apps with one pinned) fills the in-memory store. `'learned'` is in `PANEL_TABS`, plus `panel-learned-end` (scrolled down), and `BUDDY_SNAPSHOT_EVENTS` seeds 28 days so the 4-week line has data. The PNGs were checked by eye in light and dark at 400 px; `docs/img/panel-learned.png` and `panel-insights.png` were refreshed.
+- **Export:** the pure `diagnosticsAllowed(name)` (`events.js`) whitelists `buddy.log`, `settings.json` and `events/events-*.jsonl(.1)`, and `diagnosticsEntries()` filters by it. A snapshot export zip held exactly `buddy.log`, `settings.json` and 27 event files, with 0 `learned: rule|lesson|recipe` lines in the log.
+- **Version** 0.7.0 (package.json and the lock; the panel, tray and log read it). **README** section "Buddy learns you", plus the five-tab table and a privacy line.
+- **Measured:**
+  - Tests: 390/390 (381 before).
+  - `--selftest` (timeout 300): ok, first audio 4543 ms. That is slower than Task 2's 3230 ms, but Task 3 doesn't touch the selftest path.
+  - Latency-probe after (gpt-6-luna, first sentence; Task 1 baseline p50 1874 ms):
+    - Plain probe, 2 runs: 2561, null (that answer had no sentence before its tag), 2176 and 1411 ms, p50 2176 ms (+302). This path's prompt is byte-identical to Task 1's "after" run, which had p50 2188, so I read this as model noise rather than a regression.
+    - With a 459-char learned block, 2 runs: 2434, 1869, 2163 and 1633 ms, p50 2016 ms (+142, within +150).
+  - One live `selfCheck` on a synthetic Word backstage JPEG with the lesson "Save As → Export": `pass`, label `Export`, 2506 ms.
+  - 10 live model turns in Task 3: selftest 1, latency 8, selfCheck 1.
+- **Not done or different:**
+  - The panel's check button was not pressed live, because that would need the app started normally. Its path is covered by the unit tests (with a fake brain) and the one live `selfCheck`.
+  - The snapshot's check button is disabled, because the synthetic lessons have no shot files.
+  - A `learn` clear event carries no `what`.
+  - Routes list trusted ones first.
+

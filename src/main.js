@@ -24,12 +24,13 @@ const { createInput, pasteText, winText } = require('./input');
 const { AgentManager, validateAgentFolder, firstSentences, reviewIntent, gitDiff, reviewText } = require('./agents');
 const { teachIntent, isHowTo, teachCommand, createLesson, frameDiff, grayscale, shouldAutoCheck, AUTO } = require('./teach');
 const vault = require('./vault');
-const { createEventLog, categorize, redactLog, localDate } = require('./events');
+const { createEventLog, categorize, redactLog, localDate, diagnosticsAllowed } = require('./events');
 const { aggregate, weeklyRollup, sampleEvents } = require('./insights');
 const { zip } = require('./zip');
 const { drawingCommand, reminderIntent, cancelReminderIntent, reminderSpeech, reminderLine, clipboardIntent, summarizeIntent, replyIntent, recallIntent, ruleIntent, correctionIntent, reaskIntent } = require('./intents');
 const { createReminders } = require('./reminders');
-const { createLearned, pickLearned, learnedBlock, appFrom, promote, mergeTarget, recipeFrom, recipeUpdate, shotsToPrune } = require('./learned');
+const { selfCheck } = require('./selfcheck');
+const { createLearned, snapshotLearned, pickLearned, learnedBlock, appFrom, promote, mergeTarget, recipeFrom, recipeUpdate, shotsToPrune } = require('./learned');
 
 const ROOT = path.join(__dirname, '..');
 const SELFTEST = process.argv.includes('--selftest');
@@ -1212,6 +1213,68 @@ function captureRoute() {
   if (u.trusted) caption('buddy', `Learned: ${r.goal} in ${where.name || r.app}.`, true); // the done earcon follows the wrap-up
 }
 
+// ---------- the Learned tab (SPEC §11.9) ----------
+// Every handler returns the new list; any write to the store reaches open panels as 'learned' (coalesced, so a
+// turn's touch and count send one list, after the turn has started).
+let learnedTimer = null;
+const learnedChanged = () => { clearTimeout(learnedTimer); learnedTimer = setTimeout(() => broadcast('learned', learned.list()), 250); };
+const learnedList = () => (learned ? learned.list() : []);
+// What the panel may change: a rule's text, a lesson's right, an app's level (which pins it).
+function editLearned({ id, text, right, level } = {}) {
+  const r = learned?.list().find(x => x.id === id);
+  if (!r) return learnedList();
+  const patch = r.kind === 'rule' && typeof text === 'string' && text.trim() ? { text }
+    : r.kind === 'lesson' && typeof right === 'string' ? { right }
+      : r.kind === 'app' && ['new', 'familiar', 'expert'].includes(level) ? { level, pinned: true } : null;
+  if (patch && !vault.looksSecret(text || right || '') && learned.update(id, patch)) {
+    track('learn', { what: r.kind, op: 'edit', by: 'panel' });
+    log(`learned ${r.kind} ${id} edited (panel)`);
+  }
+  return learnedList();
+}
+ipcMain.handle('learned:list', () => learnedList());
+ipcMain.handle('learned:update', (_e, change) => editLearned(change));
+ipcMain.handle('learned:forget', (_e, id) => {
+  const r = learned?.forget(id);
+  if (r) { track('learn', { what: r.kind, op: 'forget', by: 'panel' }); log(`learned ${r.kind} ${id} forgotten (panel)`); }
+  return learnedList();
+});
+ipcMain.handle('learned:clear', () => {
+  if (!learned) return [];
+  const n = learned.list().length;
+  learned.clear();
+  if (pendingLesson) { clearTimeout(pendingLesson.timer); pendingLesson = null; }
+  track('learn', { op: 'clear', by: 'panel', count: n });
+  log(`learned: everything forgotten (panel, ${n} rows)`);
+  return [];
+});
+// "Check what I've learned" (SPEC §11.7): up to 10 lessons with a shot, newest first, one model call each on the
+// talk brain, never while a turn runs (a turn that starts mid-check takes the brain and ends the run).
+let checking = false;
+const CHECK_MAX = 10;
+ipcMain.handle('learned:check', async () => {
+  if (!learned || checking || mode !== 'idle' || listening) return learnedList();
+  checking = true;
+  const at = Date.now(), names = Object.fromEntries(learned.list().filter(r => r.kind === 'app').map(r => [r.app, r.name]));
+  const lessons = learned.list().filter(r => r.kind === 'lesson' && r.shot).sort((a, b) => b.created - a.created).slice(0, CHECK_MAX);
+  const results = [];
+  try {
+    for (const l of lessons) {
+      if (mode !== 'idle' || listening) break;
+      const use = brainFor('talk');
+      const c = await selfCheck(l, brain, shotsDir(), { appName: names[l.app] || '', ask: use ? { model: use.model, effort: use.effort, serviceTier: use.serviceTier } : {} }).catch(err => { log(`learned check failed: ${err.message}`); return null; });
+      if (!c) { if (mode !== 'idle' || listening) break; continue; }
+      results.push(c.result);
+      learned.update(l.id, { checked: { at, result: c.result } });
+      log(`learned: lesson check ${l.id} ${c.result}: ${c.label}`);
+    }
+  } finally { checking = false; }
+  const held = results.filter(r => r !== 'fail').length;
+  log(`learned check: ${held} of ${results.length} held (${lessons.length} with a shot)`);
+  if (results.length) track('learn', { what: 'lesson', op: 'check', by: 'panel', count: results.length });
+  return learnedList();
+});
+
 // ---------- teach mode ----------
 // "teach me how to ..." starts a lesson: Buddy plans short steps, coaches one at a time and checks each
 // one. Screenshots go to Codex only for the plan, coaching and checks; in between, a 160x90 grayscale
@@ -1552,7 +1615,7 @@ function sessionTurn(h) {
 function sessionCount(key) { sessionStart()[key]++; }
 // The week's numbers from the event log, as one line.
 function sessionExtraLines() {
-  const line = eventLog ? weeklyRollup(eventLog.readRange(Date.now() - 7 * 86_400_000, Date.now())) : '';
+  const line = eventLog ? weeklyRollup(eventLog.readRange(Date.now() - 14 * 86_400_000, Date.now())) : ''; // two weeks: the corrections rate compares with the last one
   return line ? [line] : [];
 }
 
@@ -1667,7 +1730,7 @@ ipcMain.handle('reminders:cancel', (_e, id) => { cancelReminder(id, 'panel'); re
 // The panel's Insights tab charts the last 30 days of events. Export diagnostics zips buddy.log without
 // transcripts (redactLog), the event files and settings.json (folder paths blanked), for a bug report.
 const EVENTS_DAYS = 30;
-ipcMain.handle('insights:get', () => { const now = Date.now(); return aggregate(eventLog ? eventLog.readRange(now - EVENTS_DAYS * 86_400_000, now) : [], now); });
+ipcMain.handle('insights:get', () => { const now = Date.now(); return aggregate(eventLog ? eventLog.readRange(now - EVENTS_DAYS * 86_400_000, now) : [], now, learnedList()); });
 
 function diagnosticsEntries() {
   const read = f => { try { return fs.readFileSync(f); } catch { return null; } };
@@ -1679,7 +1742,7 @@ function diagnosticsEntries() {
     const data = read(path.join(eventLog.dir, n));
     if (data) entries.push({ name: `events/${n}`, data });
   }
-  return entries;
+  return entries.filter(e => diagnosticsAllowed(e.name)); // never learned.json, learned-shots/ or history
 }
 ipcMain.handle('diagnostics:export', async () => {
   const name = `cursor-buddy-diagnostics-${localDate(Date.now()).replaceAll('-', '')}.zip`;
@@ -1945,7 +2008,7 @@ async function runSelftest() {
 // BUDDY_SNAPSHOT_AGENTS=1 fills the task board with samples and adds panel-tasks-end.png (scrolled down).
 // BUDDY_SNAPSHOT_REMINDERS=1 lists sample reminders on the Home tab.
 const SNAPSHOT_LIGHT = process.env.BUDDY_SNAPSHOT_THEME === 'light';
-const PANEL_TABS = ['home', 'tasks', 'insights', 'settings'];
+const PANEL_TABS = ['home', 'tasks', 'insights', 'learned', 'settings'];
 let panelPrepared = null;
 async function snapshotPanel(tab) {
   panelPrepared ||= preparePanelSnapshot();
@@ -1960,6 +2023,7 @@ const SNAPSHOTS = [['onboarding', async () => {
   log(`snapshot onboarding codex step: ${await win.webContents.executeJavaScript("document.querySelector('#step-codex .glyph').className + ' | ' + document.getElementById('codex-detail').textContent")}`);
   return win;
 }], ...PANEL_TABS.map(t => [`panel-${t}`, () => snapshotPanel(t)]),
+  ['panel-learned-end', async () => { await snapshotPanel('learned'); await panel.webContents.executeJavaScript("document.getElementById('tab-learned').scrollTop = 1e6"); return panel; }],
   ['panel-settings-end', async () => { await snapshotPanel('settings'); await panel.webContents.executeJavaScript("document.getElementById('tab-settings').scrollTop = 1e6"); return panel; }],
   ...(process.env.BUDDY_SNAPSHOT_AGENTS ? [['panel-tasks-end', async () => { await snapshotPanel('tasks'); await panel.webContents.executeJavaScript("document.getElementById('tab-tasks').scrollTop = 1e6"); return panel; }]] : [])];
 async function preparePanelSnapshot() {
@@ -2003,7 +2067,7 @@ function snapshotEventsDir() {
   if (process.env.BUDDY_SNAPSHOT_EVENTS) {
     let at = 0;
     const seed = createEventLog(dir, { now: () => at });
-    for (const e of sampleEvents(Date.now())) { at = e.at; seed.record(e.type, e.data); }
+    for (const e of sampleEvents(Date.now(), 28)) { at = e.at; seed.record(e.type, e.data); } // 4 weeks: the Learning card's line
   }
   log(`snapshot events dir: ${dir}`);
   return dir;
@@ -2064,7 +2128,8 @@ if (primary) app.whenReady().then(async () => {
   agents.on('update', onAgentUpdate);
   agents.on('line', (t, line) => log(`agent ${t.id} | ${line.length > 400 ? `${line.slice(0, 400)}…` : line}`));
   reminders = createReminders(SNAPSHOT ? null : path.join(app.getPath('userData'), 'reminders.json'));
-  learned = createLearned(SNAPSHOT ? null : path.join(app.getPath('userData'), 'learned.json'));
+  learned = createLearned(SNAPSHOT ? null : path.join(app.getPath('userData'), 'learned.json'), { onChange: () => learnedChanged() });
+  if (SNAPSHOT) for (const r of snapshotLearned()) learned.add(r); // never the user's
   if (!SELFTEST) pruneShots(); // at boot: old, extra and orphaned shots
   if (!SNAPSHOT && !SELFTEST) { setTimeout(fireReminders, 3000); setInterval(fireReminders, REMINDER_TICK_MS); } // the first tick fires what came due while Buddy was closed
   createEngine();

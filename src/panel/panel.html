@@ -11,6 +11,7 @@
   <button role="tab" data-tab="home" aria-selected="true"><span>Home</span></button>
   <button role="tab" data-tab="tasks" aria-selected="false" tabindex="-1"><span>Tasks</span></button>
   <button role="tab" data-tab="insights" aria-selected="false" tabindex="-1"><span>Insights</span></button>
+  <button role="tab" data-tab="learned" aria-selected="false" tabindex="-1"><span>Learned</span></button>
   <button role="tab" data-tab="settings" aria-selected="false" tabindex="-1"><span>Settings</span></button>
 </nav>
 
@@ -92,6 +93,11 @@
       <svg id="ins-lat" class="chart" viewBox="0 0 352 44" role="img" aria-labelledby="ins-lat-title"><title id="ins-lat-title">Time to first audio per day, p50 and p90</title></svg>
     </section>
     <section class="card">
+      <div class="card-head"><h3>Learning</h3><span id="ins-learn-sum" class="sum num"></span></div>
+      <svg id="ins-learn" class="chart" viewBox="0 0 352 54" role="img" aria-labelledby="ins-learn-title"><title id="ins-learn-title">Corrections per 100 turns, by week, last 4 weeks</title></svg>
+      <div id="ins-learn-counts" class="sum num"></div>
+    </section>
+    <section class="card">
       <div class="card-head"><h3>Brains</h3><span id="ins-brains-sum" class="sum"></span></div>
       <ol id="ins-brains" class="ranked brains" aria-label="Turns and first audio p50 per model"></ol>
     </section>
@@ -126,6 +132,31 @@
     </div>
     <div class="group-footer">Last 30 days. Everything stays on this PC.</div>
   </div>
+</div>
+
+<div class="tab" id="tab-learned" role="tabpanel" hidden>
+  <p class="intro">Buddy learns from your corrections and the things you teach it. It all stays on this PC.</p>
+  <section class="group">
+    <div class="row"><label class="label" for="learning">Learn from me</label><input type="checkbox" role="switch" class="toggle" id="learning"></div>
+    <div class="row"><label class="label" for="learnShots">Keep screenshots for self-checks</label><input type="checkbox" role="switch" class="toggle" id="learnShots"></div>
+  </section>
+  <div class="group-footer">Up to 30, kept 30 days, never uploaded. Turning this off deletes them.</div>
+
+  <h2 class="group-header"><span>Rules</span><span id="learned-rules-n" class="aside num"></span></h2>
+  <section class="group learned" id="learned-rules"></section>
+
+  <h2 class="group-header"><span>Lessons</span><span id="learned-lessons-n" class="aside num"></span></h2>
+  <section class="group learned" id="learned-lessons"></section>
+  <div id="learned-check-line" class="group-footer"></div>
+
+  <h2 class="group-header"><span>Routes</span><span id="learned-routes-n" class="aside num"></span></h2>
+  <section class="group learned" id="learned-routes"></section>
+
+  <h2 class="group-header"><span>Apps</span><span id="learned-apps-n" class="aside num"></span></h2>
+  <section class="group learned" id="learned-apps"></section>
+
+  <section class="group" id="learned-forget"><button class="row action danger" id="learned-clear">Forget everything</button></section>
+  <div class="group-footer">Forgetting deletes it from this PC, screenshots too.</div>
 </div>
 
 <div class="tab" id="tab-settings" role="tabpanel" hidden>

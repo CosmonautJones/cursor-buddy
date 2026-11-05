@@ -176,3 +176,11 @@ test('sanitizeEvent keeps the learning events enum-only', () => {
   assert.deepStrictEqual(sanitizeEvent('correction', { signal: 'phrase', app: 'winword', committed: true, text: 'no, the blue one' }), { signal: 'phrase', app: 'winword', committed: true });
   assert.deepStrictEqual(sanitizeEvent('learn', { what: 'recipe', op: 'promote', by: 'auto', goal: 'save as pdf' }), { what: 'recipe', op: 'promote', by: 'auto' });
 });
+
+test('diagnosticsAllowed: the export holds the log, settings and event files, never what Buddy learned', () => {
+  const { diagnosticsAllowed } = require('../src/events');
+  for (const n of ['buddy.log', 'settings.json', 'events/events-2026-11-05.jsonl', 'events/events-2026-11-05.jsonl.1']) assert.ok(diagnosticsAllowed(n), n);
+  for (const n of ['learned.json', 'learned.json.tmp', 'learned-shots/l1.jpg', 'history.json', 'reminders.json', 'agents.json', 'events/learned.json']) assert.ok(!diagnosticsAllowed(n), n);
+  const main = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'src', 'main.js'), 'utf8');
+  assert.match(main, /entries\.filter\(e => diagnosticsAllowed\(e\.name\)\)/, 'diagnosticsEntries filters by name');
+});

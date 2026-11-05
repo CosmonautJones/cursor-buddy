@@ -165,10 +165,12 @@ function shotsToPrune(files, lessons, now = Date.now()) {
 
 // ---------- store ----------
 // file null: in memory only (snapshots, tests). shotsDir: where lesson shots live (forget and clear delete them).
-function createLearned(file, { now = Date.now, shotsDir = file ? path.join(path.dirname(file), 'learned-shots') : null } = {}) {
+// onChange: called after every write (main tells the panel).
+function createLearned(file, { now = Date.now, shotsDir = file ? path.join(path.dirname(file), 'learned-shots') : null, onChange = () => {} } = {}) {
   let rows = [];
   if (file) try { const ids = new Set(); rows = JSON.parse(fs.readFileSync(file, 'utf8')).map(clean).filter(r => r && !ids.has(r.id) && ids.add(r.id)); } catch {}
   const save = () => {
+    onChange();
     if (!file) return;
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(`${file}.tmp`, JSON.stringify(rows, null, 2));
@@ -225,4 +227,24 @@ function createLearned(file, { now = Date.now, shotsDir = file ? path.join(path.
   return store;
 }
 
-module.exports = { createLearned, similar, pickLearned, learnedBlock, promote, levelFor, appFrom, mergeTarget, recipeFrom, recipeUpdate, shotsToPrune, SHOT_MAX, SHOT_DAYS, MAX, BLOCK_MAX, HEADER };
+// A synthetic store for --snapshot (SPEC §11.9), never the user's: 2 rules, 3 lessons (one failed its check), 2
+// routes (one trusted) and 3 apps. Rows as add() takes them; checked stays.
+function snapshotLearned(now = Date.now()) {
+  const checked = result => ({ at: now - 3_600_000, result });
+  return [
+    { kind: 'rule', app: '', text: 'Always explain shortcuts.' },
+    { kind: 'rule', app: 'winword', text: 'Never use the ribbon in Word, use shortcuts.' },
+    { kind: 'lesson', app: 'winword', ask: 'save this as a pdf', wrong: 'click Save As', right: 'click Export', checked: checked('pass') },
+    { kind: 'lesson', app: 'excel', ask: 'freeze the top row', wrong: 'click Split', right: 'click Freeze Panes', checked: checked('fail') },
+    { kind: 'lesson', app: '', ask: 'mute the meeting', wrong: 'click the speaker icon', right: 'the microphone button', checked: checked('pass') },
+    { kind: 'recipe', app: 'winword', goal: 'save as pdf', status: 'trusted', runs: 4, clean: 4, fails: 0,
+      steps: [{ kind: 'click', label: 'click File' }, { kind: 'click', label: 'click Export' }, { kind: 'click', label: 'click Create PDF/XPS' }] },
+    { kind: 'recipe', app: 'excel', goal: 'add a filter to this table', status: 'draft', runs: 1, clean: 1, fails: 0,
+      steps: [{ kind: 'click', label: 'click Data' }, { kind: 'click', label: 'click Filter' }] },
+    { kind: 'app', app: 'winword', name: 'Word', turns: 72, level: 'expert' },
+    { kind: 'app', app: 'excel', name: 'Excel', turns: 31, level: 'familiar' },
+    { kind: 'app', app: 'chrome', name: 'Chrome', turns: 6, level: 'familiar', pinned: true },
+  ];
+}
+
+module.exports = { createLearned, snapshotLearned, similar, pickLearned, learnedBlock, promote, levelFor, appFrom, mergeTarget, recipeFrom, recipeUpdate, shotsToPrune, SHOT_MAX, SHOT_DAYS, MAX, BLOCK_MAX, HEADER };

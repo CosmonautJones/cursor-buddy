@@ -39,7 +39,27 @@
   // First letter up: task titles arrive lowercase ('tidy the notes folder').
   const sentenceCase = s => { const t = String(s ?? ''); return t ? t[0].toUpperCase() + t.slice(1) : t; };
 
-  const api = { foldHistory, middleTruncate, modelName, sentenceCase };
+  // Learned tab (SPEC §11.9). A lesson as one line: "In Word: not Save As → Export" ('Not …' when it holds
+  // everywhere). A plain click reads as its target, the way the action pill says it. names: app key -> name.
+  const target = s => String(s ?? '').replace(/^click\s+/i, '');
+  const appName = (key, names = {}) => names[key] || sentenceCase(key);
+  function lessonLine(r, names = {}) {
+    const what = `not ${target(r.wrong)}${r.right ? ` → ${target(r.right)}` : ''}`;
+    return r.app ? `In ${appName(r.app, names)}: ${what}` : sentenceCase(what);
+  }
+  const runs = n => `${n} run${n === 1 ? '' : 's'}`;
+  const recipeBadge = r => (r.status === 'trusted' ? `Trusted · ${runs(r.clean)}` : `Learning · ${runs(r.clean)}`);
+  const appLevelLabel = level => ({ new: 'New', familiar: 'Familiar', expert: 'Expert' })[level] || 'New';
+  // The self-check result line over the lessons' last checks: "8 of 9 lessons hold" ('' before any check). A
+  // lesson holds unless it failed (unknown: nothing wrong was repeated).
+  function checkLine(rows) {
+    const checked = (rows || []).filter(r => r.kind === 'lesson' && r.checked);
+    if (!checked.length) return '';
+    const held = checked.filter(r => r.checked.result !== 'fail').length;
+    return `${held} of ${checked.length} lesson${checked.length === 1 ? '' : 's'} hold${checked.length === 1 ? 's' : ''}`;
+  }
+
+  const api = { foldHistory, middleTruncate, modelName, sentenceCase, lessonLine, recipeBadge, appLevelLabel, appName, checkLine };
   globalThis.PanelView = api;
   if (typeof module !== 'undefined') module.exports = api;
 })();

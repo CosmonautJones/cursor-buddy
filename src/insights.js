@@ -9,8 +9,9 @@ const median = xs => pct(xs.slice().sort((a, b) => a - b), 50);
 const ranked = counts => Object.entries(counts).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([name, count]) => ({ name, count }));
 const firstAudio = evs => evs.filter(e => e.type === 'turn' && Number.isFinite(e.firstAudioMs)).map(e => e.firstAudioMs).sort((a, b) => a - b);
 
-// Last 14 days of turns and latency, plus outcome counts over all the given events.
-function aggregate(events, now = Date.now()) {
+// Last 14 days of turns and latency, plus outcome counts over all the given events. rows: the learned store's
+// rows, for the Learning card's counts and last self-check (SPEC §11.8).
+function aggregate(events, now = Date.now(), rows = []) {
   const dates = Array.from({ length: 14 }, (_, i) => localDate(now - (13 - i) * DAY));
   const byDate = new Map(dates.map(d => [d, []]));
   for (const e of events) if (e.type === 'turn') byDate.get(localDate(Date.parse(e.t)))?.push(e);
@@ -37,7 +38,33 @@ function aggregate(events, now = Date.now()) {
     days, turns: events.filter(e => e.type === 'turn').length,
     latency: { p50: pct(all, 50), p90: pct(all, 90), series },
     actions, agents, lessons, categories: ranked(cats).slice(0, 6), features: ranked(feats), brains: brainStats(events),
+    learning: learningStats(events, now, rows),
   };
+}
+
+// Learning (SPEC §11.8): corrections per 100 answer and act turns per week over the last 4 weeks (oldest first;
+// rate null in a week with no turns), what is learned now, and the last self-check run (the lessons checked at
+// the latest check time): {at, held, total} or null.
+const LEARN_TURNS = new Set(['answer', 'act', 'act-plan']);
+function learningStats(events, now, rows = []) {
+  const weeks = Array.from({ length: 4 }, (_, i) => ({ week: localDate(now - (4 - i) * 7 * DAY), turns: 0, corrections: 0, rate: null }));
+  for (const e of events) {
+    const back = Math.floor((now - Date.parse(e.t)) / (7 * DAY)), w = weeks[3 - back];
+    if (!w || back < 0) continue;
+    if (e.type === 'turn' && LEARN_TURNS.has(e.kind || 'answer')) w.turns++;
+    if (e.type === 'correction') w.corrections++;
+  }
+  for (const w of weeks) w.rate = w.turns ? Math.round(w.corrections / w.turns * 1000) / 10 : null;
+  const counts = { lessons: 0, rules: 0, recipes: 0, trusted: 0, apps: 0 };
+  for (const r of rows) {
+    if (r.kind === 'lesson') counts.lessons++;
+    if (r.kind === 'rule') counts.rules++;
+    if (r.kind === 'recipe') { counts.recipes++; if (r.status === 'trusted') counts.trusted++; }
+    if (r.kind === 'app') counts.apps++;
+  }
+  const checked = rows.filter(r => r.kind === 'lesson' && r.checked), at = Math.max(...checked.map(r => r.checked.at));
+  const last = checked.filter(r => r.checked.at === at);
+  return { weeks, counts, lastCheck: last.length ? { at, held: last.filter(r => r.checked.result !== 'fail').length, total: last.length } : null };
 }
 
 // Brains (SPEC §9.3): turns and first-audio p50 per answering model (an escalated turn counts for the thinker, at
@@ -73,6 +100,8 @@ function weeklyRollup(events, now = Date.now()) {
   if (agentTotal) parts.push(`${plural(agentTotal, 'agent task')} (${['done', 'failed', 'cancelled'].filter(k => ag[k]).map(k => `${ag[k]} ${k}`).join(', ')})`);
   const lessons = week.filter(e => e.type === 'feature' && e.name === 'lesson').length;
   if (lessons) parts.push(plural(lessons, 'lesson'));
+  const [prev, cur] = learningStats(events, now).weeks.slice(-2);
+  if (cur.corrections && cur.rate != null) parts.push(`corrections ${cur.rate.toFixed(1)}/100 turns${prev.rate != null && prev.rate !== cur.rate ? ` (${prev.rate > cur.rate ? '↓' : '↑'} from ${prev.rate.toFixed(1)})` : ''}`);
   return `This week: ${parts.join(', ')}.`;
 }
 
@@ -94,6 +123,8 @@ function sampleEvents(now = Date.now(), days = 14) {
       out.push({ at, type: 'turn', data: turn });
       if (rnd() < 0.35) out.push({ at: at + 4000, type: 'action', data: { kind: pick(['click', 'type', 'key', 'scroll']), outcome: pick(['approved', 'approved', 'approved', 'auto', 'rejected', 'blocked']), access: 'ask', risky: rnd() < 0.15 } });
       if (rnd() < 0.2) out.push({ at: at + 2000, type: 'feature', data: { name: pick(['ink', 'spotlight', 'sketch', 'ink', 'vault-remember']) } });
+      // Corrections, fewer as the days go by (no rnd() here, so the rest of the sample stays as it was).
+      if ((d * 7 + i) % (d > 20 ? 14 : d > 13 ? 20 : d > 6 ? 28 : 40) === 0) out.push({ at: at + 6000, type: 'correction', data: { signal: ['reject', 'phrase', 'reask', 'moved-on'][(d + i) % 4], app: 'winword', committed: (d + i) % 4 !== 2 } });
     }
     if (d % 4 === 1) {
       out.push({ at: base.getTime() + 3_600_000, type: 'feature', data: { name: 'agent' } });
@@ -108,4 +139,4 @@ function sampleEvents(now = Date.now(), days = 14) {
   return out.map(e => ({ ...e, at: Math.min(e.at, now - 1000) })).sort((a, b) => a.at - b.at);
 }
 
-module.exports = { aggregate, weeklyRollup, sampleEvents };
+module.exports = { aggregate, weeklyRollup, sampleEvents, learningStats };

@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
-const { foldHistory, middleTruncate, modelName, sentenceCase } = require('../src/panel/view');
+const { foldHistory, middleTruncate, modelName, sentenceCase, lessonLine, recipeBadge, appLevelLabel, checkLine } = require('../src/panel/view');
 
 const html = fs.readFileSync(path.join(__dirname, '..', 'src', 'panel', 'panel.html'), 'utf8');
 
@@ -69,4 +69,35 @@ test('sentenceCase: first letter up, the rest kept', () => {
   assert.strictEqual(sentenceCase('tidy the notes folder'), 'Tidy the notes folder');
   assert.strictEqual(sentenceCase('fix README'), 'Fix README');
   assert.strictEqual(sentenceCase(''), '');
+});
+
+test('panel: a fifth tab, Learned, between Insights and Settings, with its two switches and four sections', () => {
+  const tabs = [...html.matchAll(/data-tab="(\w+)"/g)].map(m => m[1]);
+  assert.deepStrictEqual(tabs, ['home', 'tasks', 'insights', 'learned', 'settings']);
+  assert.match(html, /<div class="tab" id="tab-learned" role="tabpanel" hidden>/);
+  for (const id of ['learning', 'learnShots']) assert.match(html, new RegExp(`<input type="checkbox" role="switch" class="toggle" id="${id}">`));
+  assert.match(html, /Buddy learns from your corrections and the things you teach it\. It all stays on this PC\./);
+  assert.match(html, /Up to 30, kept 30 days, never uploaded\. Turning this off deletes them\./);
+  for (const id of ['learned-rules', 'learned-lessons', 'learned-routes', 'learned-apps', 'learned-clear', 'ins-learn']) assert.match(html, new RegExp(`id="${id}"`));
+  const js = fs.readFileSync(path.join(__dirname, '..', 'src', 'panel', 'panel.js'), 'utf8');
+  const learned = js.slice(js.indexOf('function renderLearned'), js.indexOf('async function checkLearned'));
+  assert.ok(learned.length > 1000);
+  assert.doesNotMatch(learned, /innerHTML/, 'learned rows are built with el() only');
+  assert.match(learned, /el\('div', 'segmented compact'\)[\s\S]*setAttribute\('role', 'radiogroup'\)/, 'the app level is a segmented radiogroup');
+  for (const ch of ['learned:list', 'learned:update', 'learned:forget', 'learned:clear', 'learned:check']) assert.ok(js.includes(`'${ch}'`), ch);
+});
+
+test("lessonLine, recipeBadge, appLevelLabel, checkLine: the Learned tab's words", () => {
+  const l = { kind: 'lesson', app: 'winword', ask: 'save as pdf', wrong: 'click Save As', right: 'click Export' };
+  assert.strictEqual(lessonLine(l, { winword: 'Word' }), 'In Word: not Save As → Export');
+  assert.strictEqual(lessonLine({ ...l, right: '' }, { winword: 'Word' }), 'In Word: not Save As');
+  assert.strictEqual(lessonLine({ ...l, app: 'ledger' }), 'In Ledger: not Save As → Export');
+  assert.strictEqual(lessonLine({ ...l, app: '', wrong: 'press Ctrl+S', right: 'the blue one' }), 'Not press Ctrl+S → the blue one');
+  assert.strictEqual(recipeBadge({ status: 'trusted', clean: 4 }), 'Trusted · 4 runs');
+  assert.strictEqual(recipeBadge({ status: 'draft', clean: 1 }), 'Learning · 1 run');
+  assert.deepStrictEqual(['new', 'familiar', 'expert', 'x'].map(appLevelLabel), ['New', 'Familiar', 'Expert', 'New']);
+  const checked = result => ({ ...l, checked: { at: 1, result } });
+  assert.strictEqual(checkLine([checked('pass'), checked('pass'), checked('fail'), checked('unknown'), l, { kind: 'rule', checked: { at: 1, result: 'fail' } }]), '3 of 4 lessons hold');
+  assert.strictEqual(checkLine([checked('fail')]), '0 of 1 lesson holds');
+  assert.strictEqual(checkLine([l]), '');
 });

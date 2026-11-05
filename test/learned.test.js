@@ -3,7 +3,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { createLearned, similar, pickLearned, learnedBlock, promote, levelFor, appFrom, MAX, BLOCK_MAX, HEADER } = require('../src/learned');
+const { createLearned, snapshotLearned, similar, pickLearned, learnedBlock, promote, levelFor, appFrom, MAX, BLOCK_MAX, HEADER } = require('../src/learned');
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'buddy-learned-'));
 const steps = n => Array.from({ length: n }, (_, i) => ({ kind: 'click', label: `click Step ${i + 1}` }));
@@ -310,4 +310,17 @@ test('shotsToPrune: orphans, past 30 days, beyond the newest 30, and lessons who
   assert.deepStrictEqual(p.lessons.sort(), ['l3', 'l31', 'l32']); // l3 too old (and the oldest), l31 beyond the newest 30, l32 has no file
   assert.strictEqual(SHOT_MAX, 30);
   assert.deepStrictEqual(shotsToPrune([], [], now), { orphans: [], lessons: [] });
+});
+
+test('snapshotLearned: a valid synthetic set (2 rules, 3 lessons with one failed check, 2 routes one trusted, 3 apps); onChange on writes', () => {
+  let changes = 0;
+  const store = createLearned(null, { onChange: () => changes++ });
+  for (const r of snapshotLearned(1000)) assert.ok(store.add(r), JSON.stringify(r));
+  const rows = store.list(), n = kind => rows.filter(r => r.kind === kind).length;
+  assert.deepStrictEqual([n('rule'), n('lesson'), n('recipe'), n('app')], [2, 3, 2, 3]);
+  assert.strictEqual(rows.filter(r => r.checked?.result === 'fail').length, 1);
+  assert.strictEqual(rows.filter(r => r.status === 'trusted').length, 1);
+  assert.strictEqual(changes, 10);
+  store.touch([rows[0].id]); store.forget(rows[1].id);
+  assert.strictEqual(changes, 12);
 });

@@ -143,4 +143,8 @@ function redactLog(text) {
   }).join('\n');
 }
 
-module.exports = { FIELDS, sanitizeEvent, createEventLog, categorize, redactLog, localDate };
+// Pure: the only files the diagnostics zip may hold, by name (SPEC §11.10): the redacted log, settings and the event
+// files. Never learned.json, learned-shots/, history.json, reminders or agents.
+const diagnosticsAllowed = name => name === 'buddy.log' || name === 'settings.json' || /^events\/events-[\d-]+\.jsonl(\.1)?$/.test(name);
+
+module.exports = { FIELDS, sanitizeEvent, createEventLog, categorize, redactLog, localDate, diagnosticsAllowed };

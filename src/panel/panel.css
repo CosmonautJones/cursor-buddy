@@ -116,3 +116,31 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; margin-rig
 .ranked.brains .n { white-space: nowrap; }
 .chips { display: flex; flex-wrap: wrap; gap: var(--space-1); }
 .chip { font: var(--type-footnote); padding: 3px 8px; border-radius: var(--r-full); background: var(--fill); color: var(--muted); white-space: nowrap; }
+
+/* Learned: one sentence, the two switches, then a grouped list per kind. A row is its text (wrapping to two
+   lines) with a caption under it, then plain-button actions; an inline editor takes the text's place. */
+#tab-learned .intro { margin: 0 var(--space-4) var(--space-3); color: var(--muted); }
+.group.learned > .row { align-items: center; gap: var(--space-2); padding-right: var(--space-2); }
+.group.learned .label .text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.group.learned .label .sub { font: var(--type-caption); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 1px; }
+.group.learned .btn.plain { flex: none; min-height: 28px; }
+.group.learned > .row.none { color: var(--muted); padding-right: var(--space-4); }
+.group.learned > .row > .dot { width: 6px; height: 6px; margin-right: 2px; }
+.group.learned > .row > .dot.blank { visibility: hidden; }
+.group.learned > button.row.action { padding-right: var(--space-4); }
+.group.learned > button.row.action:disabled { color: var(--faint); background: none; }
+.group.learned .edit { flex: 1; min-width: 0; height: 28px; padding: 0 var(--space-2); border: none; border-radius: var(--r-s); background: var(--fill); box-shadow: inset 0 0 0 1px var(--accent); }
+.group.learned .route { cursor: default; padding-left: var(--space-3); }
+.group.learned .route:hover { background: var(--fill); }
+.group.learned .route:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.group.learned .route .chevron { margin: 0 2px 0 0; }
+.badge { flex: none; font: 600 11px/18px var(--font-ui); padding: 0 8px; border-radius: var(--r-full); background: var(--fill); color: var(--muted); white-space: nowrap; }
+.badge.trusted { color: var(--success); background: color-mix(in srgb, var(--success) 14%, transparent); }
+.group.learned > .route-steps { --inset: 38px; padding: var(--space-1) var(--space-4) var(--space-3) 38px; }
+.route-steps .steps { margin: 0; padding-left: 18px; color: var(--muted); font: var(--type-caption); }
+.route-steps .steps li { padding: 2px 0; }
+.group.learned .segmented.compact span { padding: 0 6px; font: var(--type-caption); font-weight: 500; }
+.group.learned .segmented.compact input:checked + span { font-weight: 600; }
+#learned-forget { margin-top: var(--space-5); }
+button.row.action.danger { color: var(--danger); justify-content: center; }
+button.row.action.danger:disabled { opacity: .45; background: none; }
