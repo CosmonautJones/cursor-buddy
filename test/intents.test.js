@@ -147,6 +147,14 @@ test('ruleIntent: a rule said outright, with its lead kept, here or everywhere',
     'always?', 'Do you always do that?', 'Next time, what should I click?', 'stop talking', 'stop doing that', 'stop', 'stop the timer',
     'remember that I prefer tea', 'how do I always show the ruler', 'where is the next button', 'I like this one'];
   for (const t of no) assert.strictEqual(I.ruleIntent(t), null, t);
+  // review round 6: a request for right now is no rule, a softener doesn't make one; "stop …ing" needs a habit word
+  for (const t of ['stop sharing my screen', 'stop talking please', 'stop talking for a second', 'stop doing that please', 'stop doing that now please', 'stop drawing on my screen'])
+    assert.strictEqual(I.ruleIntent(t), null, t);
+  assert.ok(I.ruleIntent('stop explaining the basics every time'));
+  assert.deepStrictEqual(I.ruleIntent('from now on keep answers short please'), { text: 'From now on keep answers short.', here: false });
+  // after Buddy asked something, "I prefer the shortcut" answers it; "from now on" still makes a rule
+  for (const t of ['I prefer the shortcut', 'I prefer the old one', "I'd prefer the menu", 'I like it when it works']) assert.strictEqual(I.ruleIntent(t, '', { asked: true }), null, t);
+  assert.ok(I.ruleIntent('from now on use shortcuts', '', { asked: true }));
 });
 
 test('correctionIntent: no/wrong/not that leads, the right text after them', () => {
@@ -160,6 +168,23 @@ test('correctionIntent: no/wrong/not that leads, the right text after them', () 
     'not now', 'not that bad', 'wrong button', 'no?', 'nothing', 'never mind', 'now open Chrome', 'know what I mean', 'next',
     'yes', 'okay do it', 'where is the save button', 'the other day I saw a menu', "no, I'm good"];
   for (const t of no) assert.strictEqual(I.correctionIntent(t), null, t);
+  // review round 6: polite closings after no, and filler or new requests after "I meant / I mean / I wanted / I said"
+  const closings = ['nope, that is all', 'no that is fine', 'no, that is it', "no, I'm all set", 'no all set', 'no, not right now', 'no, not yet',
+    'no, later', 'no, just curious', 'no I was just asking', 'no, I got it', 'no I can do it myself', 'no, that works', 'no that helps',
+    'no, perfect', 'no, sounds good', 'no you got it', 'no, that was right', 'no no that is right', 'no, never mind', 'no, next', 'no, cancel',
+    'I meant to ask about Excel', 'I wanted to know how to save', 'I mean it works', 'I mean, how do I export', 'I said thanks'];
+  for (const t of closings) assert.strictEqual(I.correctionIntent(t), null, t);
+  assert.strictEqual(right('no no, the other one'), '');
+  // after an answer that asked something ("Want me to open it?"), a bare no answers it; words after it still correct
+  for (const t of ['no', 'No.', 'nope']) assert.strictEqual(I.correctionIntent(t, { asked: true }), null, t);
+  assert.strictEqual(I.correctionIntent('no, the blue one', { asked: true }).right, 'the blue one');
+  assert.strictEqual(I.correctionIntent("that's wrong", { asked: true }).right, '');
+});
+
+test('declineIntent: a polite no to an offered action is not a correction (review round 6)', () => {
+  for (const t of ['no thanks', 'no worries', 'not now', 'not yet', 'never mind', 'hold on', 'wait', 'maybe later', 'no, I am good', 'nope, I can do it'])
+    assert.strictEqual(I.declineIntent(t), true, t);
+  for (const t of ['no', 'no, the Save As one', 'wrong one', 'click Export instead', '']) assert.strictEqual(I.declineIntent(t), false, t);
 });
 
 test('learning intents leave the local commands and approval replies alone', () => {
@@ -174,7 +199,11 @@ test('learning intents leave the local commands and approval replies alone', () 
 test('reaskIntent: a question like the previous one within 120 s', () => {
   const prev = { text: 'how do I save this as a pdf', at: NOW };
   assert.strictEqual(I.reaskIntent('how do I save this as a PDF?', prev, NOW + 30_000), true);
-  assert.strictEqual(I.reaskIntent('save this as pdf', prev, NOW + 119_000), true);
+  assert.strictEqual(I.reaskIntent('how can I save this as pdf', prev, NOW + 119_000), true);
+  // review round 6: only a question re-asks, and never after an action ran
+  for (const t of ['scroll down', 'zoom in', 'make it bigger', 'next slide', 'undo that', 'open chrome', 'read me the next paragraph', 'save this as pdf'])
+    assert.strictEqual(I.reaskIntent(t, { text: t, at: NOW }, NOW + 10_000), false, t);
+  assert.strictEqual(I.reaskIntent('how do I save this as a pdf', { ...prev, did: 'click Save' }, NOW + 10_000), false);
   assert.strictEqual(I.reaskIntent('how do I save this as a pdf', prev, NOW + 121_000), false); // too late
   assert.strictEqual(I.reaskIntent('how do I print this', prev, NOW + 10_000), false);
   assert.strictEqual(I.reaskIntent('how do I save this as a pdf', null, NOW), false);

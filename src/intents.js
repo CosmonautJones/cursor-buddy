@@ -174,13 +174,18 @@ function drawingCommand(text, { lesson = false, replayable = false, persistent =
 // ("from now on keep answers short", "never use the ribbon in Word, use shortcuts", "stop drawing so much"), not a
 // question -> {text, here} or null. text is their own words with the lead kept ("Always explain shortcuts."); here:
 // it names the current app (appName, "in Word …"), so it is stored for this app only.
-const RULE_LEAD = /^(?:from now on|next time|always|never(?! ?mind\b)|stop \w+ing\b(?! (?:that|it|this|now)$)|i prefer|i like it when|i'd prefer|i would prefer)\b[\s,:]*(.*)$/i;
-function ruleIntent(text, appName = '') {
+// A trailing softener ("please", "now", "for a second") never makes a rule; "stop …ing" needs a habit word ("stop
+// drawing so much", "stop explaining the basics to me"), so "stop sharing my screen" stays a request. asked: Buddy's
+// last answer (within 90 s) ended in a question, so "I prefer the shortcut" answers it and is no rule.
+const SOFTENERS = /(?:[\s,]+(?:please|now|right now|for (?:a|one) (?:sec|second|moment|minute)|buddy|thanks|thank you))+$/i;
+const RULE_LEAD = /^(?:from now on|next time|always|never(?! ?mind\b)|stop \w+ing\b(?=.*\b(?:so much|so often|all the time|every time|always|anymore|any more|when|whenever|unless|before|after|to me)\b)|i prefer|i like it when|i'd prefer|i would prefer)\b[\s,:]*(.*)$/i;
+const PREFER_LEAD = /^(?:i prefer|i like it when|i'd prefer|i would prefer)\b/i;
+function ruleIntent(text, appName = '', { asked = false } = {}) {
   const raw = String(text || '').trim();
   if (/\?\s*$/.test(raw)) return null;
-  const t = norm(raw).replace(POLITE, '');
+  const t = norm(raw).replace(POLITE, '').replace(SOFTENERS, '');
   const m = RULE_LEAD.exec(t);
-  if (!m || !/[a-z]{2,}/i.test(m[1]) || /^(?:mind|again|ever|before)$/i.test(m[1])) return null;
+  if (!m || !/[a-z]{2,}/i.test(m[1]) || /^(?:mind|again|ever|before)$/i.test(m[1]) || (asked && PREFER_LEAD.test(t))) return null;
   const said = `${t.charAt(0).toUpperCase()}${t.slice(1)}.`;
   const words = s => ` ${String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
   const name = words(appName).trim(), said2 = words(t);
@@ -190,31 +195,43 @@ function ruleIntent(text, appName = '') {
 
 // correctionIntent: "that was wrong", said in a whole short utterance or as its lead: "no", "nope", "wrong",
 // "that's wrong", "not that (one)", "the other one", "wrong one", "that's not it", "I meant …", "no, I wanted …".
-// -> {right} (the words after the lead, '' for none) or null. "no worries", "no thanks", "nope, that's fine" are not.
+// -> {right} (the words after the lead, '' for none) or null. "no worries", "no thanks", "nope, that's fine", "no, I'm
+// all set", "I meant to ask …" are not. asked: Buddy's last answer ended in a question, so a bare "no" answers it.
 const NO_LEAD = /^(?:no|nope|nah)\b[\s,.!:;-]*/i;
-const WRONG_LEAD = /^(?:that's wrong|that is wrong|that's not it|that is not it|that's not right|that is not right|that's not what i (?:meant|wanted|asked)|wrong one|that's the wrong one|wrong(?=[\s,.!:;-]*$|[,.!:;-])|not that one|not that(?=[\s,.!:;-]*$|[,.!:;-])|not this one|the other one|i meant|i mean|i wanted|i said)\b[\s,.!:;-]*/i;
-const NOT_WRONG = /^(?:worries|worry|problem|prob|probs|thanks|thank you|thank|idea|clue|rush|need|way|doubt|more|longer|it's (?:fine|ok|okay|good|alright|all right)|that's (?:fine|ok|okay|good|all|it|alright|all right|right|correct|perfect|great)|i'm (?:good|fine|ok|okay)|all good|good|fine|ok|okay|i'm done|that's it)\b/i;
-function correctionIntent(text) {
+const WRONG_LEAD = /^(?:that's wrong|that is wrong|that's not it|that is not it|that's not right|that is not right|that's not what i (?:meant|wanted|asked)|wrong one|that's the wrong one|wrong(?=[\s,.!:;-]*$|[,.!:;-])|not that one|not that(?=[\s,.!:;-]*$|[,.!:;-])|not this one|the other one|i meant(?! to (?:ask|say|know|see|check)\b)|i mean(?=[\s,]+(?:the|that|this|not)\b)|i wanted(?! to (?:know|ask|see|say|check)\b)|i said(?! (?:thanks|thank you|ok|okay)\b))\b[\s,.!:;-]*/i;
+const NOT_WRONG = /^(?:worries|worry|problem|prob|probs|thanks|thank you|thank|idea|clue|rush|need|way|doubt|more|longer|it's (?:fine|ok|okay|good|alright|all right)|that's (?:fine|ok|okay|good|all|it|alright|all right|right|correct|perfect|great)|i'm (?:good|fine|ok|okay|done|all set)|all good|good|fine|ok|okay|that's it|all set|(?:i |you )?got it|i've got it|not (?:now|yet|right now|today)|(?:maybe )?later|just (?:curious|asking|wondering|checking)|i was just|that (?:works|helps|helped|was (?:it|right|good|great|perfect|helpful))|that'll do|sounds good|perfect|great|cool|never ?mind|cancel|stop|next|leave it|i'll do it|i can do it)\b/i;
+const contract = s => s.replace(/\bthat is\b/gi, "that's").replace(/\bit is\b/gi, "it's").replace(/\bi am\b/gi, "i'm").replace(/\bthat will\b/gi, "that'll").replace(/\bi will\b/gi, "i'll");
+function correctionIntent(text, { asked = false } = {}) {
   const raw = String(text || '').trim();
   if (/\?\s*$/.test(raw)) return null;
   const t = norm(raw).replace(POLITE, '');
   if (!t || t.split(' ').length > 20) return null;
   let rest = t, lead = false;
-  const no = NO_LEAD.exec(rest);
-  if (no) {
+  for (let no = NO_LEAD.exec(rest); no; no = NO_LEAD.exec(rest)) { // every leading no: "no no, that's right"
     rest = rest.slice(no[0].length);
-    if (NOT_WRONG.test(rest)) return null;
+    if (NOT_WRONG.test(contract(rest))) return null;
     lead = true;
   }
   const wrong = WRONG_LEAD.exec(rest);
   if (wrong) { rest = rest.slice(wrong[0].length); lead = true; }
   if (!lead) return null;
-  return { right: rest.replace(/^(?:it's|its|it was|it is)\s+/i, '').replace(/[,.!\s]+$/, '').trim().slice(0, 100) };
+  const right = rest.replace(/^(?:it's|its|it was|it is)\s+/i, '').replace(/[,.!\s]+$/, '').trim().slice(0, 100);
+  return asked && !wrong && !right ? null : { right };
 }
 
-// A re-ask (SPEC §11.4.2, signal 4): an answer-turn question like the previous one (similar >= 0.7) within 120 s.
-// prev: {text, at} of the previous answer turn's question and when that answer finished.
-const REASK_MS = 120_000;
-const reaskIntent = (text, prev, now = Date.now()) => !!prev?.text && now - prev.at <= REASK_MS && similar(text, prev.text) >= 0.7;
+// A polite decline of an offered action ("no thanks", "not now", "maybe later", "hold on"): no sign it was wrong.
+const DECLINE = /^(?:(?:no|nope|nah)\b[\s,.!]*)?(?:thanks|thank you|worries|need|not (?:now|yet|right now|today)|(?:maybe )?later|never ?mind|hold on|wait|cancel|stop|i'm good|all good|i'll do it|i can do it|i've got it|i got it|leave it)\b/i;
+const declineIntent = text => {
+  const t = contract(norm(text).replace(POLITE, ''));
+  return !!t && (DECLINE.test(t) || (NO_LEAD.test(t) && !correctionIntent(t)));
+};
 
-module.exports = { replayIntent, keepIntent, clearIntent, nextIntent, drawingCommand, reminderIntent, cancelReminderIntent, reminderSpeech, reminderLine, clipboardIntent, summarizeIntent, replyIntent, recallIntent, durationMs, localDate, ruleIntent, correctionIntent, reaskIntent, REASK_MS };
+// A re-ask (SPEC §11.4.2, signal 4): an answer-turn question like the previous one (similar >= 0.7) within 120 s.
+// prev: {text, at, did} of the previous answer turn's question, when that answer finished and its action's label.
+// Only a question counts, and not after an action: "scroll down" twice is the same request again, not a re-ask.
+const REASK_MS = 120_000;
+const QUESTION_FORM = /^(?:how|where|what|what's|whats|why|which|who|when|can|could|is|are|does|do|did|should)\b/i;
+const reaskIntent = (text, prev, now = Date.now()) => !!prev?.text && !prev.did && now - prev.at <= REASK_MS
+  && (/\?\s*$/.test(String(text || '').trim()) || QUESTION_FORM.test(norm(text).replace(POLITE, ''))) && similar(text, prev.text) >= 0.7;
+
+module.exports = { replayIntent, keepIntent, clearIntent, nextIntent, drawingCommand, reminderIntent, cancelReminderIntent, reminderSpeech, reminderLine, clipboardIntent, summarizeIntent, replyIntent, recallIntent, durationMs, localDate, ruleIntent, correctionIntent, declineIntent, reaskIntent, REASK_MS };

@@ -234,7 +234,7 @@ function renderLearned(list) {
     else if (lessons.some(x => x.checked)) row.prepend(el('span', 'dot blank')); // keeps the texts in one column
     return row;
   }) : [emptyRow('When you correct Buddy, it notes what you wanted.')]),
-  Object.assign(el('button', 'row action', checkingLearned ? 'Checking…' : 'Check what I’ve learned'), { id: 'learned-check', disabled: checkingLearned || !lessons.some(r => r.shot), onclick: checkLearned }));
+  Object.assign(el('button', 'row action', checkingLearned ? 'Checking…' : 'Check what I’ve learned'), { id: 'learned-check', disabled: checkingLearned || !settings.learning || !lessons.some(r => r.shot), onclick: checkLearned }));
   const line = PanelView.checkLine(lessons);
   $('learned-check-line').textContent = line || (lessons.length && !lessons.some(r => r.shot) ? 'Checks use a lesson’s screenshot.' : '');
   $('learned-check-line').hidden = !$('learned-check-line').textContent;

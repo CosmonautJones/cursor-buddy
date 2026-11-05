@@ -27,10 +27,10 @@ const vault = require('./vault');
 const { createEventLog, categorize, redactLog, localDate, diagnosticsAllowed } = require('./events');
 const { aggregate, weeklyRollup, sampleEvents } = require('./insights');
 const { zip } = require('./zip');
-const { drawingCommand, reminderIntent, cancelReminderIntent, reminderSpeech, reminderLine, clipboardIntent, summarizeIntent, replyIntent, recallIntent, ruleIntent, correctionIntent, reaskIntent } = require('./intents');
+const { drawingCommand, reminderIntent, cancelReminderIntent, reminderSpeech, reminderLine, clipboardIntent, summarizeIntent, replyIntent, recallIntent, ruleIntent, correctionIntent, declineIntent, reaskIntent } = require('./intents');
 const { createReminders } = require('./reminders');
 const { selfCheck } = require('./selfcheck');
-const { createLearned, snapshotLearned, pickLearned, learnedBlock, appFrom, promote, mergeTarget, recipeFrom, recipeUpdate, shotsToPrune } = require('./learned');
+const { createLearned, snapshotLearned, pickLearned, learnedBlock, appFrom, promote, mergeTarget, recipeFrom, recipeUpdate, shotsToPrune, credentialValue, pendingStep, replacedRight } = require('./learned');
 
 const ROOT = path.join(__dirname, '..');
 const SELFTEST = process.argv.includes('--selftest');
@@ -490,10 +490,13 @@ ipcMain.on('transcript', async (_e, { text, ms, error, micError, turn }) => {
     if (reply === 'approve' && !early) return approveAction('voice');
     track('action', { outcome: 'rejected', by: reply === 'reject' ? 'voice' : 'moved-on', kind: act.action.kind, risky: !!act.action.risk?.risky, access: store.get().access });
     const skip = reply === 'reject' && act.action.kind === 'task' && taskQueue.length; // "no" to one task of a batch: offer the next
-    const proposed = act.action, from = { ask: act.goal, wrong: proposed.label, app: (act.app || turnApp).key, screens: currentScreens, turn: lastAnswer?.turn };
+    const proposed = act.action, from = { ask: act.goal, wrong: proposed.label, app: (act.app || turnApp).key, screens: currentScreens, turn: lastAnswer?.turn, correcting: lastAnswer?.correcting };
     act.dispatch('reject'); endAct(); loopTrouble('reject');
-    movedOn = reply !== 'reject';
-    if (proposed.kind !== 'level') noteCorrection(reply === 'reject' ? 'reject' : 'moved-on', from, reply === 'reject' ? correctionIntent(text)?.right || '' : text);
+    movedOn = reply === 'other';
+    // Not a correction (SPEC §11.14): a yes from a press that began before the offer, a polite decline ("no thanks",
+    // "maybe later"), or something routed elsewhere (remember, a reminder, a rule, a level or mode switch, recall).
+    const routed = vault.rememberIntent(text) || reminderIntent(text) || cancelReminderIntent(text) || ruleIntent(text) || levelCommand(text) || modeCommand(text) || recallIntent(text);
+    if (proposed.kind !== 'level' && reply !== 'approve' && !declineIntent(text) && !routed) noteCorrection(reply === 'reject' ? 'reject' : 'moved-on', from, reply === 'reject' ? correctionIntent(text)?.right || '' : text);
     if (skip) return offerNextTask('Okay, skipped.');
     taskQueue = [];
     if (reply === 'reject') return say(HINTS.cancelled);
@@ -509,7 +512,7 @@ ipcMain.on('transcript', async (_e, { text, ms, error, micError, turn }) => {
   if (newMode) { toOverlays('ink-clear'); setBuddyMode(newMode, 'voice'); return say(`${MODES[newMode].name} mode.`); }
   const fact = vault.rememberIntent(text);
   if (fact) { toOverlays('ink-clear'); return rememberFact(fact); }
-  const rule = learningOn() ? ruleIntent(text, turnApp.name) : null;
+  const rule = learningOn() ? ruleIntent(text, turnApp.name, { asked: answeredAsk() }) : null;
   if (rule) { toOverlays('ink-clear'); return saveRule(rule); }
   if (cancelReminderIntent(text)) { toOverlays('ink-clear'); return cancelReminder(null, 'voice'); }
   const reminder = reminderIntent(text);
@@ -559,9 +562,12 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
   // What Buddy has learned with this user (SPEC §11.6), picked for this turn's app and question. An act step matches
   // on its loop's goal in the app the loop started in; an escalation rebuilds the same block but counts nothing.
   const acting = mode === 'act' || mode === 'act-plan', appNow = acting && act.active() ? act.app || turnApp : turnApp;
-  const learnedRows = settingsNow.learning && learned ? pickLearned(learned.list(), { app: appNow.key, text: acting ? opts.goal ?? act.goal : text, mode }) : [];
+  const learnedRows = settingsNow.learning && learned ? pickLearned(learned.list(), { app: appNow.key, text: acting ? opts.goal ?? act.goal : mode.startsWith('teach-') ? opts.lesson?.goal || text : text, mode }) : [];
   const route = learnedRows.find(r => r.kind === 'recipe');
   blockRoute = route ? { turn, id: route.id, trusted: route.status === 'trusted' } : null; // a loop this turn starts or continues used it
+  if ((mode === 'answer' || acting) && !opts.escalated) { // what a correction of this turn points at (SPEC §11.4.2), from its start
+    lastAnswer = { turn, ask: acting ? (opts.goal ?? act.goal) : text, said: '', did: '', marked: '', asked: false, correcting: !!opts.correction, app: appNow.key, screens, at: Date.now() };
+  } else if (opts.escalated && lastAnswer?.turn === turn) lastAnswer.said = ''; // the thinker's answer, not the bridge
   const t0 = Date.now();
   captionHold = opts.captionHold ? { turn, ms: opts.captionHold } : null;
   if (!opts.escalated) beginTurnStat(turn, mode, voiceStat?.turn === turn ? { transcriptMs: voiceStat.transcriptMs, start: voiceStat.start, category: voiceStat.category } : {});
@@ -614,6 +620,11 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
         openAgentCard();
       }
       if (action) { offered = true; offeredLabel = action.label || ''; }
+      if (lastAnswer?.turn === turn) { // filled as it plays, so a turn cut off mid-answer is still the one corrected
+        if (!lastAnswer.said && speech) lastAnswer.said = firstSentences(speech, 1).slice(0, 100);
+        if (action) lastAnswer.did = offeredLabel;
+        lastAnswer.marked ||= [point, ...marks].find(v => v?.label && (v === point || ['circle', 'box', 'arrow'].includes(v.kind)))?.label || '';
+      }
       drawn.push({ text: speech, point, marks });
       toEngine('speak', { text: speech, point, marks, turn, brain: role, ...(action && { action }) });
     }
@@ -666,10 +677,10 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
     history.add({ user: mode === 'act' || mode === 'act-plan' ? `(continuing) ${opts.goal ?? act.goal}` : mode === 'review' || mode === 'recall' ? opts.said || `(${mode})` : text || `(${mode})`, assistant: cleanSpeech(r.text || ''), at: new Date().toISOString() });
     sessionTurn(history.recent(1)[0]);
     broadcast('history', history.list());
-    if (mode === 'answer' || acting) { // what a correction of this turn would point at (SPEC §11.4.2)
-      const said = firstSentences(cleanSpeech(r.text || ''), 1).slice(0, 100);
-      lastAnswer = { turn, ask: acting ? (opts.goal ?? act.goal) : text, said, did: offeredLabel, app: appNow.key, screens, at: Date.now() };
-      if (learningOn()) lessonAnswered(turn, appNow.key, offeredLabel || said);
+    if ((mode === 'answer' || acting) && lastAnswer?.turn === turn) { // the whole answer is in: its first sentence, and did it ask?
+      const speech = cleanSpeech(r.text || ''), said = firstSentences(speech, 1).slice(0, 100);
+      Object.assign(lastAnswer, { said: said || lastAnswer.said, did: offeredLabel, asked: !offered && /\?["')\s]*$/.test(speech), at: Date.now() });
+      if (learningOn()) lessonAnswered(turn, appNow.key, answerLabel(lastAnswer));
     }
   } catch (err) {
     log(`turn failed: ${err.message}`);
@@ -1024,7 +1035,7 @@ async function approveAction(by) {
   }
   if (!META_KINDS.has(a.kind)) sessionCount(a.kind === 'task' ? 'agents' : 'actions');
   if (!act.dispatch('executed', { result: failed ? `failed: ${failed}` : a.kind === 'task' ? 'agent started' : 'done' })) return; // stopped while it ran
-  if (failed) { act.escalateNext = true; log('act: step failed, one more try on the thinker'); }
+  if (failed) { act.escalateNext = true; loopTrouble('fail'); log('act: step failed, one more try on the thinker'); }
   if (a.kind === 'task') { // it runs in the background; a Dev mode batch offers its next task
     act.dispatch('settled'); act.dispatch('finish'); endAct(); setMode('idle');
     caption('buddy', a.batch ? `Started ${a.batch.length} agents.` : `Started the agent on ${a.title}.`);
@@ -1089,11 +1100,16 @@ function say(text) {
 const CORRECTION_MS = 90_000, COMMIT_MS = 60_000, SHOT_WIDTH = 1280;
 let lastAnswer = null, pendingLesson = null, blockRoute = null;
 const learningOn = () => !!(learned && store.get().learning);
+// The latest answer ended in a question ("Want me to open it?") within the correction window: a bare "no" or
+// "I prefer the shortcut" answers it. answerLabel: what that answer did, pointed at or said, for a lesson's wrong
+// or right (an action label, else "point at <mark>", else its first sentence).
+const answeredAsk = (prev = lastAnswer) => !!prev?.asked && Date.now() - prev.at <= CORRECTION_MS;
+const answerLabel = a => a.did || (a.marked && `point at ${a.marked}`) || a.said;
 const shotsDir = () => path.join(app.getPath('userData'), 'learned-shots');
 
 // "from now on ...": stored here or everywhere, answered locally (no model call).
 function saveRule(r) {
-  if (vault.looksSecret(r.text)) { log('learned rule refused (secret)'); return say("I won't store that, it looks like a secret."); }
+  if (vault.looksSecret(r.text) || credentialValue(r.text)) { log('learned rule refused (secret)'); return say("I won't store that, it looks like a secret."); }
   const where = r.here ? turnApp.key : '';
   const same = learned.list().find(x => x.kind === 'rule' && x.app === where && x.text.toLowerCase() === r.text.toLowerCase());
   const row = same || learned.add({ kind: 'rule', app: where, text: r.text });
@@ -1108,24 +1124,24 @@ function saveRule(r) {
 function correctionSignal(text, noted = false) {
   const prev = lastAnswer, now = Date.now();
   if (!prev?.ask) return null;
-  const said = now - prev.at <= CORRECTION_MS ? correctionIntent(text) : null;
-  if (said) { if (!noted) noteCorrection('phrase', { ask: prev.ask, wrong: prev.did || prev.said, app: prev.app, screens: prev.screens, turn: prev.turn }, said.right); }
-  else if (reaskIntent(text, { text: prev.ask, at: prev.at }, now)) { log('correction: reask'); track('correction', { signal: 'reask', app: prev.app, committed: false }); }
+  const said = now - prev.at <= CORRECTION_MS ? correctionIntent(text, { asked: answeredAsk(prev) }) : null;
+  if (said) { if (!noted) noteCorrection('phrase', { ask: prev.ask, wrong: answerLabel(prev), app: prev.app, screens: prev.screens, turn: prev.turn, correcting: prev.correcting }, said.right); }
+  else if (reaskIntent(text, { text: prev.ask, at: prev.at, did: prev.did }, now)) { log('correction: reask'); track('correction', { signal: 'reask', app: prev.app, committed: false }); }
   else return null;
   return { said: prev.said, did: prev.did };
 }
 
-// from: the corrected turn {ask, wrong, app, screens, turn}. A second correction of the answer that followed the
-// pending one replaces its wrong; a correction of anything else commits the pending one first.
+// from: the corrected turn {ask, wrong, app, screens, turn, correcting}. A second correction of the same chain (the
+// answer that followed the pending one, see pendingStep) replaces its wrong; anything else commits it first.
 function noteCorrection(signal, from, right = '') {
   if (!learningOn() || !from?.ask || !from.wrong) return;
-  const p = pendingLesson;
-  if (p && p.answered && from.turn !== p.answerTurn) commitLesson('next');
-  else if (p) {
+  const p = pendingLesson, step = pendingStep(p, from);
+  if (step === 'commit') commitLesson('next');
+  else if (step === 'replace') {
     log(`correction: ${signal} (replaces the pending lesson's wrong)`);
     track('correction', { signal: p.signal, app: p.app, committed: false });
     clearTimeout(p.timer);
-    Object.assign(p, { signal, wrong: from.wrong, answered: false, fill: '', ...(right && { right: String(right).slice(0, 100) }) });
+    Object.assign(p, { signal, wrong: from.wrong, answered: false, fill: '', right: replacedRight(p, from.wrong, right) });
     return;
   }
   log(`correction: ${signal}`);
@@ -1253,7 +1269,7 @@ ipcMain.handle('learned:clear', () => {
 let checking = false;
 const CHECK_MAX = 10;
 ipcMain.handle('learned:check', async () => {
-  if (!learned || checking || mode !== 'idle' || listening) return learnedList();
+  if (!learningOn() || checking || mode !== 'idle' || listening) return learnedList(); // the switch off: nothing goes to the model
   checking = true;
   const at = Date.now(), names = Object.fromEntries(learned.list().filter(r => r.kind === 'app').map(r => [r.app, r.name]));
   const lessons = learned.list().filter(r => r.kind === 'lesson' && r.shot).sort((a, b) => b.created - a.created).slice(0, CHECK_MAX);

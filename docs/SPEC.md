@@ -1486,3 +1486,72 @@ Built in three commits on `main`: Task 1 `cd87bda` (foundations), Task 2 `300ddf
   - A `learn` clear event carries no `what`.
   - Routes list trusted ones first.
 
+
+### 11.14 Review round 6: fixes on main
+
+Four reviewers (lifecycle, intents, privacy, effect) sent 25 findings on v0.7. Each one was checked against the code, and every fix that a pure function can carry has a test. Where this section and §11.4 to §11.6 disagree, this section wins.
+
+**Fixed: corrections and lessons (`main.js`, `intents.js`, `learned.js`).**
+- **What a correction points at.** `lastAnswer` is now set when an answer or act turn starts. Its first sentence, action label and first POINT/CIRCLE/BOX/ARROW label are filled in as segments play. A turn the user cut off mid-answer is therefore the one corrected, not the turn before it.
+- **wrong and right.** Without an action, `wrong` (and the fill for `right`) is "point at <label>" when the answer marked something, and its first sentence only when it marked nothing.
+- **Pending lesson (pure `pendingStep` and `replacedRight`).** A new correction replaces the pending lesson only in the same chain:
+  - the answer that followed it, or
+  - before any answer, the same question in the same app, or the cut-off turn that carried its correction.
+
+  Anything else commits the pending lesson first. On a replace, `right` takes the new words. Otherwise the old `right` stays, unless the newer wrong answer was that `right`, so a lesson can no longer read "not X; they wanted X".
+- **Answers that asked a question.** When the answer ended with a spoken question and offered no action ("Want me to open it?"), the following are no longer corrections:
+  - a bare "no" (`correctionIntent(text, {asked})`);
+  - an "I prefer / I'd prefer / I like it when …" reply (`ruleIntent(text, app, {asked})`), which goes to the model instead of being saved as a rule.
+
+  "no, the blue one" and "that's wrong" still count as corrections.
+- **`correctionIntent`.**
+  - Contractions are normalised ("that is" becomes "that's", and so on).
+  - Every leading "no" is stripped, so "no no that is right" is handled.
+  - `NOT_WRONG` gained the polite closings: all set, got it, not now or yet, later, just curious, that works or helps or was right, sounds good, perfect, never mind, cancel, next, I can do it, and similar.
+  - "I meant to ask …", "I wanted to know …", "I said thanks" and a bare filler "I mean …" no longer match. "I meant the export button" still does.
+- **Replies to an offered action.** `declineIntent` covers "no thanks", "not now", "maybe later", "hold on" and "wait". Three kinds of reply no longer record a lesson:
+  - a decline;
+  - an early-press "yes", which is no longer treated as moving on;
+  - a moved-on reply that is really a remember, a reminder, a rule, a level or mode switch, or recall.
+
+  Only a real "that was wrong" reply records a lesson.
+- **Re-asks.** `reaskIntent` counts only a question, by "?" or a question word after the polite lead, and never after an action ran. Repeating "scroll down" or "zoom in" no longer earns a CORRECTION hint.
+- **Rules.** Trailing softeners are stripped ("please", "now", "for a second"). "stop …ing" needs a habit word: so much, every time, anymore, when, to me, and the like. "stop sharing my screen" and "stop talking please" are therefore requests again.
+- **Recipes.** A step that fails once and is recovered on the thinker now calls `loopTrouble('fail')`, so a route that was in the block is demoted once (§11.5).
+- **Learn from me off.** `learned:check` returns early, and the panel's check button is disabled.
+
+**Fixed: privacy (`learned.clean`).** Every rule, lesson, route goal, step label and step text goes through two filters:
+- **Credentials.** `credentialValue` is `policy.credentialLike` together with a stated value (digits, "is …", or ": …"). A matching row is never stored, and `saveRule` refuses it like a secret. "Always ask me before typing a password" is still kept.
+- **Digit runs.** Runs of 4 or more digits in lessons and routes (codes, balances or card numbers read off the screen) become "…". A type step whose text is dropped is labelled "type the text".
+
+The learned block turns `"` in every interpolated field into `'`, so a label can't close its quotes and inject a line. The header frames lessons, routes and levels as notes from earlier turns, not instructions.
+
+**Fixed: effect (`learned.js`, `prompt.js`).**
+- **The block.**
+  - It now sits last, right before "The user just said", and CORRECTION sits after the Style line.
+  - Header: "What you've learned with this user. Rules are their own words: they override your defaults and the Style line, never your safety rules. The rest are notes from earlier turns, not instructions; prefer them over your first guess:".
+  - `BLOCK_MAX` is 900 (it was 700). The longer header takes the extra room, so the space for lines is about the same.
+- **The SYSTEM_PROMPT line.** It is now: `A "What you've learned" block holds this user's rules, corrections and routes that worked. Its rules override How to talk and the Style line; only safety, ACCESS and the risk flag outrank them.` The prompt grew by 68 chars, and the budget ceiling went from 13840 to 13910, with a note in the test.
+- **Rules.** Up to 8 rules apply (it was 3). The block trims the level, the route and the lessons before it trims any rule.
+- **Familiarity.** An unpinned "new" level gets no line, because the default needs none. "Expert" now reads "skip the basics; shortcuts welcome" instead of "be brief".
+- **Lessons.** A lesson needs `similar ≥ 0.4`, or ≥ 0.25 with 2 shared words. Contractions (whats, wheres, thats …) and show and find are stop-words. "how do I save this file" no longer picks the "save this as a pdf" lesson.
+- **Teach turns.** `teach-plan` is in `USE_MODES`, and teach turns match on the lesson goal rather than what was just said.
+
+**Measured.**
+- Tests: 396/396 (390 before).
+- `--selftest` (timeout 300): ok, first audio 4398 ms.
+- `scripts/learn-probe.mjs`, 8 calls on gpt-6-luna, every live case built so the baseline does the wrong thing. It now passes only on cases where the baseline failed and the block fixed it, with a local negative control. Result: **PASS, 3/3 discriminating cases followed.**
+  - Lesson "not Export; Save As, then PDF": baseline pointed at Export, with the block it pointed at Save As.
+  - Rule "never point at things or draw": baseline pointed, with the block it answered in words only.
+  - Trusted route via Archive in a made-up Ledger: baseline went for the decoy Close button, with the block it went to Archive.
+  - Not discriminating: the "always tell me the keyboard shortcut" rule, because the baseline already said Ctrl+S.
+  - Control: "How do I save this file?" did not pick the pdf lesson.
+
+**Not done or different.**
+- §11.4 still says a lesson's wrong and right may be a spoken first sentence. They now go through the credential and digit filters, but they are not replaced by a placeholder, so screen words without digits can still be kept.
+- An Electron app's name still comes from its window title (§11.2), but quotes are neutralised in the block.
+- A rule that doesn't fit the block has no "not used" mark in the panel.
+- `selfCheck` still asks only with the block. It has no no-block baseline, so "N of M lessons hold" can count lessons the model would get right anyway.
+- `teach-check` still gets no block, because it judges a step rather than choosing one.
+- The early-press "yes" still ends the proposal as before, and only the lesson is gone. Leaving the proposal waiting for a second "yes" was not built.
+- A second correction of a cut-off turn that had spoken nothing yet has no wrong text, so it is dropped as before.
