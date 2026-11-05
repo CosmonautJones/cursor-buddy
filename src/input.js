@@ -74,6 +74,10 @@ function createInput({ log = () => {}, timeoutMs = 5000, idleMs = 60_000, helper
     scroll: ({ x, y, delta }) => send({ op: 'scroll', x, y, delta }),
     drag: ({ x1, y1, x2, y2 }) => send({ op: 'drag', x1, y1, x2, y2 }),
     fg: () => send({ op: 'fg' }).then(r => r.hwnd),
+    // The foreground window's process and title (read only, SPEC §11.2): {exe, title, pid}, or {exe:'', title:''}
+    // on any error or after ms (the helper's own start may take longer; the op still finishes in the background).
+    app: (ms = 300) => Promise.race([send({ op: 'app' }).then(({ exe, title, pid }) => ({ exe: String(exe || ''), title: String(title || ''), pid })), new Promise(r => setTimeout(r, ms))])
+      .then(r => r || { exe: '', title: '' }, () => ({ exe: '', title: '' })),
     // The focused element per UI Automation: {controlType, isPassword, name}. Its own timeout counts from
     // after the helper is up; a timeout restarts the helper.
     focus: (ms = 1000) => send({ op: 'focus' }, ms).then(({ controlType, isPassword, name }) => ({ controlType, isPassword: !!isPassword, name })),

@@ -152,3 +152,9 @@ test('turn keeps brain, escalated and both latencies; agent keeps tier and model
 test('turn keeps marksDropped (marks over the per-answer limit), never their labels', () => {
   assert.deepStrictEqual(sanitizeEvent('turn', { marks: 8, marksDropped: 3, dropped: ['Reply', 'Send'] }), { marks: 8, marksDropped: 3 });
 });
+
+test('sanitizeEvent: correction and learn events are enums and counts only', () => {
+  assert.deepStrictEqual(sanitizeEvent('correction', { signal: 'moved-on', app: 'winword', committed: true, text: 'no the other one', right: 'File > Export' }), { signal: 'moved-on', app: 'winword', committed: true });
+  assert.deepStrictEqual(sanitizeEvent('learn', { what: 'rule', op: 'add', by: 'voice', count: 2.4, text: 'Always explain shortcuts.' }), { what: 'rule', op: 'add', by: 'voice', count: 2 });
+  assert.deepStrictEqual(sanitizeEvent('correction', { app: 'Report.docx - Word' }), {});
+});

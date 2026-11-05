@@ -29,6 +29,7 @@ const { aggregate, weeklyRollup, sampleEvents } = require('./insights');
 const { zip } = require('./zip');
 const { drawingCommand, reminderIntent, cancelReminderIntent, reminderSpeech, reminderLine, clipboardIntent, summarizeIntent, replyIntent, recallIntent } = require('./intents');
 const { createReminders } = require('./reminders');
+const { createLearned, pickLearned, learnedBlock, appFrom } = require('./learned');
 
 const ROOT = path.join(__dirname, '..');
 const SELFTEST = process.argv.includes('--selftest');
@@ -53,7 +54,7 @@ else {
   app.on('second-instance', () => { log('second instance -> panel'); if (panel) showPanel(); });
 }
 
-let engine, tray, brain, store, history, ptt, panel, panelLoaded, input, agents, reminders, engineHello = false, quitting = false;
+let engine, tray, brain, store, history, ptt, panel, panelLoaded, input, agents, reminders, learned, engineHello = false, quitting = false;
 const overlays = new Map(); // displayId -> { win, display }
 // Visible version: package version plus the git commit it runs from (read from .git, no child process).
 function buildVersion() {
@@ -230,6 +231,8 @@ function trackCursor() {
 
 // ---------- state ----------
 let firstTurnDone = false;
+// turnApp: the app in front at the latest press (SPEC §11.2; key '' = unknown). The title is never kept.
+let turnApp = { key: '', name: '' };
 let mode = 'idle', turnSeq = 0, currentScreens = [], clearPointTimer = null, modeHint = '', hintBlocked = false;
 function setMode(m, hint = '', blocked = false) { mode = m; modeHint = hint; hintBlocked = blocked && !!hint; pushState(); if (m === 'idle' && agentNews.length) setTimeout(flushAgentNews, 1500); }
 // What the overlay needs to pick the buddy's face: the turn's mode plus what Buddy is doing besides.
@@ -410,6 +413,7 @@ async function beginListening() {
   ducked = mode === 'speaking'; // barge-in: Buddy gets quieter at once, and stops if the press is confirmed
   if (ducked) toEngine('duck');
   brain.start().catch(() => {});
+  if (store.get().learning) input.app(5000); // read only; starts the input helper now so the read at release is quick
   setMode('listening');
   toEngine('rec-start');
   clearTimeout(takeOverTimer); takeOverTimer = setTimeout(takeOver, CONFIRM_MS);
@@ -443,7 +447,7 @@ function endListening() {
   releasedAt = Date.now();
   toEngine('rec-stop', { cancel: false, turn });
   setMode('thinking');
-  capture = { turn, promise: captureScreens().catch(err => { log(`capture failed: ${err.message}`); return []; }) };
+  capture = { turn, promise: captureScreens().catch(err => { log(`capture failed: ${err.message}`); return []; }), app: store.get().learning ? input.app() : null };
   clearTimeout(thinkingTimer);
   thinkingTimer = setTimeout(() => {
     if (turn !== turnSeq || mode !== 'thinking') return;
@@ -488,6 +492,12 @@ ipcMain.on('transcript', async (_e, { text, ms, error, micError, turn }) => {
     if (skip) return offerNextTask('Okay, skipped.');
     taskQueue = [];
     if (reply === 'reject') return say(HINTS.cancelled);
+  }
+  if (capture?.turn === turn && capture.app) { // at most 300 ms after the release, usually long done by now
+    const was = turnApp.key;
+    turnApp = appFrom(await capture.app, turnApp, process.pid);
+    if (turnApp.key !== was) log(`app: ${turnApp.key || '-'}`);
+    if (turn !== turnSeq) return;
   }
   const level = levelCommand(text), newMode = level ? null : modeCommand(text);
   if (level) { toOverlays('ink-clear'); return voiceLevel(level); }
@@ -537,6 +547,10 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
   const canDeep = !opts.escalated && routeTurn({ mode, escalate: true, deepOn: deepOn(settingsNow) }) === 'think';
   if (mode === 'answer' && !opts.escalated) taskQueue = []; // a new request: tasks of an earlier batch are no longer offered
   const parser = new StreamParser({ maxTasks: mode === 'answer' ? buddyMode.maxTasks : 1, deep: canDeep }); // Dev mode: several TASKs
+  // What Buddy has learned with this user (SPEC §11.6), picked for this turn's app and question. An act step matches
+  // on its loop's goal in the app the loop started in; an escalation rebuilds the same block but counts nothing.
+  const acting = mode === 'act' || mode === 'act-plan', appNow = acting && act.active() ? act.app || turnApp : turnApp;
+  const learnedRows = settingsNow.learning && learned ? pickLearned(learned.list(), { app: appNow.key, text: acting ? opts.goal ?? act.goal : text, mode }) : [];
   const t0 = Date.now();
   captionHold = opts.captionHold ? { turn, ms: opts.captionHold } : null;
   if (!opts.escalated) beginTurnStat(turn, mode, voiceStat?.turn === turn ? { transcriptMs: voiceStat.transcriptMs, start: voiceStat.start, category: voiceStat.category } : {});
@@ -595,7 +609,7 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
   };
   try {
     const handoffs = mode === 'answer' && store.get().mode === 'dev' ? devHandoffs() : [];
-    const prompt = buildUserText(text, history.recent(10), screens, mode, opts.lesson, { access: store.get().access, style: buddyMode.styleLine, handoffs, clipboard: opts.clipboard ?? null, hint: opts.hint || '', deep: canDeep ? 'on' : 'off', escalated: !!opts.escalated });
+    const prompt = buildUserText(text, history.recent(10), screens, mode, opts.lesson, { access: store.get().access, style: buddyMode.styleLine, handoffs, clipboard: opts.clipboard ?? null, hint: opts.hint || '', deep: canDeep ? 'on' : 'off', escalated: !!opts.escalated, learned: learnedBlock(learnedRows, appNow.name), correction: opts.correction || null });
     let handedOff = false, streaming = false;
     const onDelta = d => {
       if (opts.escalated && !streaming) { streaming = true; if (deepWait) deepWait.streaming = true; deepEscOff(); } // the deep answer is here: Esc is the app's again
@@ -605,6 +619,10 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
     const asked = brain.ask({ text: prompt, images: screens.map(s => s.url), onDelta,
       ...(use && { model: use.model, effort: use.effort, serviceTier: use.serviceTier }), ...(opts.escalated && { timeoutMs: DEEP_TIMEOUT_MS }) });
     setImmediate(() => { try { sendSpace(screens, turn); } catch (err) { log(`space failed: ${err.message}`); } });
+    if (settingsNow.learning && learned && !opts.escalated) { // after the ask is sent: these writes are off the first-token path
+      if (learnedRows.length) learned.touch(learnedRows.map(r => r.id));
+      if (appNow.key && (mode === 'answer' || acting)) learned.countTurn(appNow.key, appNow.name);
+    }
     const r = await asked;
     if (turn !== turnSeq) return;
     if (parser.deep && offered) log('deep: ignored, an action was already offered this turn'); // it plays out as a normal answer
@@ -812,7 +830,9 @@ function mapAction(a, screens, goal) {
 // Its segment started playing: show the ghost (or the plan). The access level decides what happens once the
 // speech is over (awaitApproval).
 function proposeAction(a) {
+  const fresh = act.state !== 'observing';
   if (!act.dispatch('propose', { action: a, goal: a.goal })) return log(`action not proposed (loop ${act.state}): ${a.label}`);
+  if (fresh) act.app = turnApp; // a new loop: its act turns keep this app (SPEC §11.2)
   const level = store.get().access;
   const risk = META_KINDS.has(a.kind) ? { risky: false, why: '' } : riskOf(a, act.goal);
   const matches = !a.replanned && stepMatches(a.step, act.plan, act.lastStep);
@@ -1885,6 +1905,7 @@ if (primary) app.whenReady().then(async () => {
   agents.on('update', onAgentUpdate);
   agents.on('line', (t, line) => log(`agent ${t.id} | ${line.length > 400 ? `${line.slice(0, 400)}…` : line}`));
   reminders = createReminders(SNAPSHOT ? null : path.join(app.getPath('userData'), 'reminders.json'));
+  learned = createLearned(SNAPSHOT ? null : path.join(app.getPath('userData'), 'learned.json'));
   if (!SNAPSHOT && !SELFTEST) { setTimeout(fireReminders, 3000); setInterval(fireReminders, REMINDER_TICK_MS); } // the first tick fires what came due while Buddy was closed
   createEngine();
   if (SELFTEST) setTimeout(() => selftestFailed('timed out waiting for codex, stt and tts'), 180_000);

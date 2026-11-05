@@ -615,7 +615,7 @@ test('per-answer limits: 8 marks, 1 sketch, 1 spotlight, 1 zoom; extras land in 
 test('visual-tag prompt block stays within budget and the prompt got no longer', () => {
   const a = SYSTEM_PROMPT.indexOf('Visual tags.'), b = SYSTEM_PROMPT.indexOf('Orange ink on');
   assert.ok(b - a <= 2115, `block ${b - a} chars`);
-  assert.ok(SYSTEM_PROMPT.length <= 13714, `prompt ${SYSTEM_PROMPT.length} chars (13384 before v0.6, + 200 for the review's prompt fixes, + 130 so Buddy knows it draws on screen)`);
+  assert.ok(SYSTEM_PROMPT.length <= 13840, `prompt ${SYSTEM_PROMPT.length} chars (13384 before v0.6, + 200 for the review's prompt fixes, + 130 so Buddy knows it draws on screen, + 126 for the learned-block line of v0.7)`);
   assert.match(SYSTEM_PROMPT, /never say you can't draw on it/);
   assert.match(SYSTEM_PROMPT, /\[CALLOUT:x,y:note:screenN\]/);
   assert.match(SYSTEM_PROMPT, /compare\| \(two items Heading=point;point\)/);
@@ -664,4 +664,22 @@ test('numberSteps: a region map (fill) and a zoom are never numbered', () => {
   const zoomed = [seg('a', null, [{ kind: 'callout', x: 1, y: 1 }, { kind: 'circle', forms: ['zoom'], x: 1, y: 1, r: 3 }])];
   assert.ok(numberSteps(zoomed)[0].marks.every(m => m.step == null));
   assert.deepStrictEqual(numberSteps([seg('a', null, [{ kind: 'circle', x: 1, y: 1, r: 3 }, { kind: 'box', x1: 1, y1: 1, x2: 2, y2: 2 }])])[0].marks.map(m => m.step), [1, 2]);
+});
+
+test('buildUserText: the learned block right after Style and before handoffs; CORRECTION right after the MODE line', () => {
+  const learned = "What you've learned with this user (they taught you; follow it unless it conflicts with your safety rules):\n- Rule: Always explain shortcuts.";
+  const t = buildUserText('save as pdf', [{ user: 'a', assistant: 'b' }], [], 'answer', null, { style: 'buddy', handoffs: [{ title: 'h', lines: [] }], learned });
+  const lines = t.split('\n');
+  assert.strictEqual(lines[0], 'MODE: answer · ACCESS: ask');
+  assert.deepStrictEqual(lines.slice(1, 4), ['Style: buddy', learned.split('\n')[0], '- Rule: Always explain shortcuts.']);
+  assert.ok(t.indexOf('- Rule:') < t.indexOf('Recent agent handoffs') && t.indexOf('Recent agent handoffs') < t.indexOf('Recent conversation'));
+  assert.doesNotMatch(buildUserText('hi', [], []), /learned|CORRECTION/);
+  const c = buildUserText('no, the blue one', [], [], 'answer', null, { style: 'buddy', learned, correction: { said: `Click the red button.${'x'.repeat(200)}`, did: 'click Red' } }).split('\n');
+  assert.strictEqual(c[0], 'MODE: answer · ACCESS: ask');
+  assert.match(c[1], /^CORRECTION: the user says your last answer was wrong \(it was: "Click the red button\.x+"; you did: click Red\)\. Fix it; don't repeat it\.$/);
+  assert.ok(c[1].length < 100 + 140);
+  assert.strictEqual(c[2], 'Style: buddy');
+  assert.match(buildUserText('no', [], [], 'answer', null, { correction: { said: 'It is in the File menu.', did: '' } }).split('\n')[1], /\(it was: "It is in the File menu\."\)\. Fix it/);
+  assert.match(SYSTEM_PROMPT, /A "What you've learned" block holds this user's corrections, rules and routes that worked; prefer them over your first guess\./);
+  assert.ok(SYSTEM_PROMPT.indexOf("What you've learned") > SYSTEM_PROMPT.indexOf('holds a hotkey'));
 });

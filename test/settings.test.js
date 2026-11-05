@@ -166,3 +166,10 @@ test('snapshotHistory: three short synthetic exchanges (one act loop), oldest fi
   assert.deepStrictEqual(h.map(x => x.at), h.map(x => x.at).slice().sort());
   assert.deepStrictEqual(snapshotHistory(now), h); // deterministic for a given clock
 });
+
+test('learning and learnShots default on and are booleans', () => {
+  const { normalize } = createStore(tmp());
+  assert.strictEqual(DEFAULTS.learning, true);
+  assert.strictEqual(DEFAULTS.learnShots, true);
+  assert.deepStrictEqual([normalize({ learning: 0, learnShots: '' }).learning, normalize({ learnShots: 0 }).learnShots], [false, false]);
+});

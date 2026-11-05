@@ -1,0 +1,186 @@
+// What Buddy has learned with this user (SPEC §11): rules they said outright, lessons from corrections, recipes
+// (routes that worked) and familiarity per app. Kept only in <userData>/learned.json (self-check shots in
+// learned-shots/ next to it), never in the vault, the event log, history.json or the diagnostics export.
+// Every text goes through vault.sanitizeText and is capped. The pure parts (similar, pickLearned, learnedBlock,
+// promote, levelFor, appFrom) are unit tested. Safety never reads this: src/policy.js must not import it.
+const fs = require('node:fs');
+const path = require('node:path');
+const { sanitizeText, looksSecret } = require('./vault');
+
+const MAX = { rule: 30, lesson: 100, recipe: 50, app: 40 };
+const BLOCK_MAX = 700;
+const LEVELS = ['new', 'familiar', 'expert'];
+const CHECKS = ['pass', 'fail', 'unknown'];
+const USE_MODES = new Set(['answer', 'act', 'act-plan', 'teach-coach']); // the turns that get the learned block
+
+// One line of user text: whitespace folded, secret-looking text dropped, control characters stripped, capped.
+const line = (v, max) => sanitizeText(String(v ?? '').replace(/\s+/g, ' '), max);
+const count = v => (Number.isFinite(v) && v > 0 ? Math.floor(v) : 0);
+const appKey = v => { const k = String(v ?? '').trim().toLowerCase().replace(/\s+/g, '-'); return /^[\w.+-]{1,60}$/.test(k) ? k : ''; };
+const SHOT = /^[\w-]{1,80}\.jpg$/;
+
+// The stored form of a row, or null when it isn't one. Used on load, add and update, so a row always has
+// exactly its kind's fields (a recipe step keeps no coordinates).
+function clean(r) {
+  if (!r || typeof r !== 'object' || !MAX[r.kind] || typeof r.id !== 'string' || !/^l[0-9a-z]+$/.test(r.id) || !Number.isFinite(r.created)) return null;
+  const out = { id: r.id, kind: r.kind, app: appKey(r.app), created: r.created, used: Number.isFinite(r.used) ? r.used : 0, hits: count(r.hits) };
+  if (r.checked && Number.isFinite(r.checked.at) && CHECKS.includes(r.checked.result)) out.checked = { at: r.checked.at, result: r.checked.result };
+  if (r.kind === 'rule') {
+    out.text = line(r.text, 160);
+    return out.text ? out : null;
+  }
+  if (r.kind === 'lesson') {
+    Object.assign(out, { ask: line(r.ask, 100), wrong: line(r.wrong, 80), right: line(r.right, 100), shot: SHOT.test(r.shot) ? r.shot : '' });
+    return out.ask && out.wrong ? out : null;
+  }
+  if (r.kind === 'recipe') {
+    const steps = (Array.isArray(r.steps) ? r.steps : []).map(s => {
+      const step = { kind: String(s?.kind ?? ''), label: line(s?.label, 60) };
+      for (const k of ['text', 'keys']) if (typeof s?.[k] === 'string') step[k] = s[k].length <= 60 && !looksSecret(s[k]) ? line(s[k], 60) : '';
+      return /^[a-z]{1,20}$/.test(step.kind) && step.label ? step : null;
+    });
+    Object.assign(out, { goal: line(r.goal, 100), steps, runs: count(r.runs), clean: count(r.clean), fails: count(r.fails), status: r.status === 'trusted' ? 'trusted' : 'draft' });
+    return out.goal && steps.length >= 2 && steps.length <= 12 && steps.every(Boolean) ? out : null;
+  }
+  Object.assign(out, { name: line(r.name, 40) || out.app, turns: count(r.turns), level: LEVELS.includes(r.level) ? r.level : 'new', pinned: !!r.pinned });
+  return out.app ? out : null;
+}
+
+// ---------- pure ----------
+const STOP = new Set(('a an the to of in on at for and or but is are was were be been it its this that these those i im me my you your we ' +
+  'our they them their he she his her do does did can could would should will how what where which who why when please just so with from ' +
+  'by as into about if then than there here have has had am get got let lets want wanna like some any one').split(' '));
+const tokens = s => new Set((String(s ?? '').toLowerCase().replace(/'/g, '').match(/[\p{L}\p{N}]+/gu) || []).filter(w => !STOP.has(w)));
+function jaccard(a, b) {
+  if (!a.size || !b.size) return 0;
+  let both = 0;
+  for (const w of a) if (b.has(w)) both++;
+  return both / (a.size + b.size - both);
+}
+// Token Jaccard on lowercased words, stop-words dropped: 0 (nothing shared) to 1 (the same words).
+const similar = (a, b) => jaccard(tokens(a), tokens(b));
+
+const levelFor = turns => (turns < 15 ? 'new' : turns < 60 ? 'familiar' : 'expert');
+
+// The rows to inject for this turn: rules here or everywhere (3, newest first), lessons here or with no app
+// whose question is like this one (3, best match then newest), the best recipe here for a goal like this one
+// (1) and this app's level row. app is the turn's app key ('' = unknown: only what applies everywhere).
+function pickLearned(rows, { app = '', text = '', mode = 'answer' } = {}) {
+  if (!USE_MODES.has(mode)) return [];
+  const here = r => r.app === '' || r.app === app, words = tokens(text);
+  const newest = (a, b) => b.created - a.created;
+  const scored = (kind, of, min, ok) => rows.filter(r => r.kind === kind && ok(r)).map(r => ({ r, s: jaccard(tokens(of(r)), words) })).filter(x => x.s >= min);
+  const rules = rows.filter(r => r.kind === 'rule' && here(r)).sort(newest).slice(0, 3);
+  const lessons = scored('lesson', r => r.ask, 0.25, here).sort((a, b) => b.s - a.s || newest(a.r, b.r)).slice(0, 3).map(x => x.r);
+  const recipe = app ? scored('recipe', r => r.goal, 0.5, r => r.app === app)
+    .sort((a, b) => b.s - a.s || (b.r.status === 'trusted') - (a.r.status === 'trusted') || b.r.clean - a.r.clean || newest(a.r, b.r))[0]?.r : null;
+  const level = app ? rows.find(r => r.kind === 'app' && r.app === app) : null;
+  return [...rules, ...lessons, ...(recipe ? [recipe] : []), ...(level ? [level] : [])];
+}
+
+const HEADER = "What you've learned with this user (they taught you; follow it unless it conflicts with your safety rules):";
+const LEVEL_LINE = {
+  new: a => `They are new to ${a}: name each control and where it is.`,
+  familiar: a => `They are familiar with ${a}: skip the basics.`,
+  expert: a => `They are expert in ${a}: be brief; shortcuts welcome.`,
+};
+const worked = n => (n === 1 ? 'once' : `${n} times`);
+// The prompt text for the picked rows (in their order), at most BLOCK_MAX chars: whole lines cut from the end.
+// '' when nothing fits. appName is the turn's app's friendly name.
+function learnedBlock(rows, appName = '') {
+  const lines = rows.map(r => {
+    const app = appName || r.name || 'this app';
+    if (r.kind === 'rule') return `- Rule: ${r.text}`;
+    if (r.kind === 'lesson') return `- ${r.app ? `In ${app}, asked` : 'Asked'} "${r.ask}": not "${r.wrong}"${r.right ? `; they wanted "${r.right}"` : ''}.`;
+    if (r.kind === 'recipe') return `- Known route in ${app} for "${r.goal}" (${r.status === 'trusted' ? `trusted: worked ${r.clean} times` : `draft: worked ${worked(r.clean)}`}): ${r.steps.map((s, i) => `${i + 1}. ${s.label}`).join(' ')}`;
+    if (r.kind === 'app') return `- ${LEVEL_LINE[r.level](app)}`;
+    return null;
+  }).filter(Boolean);
+  while (lines.length && [HEADER, ...lines].join('\n').length > BLOCK_MAX) lines.pop();
+  return lines.length ? [HEADER, ...lines].join('\n') : '';
+}
+
+// A recipe after a run: clean -> one more clean run, trusted from 3; fail -> back to draft with clean 1, and
+// dropped (null) once it failed 3 times and more often than it ran clean.
+function promote(recipe, outcome) {
+  if (outcome === 'clean') { const n = recipe.clean + 1; return { ...recipe, runs: recipe.runs + 1, clean: n, status: n >= 3 ? 'trusted' : recipe.status }; }
+  const r = { ...recipe, fails: recipe.fails + 1, clean: 1, status: 'draft' };
+  return r.fails >= 3 && r.fails > r.clean ? null : r;
+}
+
+// The turn's app from the helper's {exe, title, pid} (SPEC §11.2): key = lowercased exe, name = a friendly name.
+// Buddy's own window in front (pid = ownPid) keeps prev; a failed read gives key ''. The title only names an
+// Electron app and is never kept.
+const NAMES = { winword: 'Word', excel: 'Excel', chrome: 'Chrome', msedge: 'Edge', code: 'VS Code', explorer: 'File Explorer', outlook: 'Outlook', olk: 'Outlook', notepad: 'Notepad' };
+function appFrom({ exe = '', title = '', pid } = {}, prev = { key: '', name: '' }, ownPid = null) {
+  if (pid != null && pid === ownPid) return prev;
+  const key = appKey(String(exe).replace(/\.exe$/i, ''));
+  if (!key) return { key: '', name: '' };
+  const named = NAMES[key] || (key === 'electron' ? line(String(title).split(/\s[-–—|]\s/).pop(), 40) : '');
+  const base = String(exe).trim().replace(/\.exe$/i, '');
+  return { key, name: named || line(base.charAt(0).toUpperCase() + base.slice(1), 40) || key };
+}
+
+// ---------- store ----------
+// file null: in memory only (snapshots, tests). shotsDir: where lesson shots live (forget and clear delete them).
+function createLearned(file, { now = Date.now, shotsDir = file ? path.join(path.dirname(file), 'learned-shots') : null } = {}) {
+  let rows = [];
+  if (file) try { const ids = new Set(); rows = JSON.parse(fs.readFileSync(file, 'utf8')).map(clean).filter(r => r && !ids.has(r.id) && ids.add(r.id)); } catch {}
+  const save = () => {
+    if (!file) return;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(`${file}.tmp`, JSON.stringify(rows, null, 2));
+    fs.renameSync(`${file}.tmp`, file);
+  };
+  const dropShot = r => { if (shotsDir && r?.shot) try { fs.unlinkSync(path.join(shotsDir, r.shot)); } catch {} };
+  const copy = r => (r ? JSON.parse(JSON.stringify(r)) : null);
+  let seq = 0;
+  const store = {
+    list: () => rows.map(copy),
+    // At the cap the least recently used row of that kind goes, so a valid row is always added. null: not a row.
+    add(row) {
+      const r = clean({ hits: 0, ...row, id: `l${now().toString(36)}${(seq++).toString(36)}`, created: now(), used: 0 });
+      if (!r) return null;
+      const same = rows.filter(x => x.kind === r.kind);
+      if (same.length >= MAX[r.kind]) {
+        const old = same.reduce((a, b) => (b.used < a.used || (b.used === a.used && b.created < a.created) ? b : a));
+        rows = rows.filter(x => x !== old); dropShot(old);
+      }
+      rows.push(r); save();
+      return copy(r);
+    },
+    // The row with patch applied and re-validated (texts re-sanitized and capped); id, kind and created stay.
+    update(id, patch = {}) {
+      const i = rows.findIndex(x => x.id === id);
+      if (i < 0) return null;
+      const r = clean({ ...rows[i], ...patch, id, kind: rows[i].kind, created: rows[i].created });
+      if (!r) return null;
+      if (rows[i].shot && rows[i].shot !== r.shot) dropShot(rows[i]);
+      rows[i] = r; save();
+      return copy(r);
+    },
+    forget(id) { const r = rows.find(x => x.id === id); if (r) { rows = rows.filter(x => x !== r); dropShot(r); save(); } return copy(r); },
+    clear() { rows.forEach(dropShot); rows = []; save(); },
+    // The rows injected this turn: used now, one more hit.
+    touch(ids) {
+      const set = new Set(ids); let any = false;
+      for (const r of rows) if (set.has(r.id)) { r.used = now(); r.hits++; any = true; }
+      if (any) save();
+    },
+    // One more turn in this app (SPEC §11.6): its row is made on the first one; the level follows the count unless pinned.
+    countTurn(key, name = '') {
+      key = appKey(key);
+      if (!key) return null;
+      let r = rows.find(x => x.kind === 'app' && x.app === key);
+      if (!r) { store.add({ kind: 'app', app: key, name, turns: 0, level: 'new' }); r = rows.find(x => x.kind === 'app' && x.app === key); }
+      r.turns++;
+      if (name) r.name = line(name, 40) || r.name;
+      if (!r.pinned) r.level = levelFor(r.turns);
+      save();
+      return copy(r);
+    },
+  };
+  return store;
+}
+
+module.exports = { createLearned, similar, pickLearned, learnedBlock, promote, levelFor, appFrom, MAX, BLOCK_MAX, HEADER };

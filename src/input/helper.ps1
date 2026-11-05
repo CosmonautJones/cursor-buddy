@@ -3,6 +3,7 @@
 # screen.dipToScreenPoint). Ops: move {x,y} | button {button,down} | click {x,y,button,count}
 # | type {text} | keys {vks:[...]} (press in order, release in reverse) or {keys:['ctrl','alt'], down}
 # | scroll {x,y,delta} (120 per notch, negative = down) | drag {x1,y1,x2,y2} | fg
+# | app -> {exe, title, pid} of the foreground window (read only: process name and window title).
 # | focus -> {controlType, isPassword, name} of the focused element (Windows UI Automation).
 $ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = [System.Text.Encoding]::UTF8
@@ -19,6 +20,8 @@ public static class BuddyInput {
   [DllImport("user32.dll", SetLastError = true)] public static extern uint SendInput(uint n, INPUT[] inputs, int size);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);
   [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
   [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr ctx);
 
@@ -112,6 +115,13 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         Reply @{ ok = $true }
       }
       'fg' { Reply @{ ok = $true; hwnd = [int64][BuddyInput]::GetForegroundWindow() } }
+      'app' {
+        $h = [BuddyInput]::GetForegroundWindow(); $owner = [uint32]0
+        [void][BuddyInput]::GetWindowThreadProcessId($h, [ref]$owner)
+        $sb = New-Object System.Text.StringBuilder 512; [void][BuddyInput]::GetWindowText($h, $sb, 512)
+        $exe = try { [System.Diagnostics.Process]::GetProcessById([int]$owner).ProcessName } catch { '' }
+        Reply @{ ok = $true; exe = [string]$exe; title = $sb.ToString(); pid = [int]$owner }
+      }
       'focus' {
         if (-not $script:uia) { Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes; $script:uia = $true } # loaded on first use (~0.4 s)
         $el = [System.Windows.Automation.AutomationElement]::FocusedElement

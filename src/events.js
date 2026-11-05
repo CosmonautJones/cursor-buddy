@@ -19,6 +19,8 @@ const FIELDS = {
   feature: { e: ['name'] },
   reminder: { e: ['phase'] },
   vault: { e: ['kind'], b: ['ok'] },
+  correction: { e: ['signal', 'app'], b: ['committed'] },
+  learn: { n: ['count'], e: ['what', 'op', 'by'] },
 };
 const ENUM = /^[\w.+-]{1,60}$/; // one token: no spaces, so no sentence fits
 
