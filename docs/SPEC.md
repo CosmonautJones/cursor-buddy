@@ -1258,3 +1258,196 @@ Acceptance (no human; SAFETY as in §10.10): `npm test` passes. `BUDDY_PREVIEW_S
 - **Prompt** (+202 chars, 13,578; visual block 2,111): fill only for regions, "show me" marks each item with its own CIRCLE or BOX, step-by-step marks every step in this answer with ok/no, "just show me" demos on the first fitting item, a number's meaning is a CALLOUT, and the SKETCH tone suffix. draw-probe (7 live turns): show-me marks both unfinished rows (one plain BOX now, not `fill`), Reply gets `ok`; still failing: ordered reply steps (the model marks Reply only), a CALLOUT for the Inbox count (it answers with words or a CIRCLE) and a demo arrow ("I see no control to move it").
 - **Measured** (`BUDDY_PREVIEW=drawings`, hardware rendering): every gallery background and mockup scene label overlaps 0 (the log now names any overlapping pair), subject-covered 0, leader crossings 0, stamps on their label 0; legibility min 92 % light, 93 % dark and busy (step badges no longer the minimum); highlight bars 100 % on all three; the spatial scene keeps all five marks with no step numbers; scene draw p95 0.4-0.8 ms. Labels weigh other plates 4x, and the legend moves when a later label lands on it. `--selftest` ok.
 - **Not done:** a "text-covered" preview metric; numbering a route's final target; reshaping the sequence scene's route (its waypoint at 930,446 is the answer's own data).
+
+## 11. v0.7: Buddy learns you
+
+Goal: Buddy gets better for this user the more they use it, and they can see and control everything it has learned. The model is never retrained. Learning means four local things: **lessons** (from corrections), **rules** (things the user teaches outright), **recipes** (routes that worked) and **familiarity** (per app). The right ones go into each turn's prompt, and personal self-checks measure whether they hold.
+
+### 11.1 Owner decisions (binding)
+
+- **Local only.** Everything lives in `%APPDATA%\cursor-buddy\learned.json` (and `learned-shots\` for self-check screenshots). Nothing goes into the vault (kept separate from the TravOS Correction Ledger for now), the event log (enum counters only), `history.json` or the diagnostics export.
+- **Visible and forgettable.** Every learned item appears in a **Learned** panel tab with Forget (and Edit where it has text). "Forget everything" and a master switch **Learn from me** (`learning`, default on) are on the same tab. With the switch off, nothing is captured or injected.
+- **Safety is untouchable.** Learned items never reach `riskOf`, `decide`, `typeRefusal` or the access level; `src/policy.js` must not import `learned.js` (tested). A rule like "don't ask me" is stored, but risky steps still ask; Buddy says "I'll still check before anything risky." once when such a rule is saved.
+- **Cheap at speak time.** Selection is pure and synchronous (< 2 ms for a full store). The per-turn block is ≤ 700 chars. First audio p50 must not regress by more than 150 ms (latency-probe before and after).
+- **Self-check screenshots** (`learnShots`, default on): when a lesson is recorded, the screenshot of that turn's screen is kept as a JPEG ≤ 1280 px wide, locally only. At most 30 are kept, each for 30 days, and each is deleted with its lesson. The setting's footer says so in plain words, and turning it off deletes them all.
+- **No undo engine** this round. "Undo that" isn't built.
+
+### 11.2 App identity
+
+A new read-only helper op `app` (`helper.ps1`, next to `fg`) returns the foreground window's process exe basename and window title: `GetForegroundWindow` → `GetWindowThreadProcessId` → `Process.GetProcessById(pid).ProcessName`, and `GetWindowText`. `input.app()` resolves to `{exe, title}`, or `{exe:'', title:''}` on any error, within 300 ms. main calls it in `endListening` in parallel with `captureScreens` and stores `turnApp = {key, name}` on the turn. Here `key` is the lowercased exe (`winword`), and `name` is a friendly name from a small map (`winword`→Word, `excel`→Excel, `chrome`→Chrome, `msedge`→Edge, `code`→VS Code, `explorer`→File Explorer, `outlook`/`olk`→Outlook, `notepad`→Notepad, `electron`→the title's last part; otherwise the exe, sentence-cased). If Buddy's own window is in front, the previous app is kept. The **title is never stored**; it is used only to derive the name. If the op fails, the key is `''`: lessons are then global and no recipe is captured. Act turns reuse the key their loop started with.
+
+### 11.3 Store (`src/learned.js`)
+
+Modelled on `reminders.js`: `createLearned(file|null, {now})`, atomic tmp+rename save, rows validated on load, ids `l<base36 time><seq>`, `null` file = memory only (snapshots, tests). A row is `{id, kind, app, created, used, hits, ...kind fields}`, and every text goes through `vault.sanitizeText` and is capped.
+
+| kind | fields | cap | from |
+|---|---|---|---|
+| `rule` | `text` ≤ 160, `app` ('' = everywhere) | 30 | the user said it outright (§11.4.1) |
+| `lesson` | `ask` ≤ 100 (the question), `wrong` ≤ 80 (what Buddy did), `right` ≤ 100 or '' (what the user wanted), `shot` (file name or '') | 100 | a correction (§11.4.2) |
+| `recipe` | `goal` ≤ 100, `steps: [{kind, label ≤ 60, text?/keys?}]` (2-12 steps, **no coordinates**), `runs`, `clean`, `fails`, `status: draft\|trusted` | 50 | a clean multi-step act loop (§11.5) |
+| `app` | `name`, `turns`, `level: new\|familiar\|expert`, `pinned` (the user set the level) | 40 | turn counts (§11.6) |
+
+When a cap is hit, the least recently used row of that kind goes (`used`, then `created`), so `add` never fails. API: `list()`, `add(row)`, `update(id, patch)` (text fields only, re-sanitized), `forget(id)` (also deletes its shot), `clear()`, `touch(ids)` (marks the rows injected this turn: `used = now`, `hits++`). Pure exports, all tested:
+- `similar(a, b)`: token Jaccard on lowercased words, stop-words dropped.
+- `pickLearned(rows, {app, text, mode})` returns the rows to inject:
+  - rules for this app or everywhere, at most 3, newest first;
+  - lessons for this app (or with no app) whose `ask` is `similar` ≥ 0.25 to the text, at most 3, best match then newest;
+  - the best recipe for this app with `similar(goal, text)` ≥ 0.5, at most 1;
+  - this app's level row.
+- `learnedBlock(rows, appName)`: the prompt text, ≤ 700 chars, cut whole lines from the end.
+- `promote(recipe, outcome)`: `clean` → `runs++`, `clean++`, trusted once `clean ≥ 3`. `fail` → `fails++`, `clean = 1`, back to draft. A recipe with `fails ≥ 3` and `fails > clean` is dropped (returns null).
+- `levelFor(turns)`: < 15 is new, < 60 familiar, else expert.
+
+### 11.4 Capture: rules and corrections
+
+**11.4.1 Rules.** `ruleIntent(text)` (`intents.js`, tested) matches a whole utterance that starts with "from now on", "next time", "always", "never", "stop …ing" (as in "stop drawing so much"), "I prefer" or "I like it when" and isn't a question. Examples: "from now on keep answers short", "never use the ribbon in Word, use shortcuts", "always explain shortcuts". If it names the current app ("in Word …"), it is stored for this app, otherwise for everywhere. The text is the user's own words with the lead kept ("Always explain shortcuts."). It sits in the transcript chain right after `rememberIntent`. Buddy answers locally, with no model call, "Got it, from now on." (`HINTS.ruleSaved`) and adds "I'll still check before anything risky." when the rule mentions asking, confirming or checking. A rule that looks secret (`looksSecret`) is refused like remember.
+
+**11.4.2 Corrections.** A **correction** is any of:
+1. a spoken "no"/reject of a proposed action (`classifyReply` reject), or "moved-on" with a new request. The new request becomes `right`.
+2. a `correctionIntent(text)` (`intents.js`, tested) within 90 s of the previous answer finishing. It matches whole short utterances or leads such as "no", "nope", "wrong", "that's wrong", "not that (one)", "the other one", "no, the other one", "wrong one", "that's not it", "I meant …", "no, I wanted …". Anything after the lead ("no, the blue one") is the `right` text.
+3. an action failing twice in a row (the existing abort path). `right` is ''.
+4. a re-ask: an answer-turn question `similar` ≥ 0.7 to the previous one within 120 s. This only counts as a signal (an event and the hint below); it is not stored as a lesson.
+
+On 2 and 4 the turn still goes to the model, with a new `buildUserText` opt `correction` that adds, after the MODE line: `CORRECTION: the user says your last answer was wrong (it was: "<previous answer's first sentence ≤ 100 chars>"<; you did: label>). Fix it; don't repeat it.` A bare "no" with nothing after it gets the same hint, and the model asks or tries again.
+
+**Recording a lesson.** On a correction, a **pending lesson** is built:
+- `app`: the corrected turn's app.
+- `ask`: the corrected turn's question.
+- `wrong`: the corrected action's label (`actionLabel`), or otherwise the corrected answer's first sentence.
+- `right`: the user's words after the lead, if any.
+- `shot`: the corrected turn's screen (the display under the cursor) when `learnShots` is on.
+
+It is committed when the next turn in the same app finishes without another correction within 60 s. If `right` is empty, the committed answer's action label (or first sentence) fills it. A second correction replaces the pending one's `wrong` with the newer answer. On quit or session end, the pending lesson is committed as is. Two lessons with `similar(ask) ≥ 0.7` and the same `wrong` merge (`hits++`). A caption-only hint (no speech) "Noted for next time." with the soft earcon marks a commit.
+
+Only the act turn's `goal`, labels and the user's own words are stored. Never the screen text, the full answer or the transcript of other turns.
+
+### 11.5 Recipes
+
+- **Capture.** An act loop that ends in `finish` with ≥ 2 executed steps, every step result `done`, and no reject, stop, failure or re-plan becomes a recipe run for `(turnApp.key, goal)`. Here `goal` is the loop's original user question, not `actGoalText`, so `act.goal` must keep it.
+  - Its steps come from an extended `act.steps` entry: `{label, result, kind, text?, keys?}` (`actions.js`). Typed text is kept only for `type`/`key` steps ≤ 60 chars that don't `looksSecret`; otherwise the step's text is `''` and its label says "type the text".
+  - If a recipe with `similar(goal) ≥ 0.6` exists for that app, it gets `promote(…, 'clean')` and its steps are replaced by the latest run's. Otherwise a new draft is added (`runs 1, clean 1`).
+  - A loop that used a recipe (it was in the block) and then failed, was rejected or stopped, or re-planned gets `promote(…, 'fail')`.
+- **Use.** The picked recipe goes into the learned block as `Known route in <App> for "<goal>" (<trusted: worked N times | draft: worked once>): 1. click File 2. click Export 3. …`. The model still sees the screen and decides each step. Policy is unchanged (no extra auto-run).
+  - When a trusted recipe is in the block of an answer turn that starts an act loop, the first act-step caption shows "I know this one." (`HINTS.knownRoute`, caption only).
+  - When a draft becomes trusted, the caption shows "Learned: <goal> in <App>." (caption only, soft earcon).
+
+### 11.6 Familiarity and the prompt
+
+- **Turn counts.** Every answer or act turn with an app key does `turns++` on that app's row. The level is `levelFor(turns)` unless `pinned`. The panel lets the user pick New, Familiar or Expert, which sets `pinned`.
+- **Learned block.** `buildUserText` gains an opt `learned` (the string from `learnedBlock`). It renders right after the `Style:` line and before handoffs, framed as:
+
+```
+What you've learned with this user (they taught you; follow it unless it conflicts with your safety rules):
+- Rule: Always explain shortcuts.
+- In Word, asked "save as pdf": not "click Save As"; they wanted "File > Export".
+- Known route in Word for "save as pdf" (trusted: worked 4 times): 1. click File 2. click Export 3. click Create PDF
+- They are familiar with Word: skip the basics.
+```
+
+  Familiarity lines: new is "They are new to <App>: name each control and where it is.", familiar is "They are familiar with <App>: skip the basics.", expert is "They are expert in <App>: be brief; shortcuts welcome."
+  - The block is used on answer, act, act-plan and teach-coach turns, and on escalations (the rebuild carries it).
+  - The eval path (`--selftest`) passes none.
+  - `touch()` is called with the injected ids.
+- **SYSTEM_PROMPT.** One line after the "holds a hotkey" line, about: `A "What you've learned" block holds this user's corrections, rules and routes that worked; prefer them over your first guess.` Raise the budget test ceiling by that line's length, with a note.
+
+### 11.7 Self-checks (personal evals)
+
+- **Core function.** `selfCheck(lesson, brain, shotsDir)` in a new `src/selfcheck.js` builds the turn the lesson came from: the shot as the image, the lesson's `ask` as the question, mode answer, access ask, and a learned block with only this lesson.
+  - It runs one model call, parsing only (never `runAction`).
+  - It passes if the answer doesn't repeat `wrong`: no action label or first sentence with `similar ≥ 0.6` to `wrong`.
+  - When `right` names a label, it also checks that it was hit (`similar ≥ 0.5`): pass, fail, or `unknown` when `right` is free text and nothing wrong was repeated.
+  - It returns `{id, result: pass|fail|unknown, label}`.
+  - Lessons without a shot are skipped.
+- **Panel button.** "Check what I've learned" runs up to 10 lessons, newest first, sequentially on the talk brain, and skips while a turn is running. It shows "8 of 9 lessons hold" with each lesson's result dot, saves `checked: {at, result}` on the row, and records a `learn` event.
+- **Script.** `scripts/learn-probe.mjs` is model-only, with synthetic cases built from a sharp SVG like self-probe. For each case it compares with and without the block:
+  - a Word-like ribbon where the user corrected "Save As" → "Export";
+  - a "keep answers short" rule;
+  - a trusted recipe.
+
+  It passes when the with-block answer follows the lesson in at least 2 of 3 cases and the without-block baseline is printed. It makes at most 6 live calls.
+
+### 11.8 Measuring "getting better"
+
+- **Events.** New types in `events.js`, enum-only:
+  - `correction: {e:['signal','app'], b:['committed']}`, where `signal` is reject, moved-on, phrase, fail or reask and `app` is the app key (an exe name is one token).
+  - `learn: {e:['what','op','by'], n:['count']}`, where `what` is rule, lesson, recipe or app; `op` is add, merge, promote, demote, forget, edit, clear or check; and `by` is voice, auto or panel.
+- **Insights.** A new **Learning** card shows:
+  - corrections per 100 turns, by week, over the last 4 weeks (the falling line is the proof);
+  - lessons, rules and trusted recipes counts;
+  - the last self-check score.
+
+  `aggregate` gains `learning: {weeks:[{week, turns, corrections, rate}], counts, lastCheck}`. `sampleEvents` gets a few corrections, falling.
+- **Weekly rollup.** `weeklyRollup` adds "corrections 3.1/100 turns (↓ from 5.0)" when there are corrections.
+
+### 11.9 Panel: the Learned tab
+
+- **Tab.** A fifth tab, **Learned**, between Insights and Settings. Check at 400 px that all five labels fit in the segmented control without truncating; if they don't, tighten its padding. The tab is lazy-loaded like Insights.
+- **Top.**
+  - one sentence: "Buddy learns from your corrections and the things you teach it. It all stays on this PC."
+  - the **Learn from me** switch;
+  - the **Keep screenshots for self-checks** switch (footer: "Up to 30, kept 30 days, never uploaded. Turning this off deletes them.").
+- **Sections** (rows use the reminders and tasks patterns, `el()` only, no innerHTML from data):
+  - **Rules**: each row shows the text and where it applies ("Everywhere" or the App), with Edit (inline input; Enter saves, Esc cancels) and Forget. The empty state reads: 'Say "from now on …" to teach Buddy a rule.'
+  - **Lessons**: each row shows "In Word: not *Save As* → *Export*", "asked: save as pdf" in muted text, the self-check dot when checked, and Edit (the `right` text) and Forget. The section has the "Check what I've learned" button and its result line.
+  - **Routes**: each row shows the goal, the App, and a badge, either "Trusted · 4 runs" or "Learning · 1 run". Tapping a row expands its steps. Rows have Forget.
+  - **Apps**: each row shows the App, its turns and a New/Familiar/Expert segmented control (setting one pins it). Rows have Forget.
+- **Footer.** A "Forget everything" button, which asks first via the existing confirm pattern (or a second tap within 3 s if there is none).
+- **Formatters.** Pure in `view.js` (`lessonLine`, `recipeBadge`, `appLevelLabel`), tested.
+- **IPC.** `learned:list`, `learned:update`, `learned:forget`, `learned:clear`, `learned:check`. Each returns the new list, and main broadcasts `learned`.
+- **Snapshots.** `snapshotLearned()` gives a synthetic set (2 rules, 3 lessons with one failed check, 2 routes (one trusted), 3 apps). Add `'learned'` to `PANEL_TABS`. Look at `panel-learned.png` yourself, light and dark.
+
+### 11.10 Privacy edges
+
+- **Log lines.** Log lines that echo learned text (`learned: rule …`, `learned: lesson …`) are added to `redactLog`'s `DROP`.
+- **Export.** `diagnosticsEntries()` excludes `learned.json` and `learned-shots/` (tested by name).
+- **Shots.** Shots are written only inside userData through a fixed folder, with names `<id>.jpg`. They are pruned at boot (older than 30 days, more than 30, orphaned).
+- **Switches.** "Learn from me" off: no capture, no injection, no shots; the rows stay until forgotten.
+
+### 11.11 New verification rows
+
+| Check | How |
+|---|---|
+| Store: caps, LRU drop, atomic save, sanitize, forget deletes the shot | unit tests (temp dir) |
+| `pickLearned`/`learnedBlock`: app scoping, thresholds, ≤ 700 chars, < 2 ms for 220 rows | unit tests |
+| `ruleIntent`, `correctionIntent`, re-ask, the `right` extraction | unit tests with ≥ 12 positive and ≥ 12 negative phrases each ("no worries", "never mind" stays CLEAR, "next" stays local, approval replies still win while awaiting) |
+| Recipe promote/demote/drop, capture only from clean loops, no coordinates, secrets dropped | unit tests (act loop driven by hand) |
+| Policy isolation | test: `policy.js` source has no `learned` |
+| Prompt: block placement, MODE first line unchanged, budget | prompt tests |
+| Events/insights: whitelist, learning aggregate, rollup line | unit tests |
+| Panel: html rules (switch/popup/segmented), formatters, snapshot looks right at 400 px light + dark | tests + look at the PNGs |
+| Live: learn-probe ≥ 2/3, latency-probe p50 within +150 ms, `--selftest` ok, `app` op returns this terminal's process in a one-off read-only call | model-only scripts; the `app` op through a tiny script that starts its own helper and calls only `app` |
+
+### 11.12 Build tasks (in order)
+
+The SAFETY rules of §10.10 hold for every task. The user is using this PC with Buddy running, so leave it alone. Never inject input or focus windows. Never run `scripts/inject-check`, `scripts/helper-probe*`, `scripts/cu-eval`, `scripts/teach-probe` or act loops. Never start the app normally. Allowed: unit tests, `--selftest`, `--snapshot`, the preview renderer, model-only probes (≤ 15 live model turns per task), and the one read-only `app` op check. Put a bounded timeout on every electron launch, and kill only the PIDs you started. Every task starts with `git pull`, reads this §11 and ends with `npm test`, its own checks, a commit to `main` ending in `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` and a push.
+
+- **Task 1: Foundations.**
+  - the `app` helper op, `input.app()` and `turnApp` in main (§11.2);
+  - `src/learned.js` with every pure function (§11.3), booted at main with `learned.json` (null in snapshot mode);
+  - the settings `learning` and `learnShots`;
+  - the events types (§11.8 schema only);
+  - the `learned` and `correction` opts in `buildUserText` and the SYSTEM_PROMPT line (§11.6);
+  - injection wired in `runTurn`, with familiarity counting;
+  - policy isolation test;
+  - latency-probe baseline recorded in the commit message.
+- **Task 2: Capture.**
+  - `ruleIntent` and `correctionIntent`, and re-ask in `intents.js`;
+  - the pending-lesson lifecycle and shot keeping in main;
+  - extended `act.steps` and `act.goal` keeping, recipe capture, promotion and demotion;
+  - the HINTS, captions and earcons;
+  - redaction;
+  - `scripts/learn-probe.mjs`, then run it.
+- **Task 3: Surfaces.**
+  - the Learned tab with everything in §11.9 and its IPC;
+  - `src/selfcheck.js` and the panel button;
+  - the Insights Learning card and rollup;
+  - snapshot data and the export exclusion;
+  - the version bump to 0.7.0;
+  - README section "Buddy learns you";
+  - latency-probe after, compared with Task 1's baseline;
+  - `--selftest` and `--snapshot`, then look at `panel-learned.png` and `panel-insights.png`;
+  - fill in §11.13 As built.
+
+### 11.13 As built (v0.7)
+
+(filled in by Task 3)
