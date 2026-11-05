@@ -46,6 +46,7 @@ function renderStatus() {
   set('stt', speech('stt'));
   set('tts', speech('tts'));
   $('st-usage').textContent = status.usage || '';
+  $('version').textContent = status.version ? `Cursor Buddy ${status.version}` : '';
   const problem = problemLine(), broken = codexBad() || status.stt === 'error' || status.tts === 'error';
   const open = statusOpen || !!problem;
   $('st-summary').textContent = !problem ? 'All set' : broken ? 'Needs attention' : 'Getting ready…';

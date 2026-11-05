@@ -615,7 +615,8 @@ test('per-answer limits: 8 marks, 1 sketch, 1 spotlight, 1 zoom; extras land in 
 test('visual-tag prompt block stays within budget and the prompt got no longer', () => {
   const a = SYSTEM_PROMPT.indexOf('Visual tags.'), b = SYSTEM_PROMPT.indexOf('Orange ink on');
   assert.ok(b - a <= 2115, `block ${b - a} chars`);
-  assert.ok(SYSTEM_PROMPT.length <= 13584, `prompt ${SYSTEM_PROMPT.length} chars (13384 before v0.6, + 200 for the review's prompt fixes)`);
+  assert.ok(SYSTEM_PROMPT.length <= 13714, `prompt ${SYSTEM_PROMPT.length} chars (13384 before v0.6, + 200 for the review's prompt fixes, + 130 so Buddy knows it draws on screen)`);
+  assert.match(SYSTEM_PROMPT, /never say you can't draw on it/);
   assert.match(SYSTEM_PROMPT, /\[CALLOUT:x,y:note:screenN\]/);
   assert.match(SYSTEM_PROMPT, /compare\| \(two items Heading=point;point\)/);
 });

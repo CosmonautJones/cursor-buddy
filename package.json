@@ -1,6 +1,6 @@
 {
   "name": "cursor-buddy",
-  "version": "0.1.0",
+  "version": "0.6.0",
   "description": "A voice + vision AI buddy that lives next to your cursor on Windows. Hold Ctrl+Alt, ask, and it talks back and points at things on your screen. Powered by your Codex / ChatGPT sign-in.",
   "main": "src/main.js",
   "type": "commonjs",

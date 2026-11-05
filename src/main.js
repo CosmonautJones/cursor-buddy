@@ -55,7 +55,19 @@ else {
 
 let engine, tray, brain, store, history, ptt, panel, panelLoaded, input, agents, reminders, engineHello = false, quitting = false;
 const overlays = new Map(); // displayId -> { win, display }
-const status = { codex: 'starting', codexDetail: '', stt: 'loading', tts: 'loading', sttPct: 0, ttsPct: 0, device: '', models: [], voices: [], usage: '', vault: '' };
+// Visible version: package version plus the git commit it runs from (read from .git, no child process).
+function buildVersion() {
+  let hash = '';
+  try {
+    const git = path.join(__dirname, '..', '.git'), head = fs.readFileSync(path.join(git, 'HEAD'), 'utf8').trim();
+    const ref = head.startsWith('ref: ') ? head.slice(5) : null;
+    hash = ref ? (fs.existsSync(path.join(git, ref)) ? fs.readFileSync(path.join(git, ref), 'utf8')
+      : (fs.readFileSync(path.join(git, 'packed-refs'), 'utf8').split('\n').find(l => l.endsWith(' ' + ref)) || '')) : head;
+  } catch {}
+  hash = hash.trim().slice(0, 7);
+  return `v${app.getVersion()}${hash ? ` (${hash})` : ''}`;
+}
+const status = { version: buildVersion(), codex: 'starting', codexDetail: '', stt: 'loading', tts: 'loading', sttPct: 0, ttsPct: 0, device: '', models: [], voices: [], usage: '', vault: '' };
 
 // ---------- windows ----------
 function logConsole(win, name) {
@@ -1638,7 +1650,7 @@ function refreshTray() {
     tray.setImage(img.isEmpty() ? nativeImage.createFromPath(path.join(ROOT, 'assets', 'icon.png')) : img);
   }
   const where = `${LEVEL_NAMES[settings.access]} · ${modeFor(settings.mode).name} mode`;
-  tray.setToolTip(allReady ? `Cursor Buddy: hold ${keyLabel} and talk (${where})` : `Cursor Buddy: ${hint}`);
+  tray.setToolTip(allReady ? `Cursor Buddy ${status.version}: hold ${keyLabel} and talk (${where})` : `Cursor Buddy ${status.version}: ${hint}`);
   trayRunning = agents ? agents.list().filter(t => t.status === 'running').length : 0;
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: `Cursor Buddy · ${trayStatus(status, trayRunning)}`, enabled: false },
@@ -1850,6 +1862,7 @@ if (primary) app.whenReady().then(async () => {
   const settings = store.get();
   eventLog = createEventLog(snapshotEventsDir() || path.join(app.getPath('userData'), 'events'));
   lastAccess = settings.access; lastMode = settings.mode;
+  log(`Cursor Buddy ${status.version}`);
   log(`access: ${settings.access}, mode: ${settings.mode}`);
   protocol.handle('app', req => {
     const { pathname } = new URL(req.url);
