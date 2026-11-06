@@ -42,7 +42,7 @@ app.on('window-all-closed', () => {}); // destroying a group's window must not e
 app.whenReady().then(async () => {
   process.on('unhandledRejection', e => { console.log(`preview failed: ${e.stack}`); app.exit(1); });
   const all = [marksScenes, actionScenes, levelScenes, cardScenes, boardScenes, v05Scenes, buddyStates];
-  const groups = { states: [buddyStates], levels: [levelScenes], v05: [v05Scenes], marks: [marksScenes], drawings: [] }[process.env.BUDDY_PREVIEW] || all;
+  const groups = { states: [buddyStates], cards: [cardScenes], levels: [levelScenes], v05: [v05Scenes], marks: [marksScenes], drawings: [] }[process.env.BUDDY_PREVIEW] || all;
   // The drawings group renders in its own offscreen window, alongside the other groups (keeps the run under 5 min).
   const drawings = !process.env.BUDDY_PREVIEW || process.env.BUDDY_PREVIEW === 'drawings' ? drawingScenes() : null;
   for (const group of groups) {
@@ -119,6 +119,7 @@ async function marksScenes(win) {
 
   // Teach mode: the step tracker pill above the captions bubble while Buddy coaches step 2 and points at the filter.
   await win.loadFile(path.join(__dirname, 'preview.html'));
+  await fixtureSpace(win); // as main sends it each turn: captions keep off the page's text
   const steps = ['Click the status filter', 'Choose Open', 'Check that only open orders show'];
   await win.webContents.executeJavaScript(`fire('cursor',{x:330,y:200}); fire('state',{mode:'speaking'});
     fire('lesson', ${JSON.stringify({ state: 'coaching', goal: 'show only open work orders', steps, step: 2, total: 3, title: steps[1], done: [true, false, false] })});
@@ -132,6 +133,7 @@ async function marksScenes(win) {
 
   // Transient buddy hidden while idle, then the captions bubble (buddy visible again while speaking).
   await win.loadFile(path.join(__dirname, 'preview.html'));
+  await fixtureSpace(win); // as main sends it each turn: captions keep off the page's text
   await win.webContents.executeJavaScript(`fire('settings',{captions:true,alwaysShow:false}); fire('cursor',{x:360,y:260}); fire('state',{mode:'idle'});`);
   await new Promise(r => setTimeout(r, 600));
   await capture(win, 'buddy-hidden-preview.png');
@@ -211,6 +213,7 @@ async function cardScenes(win) {
   // Ask once per task: the plan card waiting for its one approval, with Buddy's sentence in the captions.
   await win.loadFile(path.join(__dirname, 'preview.html'));
   const plan = parseTag('[PLAN:Show only open work orders|Open the All statuses filter|Choose Open|Check that only open orders show]');
+  await fixtureSpace(win); // as main sends it with every turn's screenshot: the card and caption keep off the page's text
   await win.webContents.executeJavaScript(`fire('settings',{access:'plan',mode:'buddy',badge:'B'}); fire('cursor',{x:330,y:300}); fire('state',{mode:'speaking'});
     fire('caption',{role:'buddy',text:"Here's my plan: three steps to show only open orders."});
     fire('plan-pending', ${JSON.stringify({ title: plan.title, steps: plan.steps })});`);
@@ -218,7 +221,8 @@ async function cardScenes(win) {
   await capture(win, 'plan-preview.png');
   const [planRect, capRect] = await win.webContents.executeJavaScript('[window.buddyPlanRect, window.buddyCaptionRect]');
   const hit = planRect && capRect && planRect.x < capRect.x + capRect.w && capRect.x < planRect.x + planRect.w && planRect.y < capRect.y + capRect.h && capRect.y < planRect.y + planRect.h;
-  console.log(`plan-preview plan ${JSON.stringify(planRect)} caption ${JSON.stringify(capRect)} overlap: ${!!hit}`);
+  const busy = await win.webContents.executeJavaScript(`[window.buddyPlanRect, window.buddyCaptionRect].map(r => r ? Math.round(buddyLayout.busyFraction(r, buddyInk.grid()) * 100) : null)`);
+  console.log(`plan-preview plan ${JSON.stringify(planRect)} caption ${JSON.stringify(capRect)} overlap: ${!!hit}, over text: plan ${busy[0]}%, caption ${busy[1]}%`);
 
   // Everyday helpers: a draft waiting for Enter, then a clipboard result shown in Look only (mono, before -> after).
   await win.loadFile(path.join(__dirname, 'preview.html'));

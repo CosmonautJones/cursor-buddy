@@ -1878,6 +1878,7 @@ ipcMain.handle('voice:preview', () => new Promise(resolve => {
   toEngine('preview', { text: "Hi, I'm Buddy." });
 }));
 ipcMain.handle('onboarding:open', () => { openOnboarding(); });
+ipcMain.on('onboarding:height', (_e, h) => { if (onboarding && !onboarding.isDestroyed() && h > 0) onboarding.setContentSize(560, Math.max(360, Math.min(Math.round(h), 760))); });
 ipcMain.handle('onboarding:done', () => { store.set({ onboardingDone: true }); onboarding?.close(); });
 ipcMain.handle('codex:login', () => runInTerminal('Codex login', 'codex login'));
 ipcMain.handle('codex:install', () => runInTerminal('Install Codex', '"npm i -g @openai/codex && pause"')); // quoted so the visible inner cmd runs the &&, not the hidden outer one

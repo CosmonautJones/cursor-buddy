@@ -394,7 +394,7 @@ function captionGroup(x, y, alpha, capA, now, below) {
   const W = Math.max(cw, tw), H = ch + th + (ch && th ? 6 : 0);
   const avoid = [...labelRects(), ...buddyInk.obstacles(), buddyBox, ...(plan && window.buddyPlanRect ? [window.buddyPlanRect] : [])];
   const away = target ? { x: target.x, y: target.y } : buddyGhost.target();
-  const r = buddyLayout.placeCaption({ x, y: y + below, ...(faceX != null && { rx: faceX }) },{ w: W, h: H }, avoid, bounds(), away, capSide);
+  const r = buddyLayout.placeCaption({ x, y: y + below, ...(faceX != null && { rx: faceX }) },{ w: W, h: H }, avoid, bounds(), away, capSide, buddyInk.grid());
   capSide = r.side;
   if (track) {
     window.buddyTrackerRect = { x: r.x, y: r.y, w: tw, h: th };
@@ -510,10 +510,14 @@ function planCard(x, y, now, alpha) {
   g.font = bodyFont; rows.forEach(r => { w = Math.max(w, ind + g.measureText(r).width); });
   w = Math.max(w, partsWidth(foot)) + pad * 2;
   const footH = foot.length ? 8 + KEY_H : 0, h = pad + 20 + 6 + lh * rows.length + footH + pad;
-  let bx = x + 18, by = y - 18 - h;
-  if (by < 8) { by = 8; bx = x - 26 - w; }
-  if (bx + w > innerWidth - 8) bx = x - 26 - w;
-  bx = Math.max(8, Math.min(bx, innerWidth - 8 - w)); by = Math.max(8, Math.min(by, innerHeight - 8 - h));
+  // Beside the buddy, off the target ring, the marks and the screen's text where there is quiet space near; placed
+  // again only when the buddy moves a step, the card's size changes or a new screenshot's grid arrives.
+  const grid = buddyInk.grid(), key = `${Math.round(x / 24)},${Math.round(y / 24)},${Math.round(w)},${Math.round(h)},${target ? `${target.x},${target.y}` : ''}`;
+  if (!plan.at || plan.at.key !== key || plan.at.grid !== grid) {
+    const ring = target ? [{ x: target.x - 22, y: target.y - 22, w: 44, h: 44 }] : [];
+    plan.at = { key, grid, r: buddyLayout.placeCard({ x, y }, { w, h }, [buddyBox, ...ring, ...buddyInk.obstacles()], bounds(), grid) };
+  }
+  const bx = plan.at.r.x, by = plan.at.r.y;
   window.buddyPlanRect = { x: bx, y: by, w, h };
   popped(window.buddyPlanRect, pop('plan', now), () => {
     plate(bx, by, w, h);

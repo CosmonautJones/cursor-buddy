@@ -48,19 +48,46 @@
   // left (each clamped on screen). Least overlap with `obstacles` (the target ring, marks, labels, the buddy) wins;
   // on a tie the one farther from `away` (the pointed target) wins, then `prev` (the side used last frame, so it
   // does not hop), then the order above. anchor.rx: the right-hand plates' left edge instead of x + 18 (the face
-  // plate's x, so caption and face line up).
-  function placeCaption(anchor, size, obstacles, bounds, away = null, prev = 0) {
+  // plate's x, so caption and face line up). grid (optional, the screenshot's busy grid): after obstacles, the side
+  // over the least screen text wins (counted in whole cells, so a small shift does not make it hop).
+  function placeCaption(anchor, size, obstacles, bounds, away = null, prev = 0, grid = null) {
     const { x, y } = anchor, { w, h } = size, rx = anchor.rx ?? x + 18;
-    const cands = [[rx, y + 36], [x - 18 - w, y + 36], [rx, y - 18 - h], [x - 18 - w, y - 18 - h]]
-      .map(([cx, cy]) => clampRect({ x: cx, y: cy, w, h }, bounds));
+    const base = [[rx, y + 36], [x - 18 - w, y + 36], [rx, y - 18 - h], [x - 18 - w, y - 18 - h]];
+    // With a grid, each side may also slide outward (away from the buddy) a third or two thirds of its width to
+    // clear text, on the same row, at most 160 px so it still reads as the buddy's; a slid plate only wins when it is
+    // a whole cell quieter than every side.
+    const slid = grid ? [1, 2].flatMap(k => base.map(([cx, cy], i) => [cx + (i % 2 ? -1 : 1) * Math.min(Math.round(k * w / 3), k * 80), cy])) : [];
+    const cands = [...base, ...slid].map(([cx, cy]) => clampRect({ x: cx, y: cy, w, h }, bounds));
     const far = r => (away ? Math.round(Math.hypot(r.x + w / 2 - away.x, r.y + h / 2 - away.y) / 24) : 0);
-    const score = (r, i) => [Math.round(cost(r, obstacles)), -far(r), i === prev ? 0 : 1, i];
+    const score = (r, i) => [Math.round(cost(r, obstacles)), Math.round(busyArea(r, grid) / 256), i < 4 ? 0 : 1, -far(r), i % 4 === prev ? 0 : 1, i];
     let best = 0, bs = score(cands[0], 0);
     for (let i = 1; i < cands.length; i++) {
       const s = score(cands[i], i);
       for (let j = 0; j < s.length; j++) if (s[j] !== bs[j]) { if (s[j] < bs[j]) { best = i; bs = s; } break; }
     }
-    return { ...cands[best], side: best };
+    return { ...cands[best], side: best % 4 };
+  }
+
+  // The plan / text card beside the buddy at `anchor`: above right, above left, below right, below left (each
+  // clamped on screen), plus the nearest spot in each quiet rect of `grid` whose edge is within `near` px. Least overlap with
+  // `obstacles` (the buddy, the target ring, marks) wins, then the least screen text under it (whole cells), then
+  // the nearest, then the order above. No grid: the first clear corner.
+  function placeCard(anchor, size, obstacles, bounds, grid = null, near = 360) {
+    const { x, y } = anchor, { w, h } = size;
+    const cands = [[x + 18, y - 18 - h], [x - 26 - w, y - 18 - h], [x + 18, y + 48], [x - 26 - w, y + 48]]
+      .map(([cx, cy]) => clampRect({ x: cx, y: cy, w, h }, bounds));
+    const dist = r => Math.hypot(Math.max(r.x - x, 0, x - r.x - w), Math.max(r.y - y, 0, y - r.y - h));
+    if (grid) for (const q of quietRects(grid, { minW: w, minH: h })) {
+      const r = placeInQuiet(size, anchor, [q], obstacles, bounds, grid);
+      if (r && dist(r) <= near) cands.push(r);
+    }
+    const score = (r, i) => [Math.round(cost(r, obstacles)), Math.round(busyArea(r, grid) / 256), Math.round(dist(r) / 48), i];
+    let best = 0, bs = score(cands[0], 0);
+    for (let i = 1; i < cands.length; i++) {
+      const s = score(cands[i], i);
+      for (let j = 0; j < s.length; j++) if (s[j] !== bs[j]) { if (s[j] < bs[j]) { best = i; bs = s; } break; }
+    }
+    return cands[best];
   }
 
   // Areas a mark covers that labels and sketches should stay off (arrows: just their padded ends).
@@ -559,7 +586,7 @@
     return { ...L, kind: 'flow', nodes: Object.entries(L.pos).map(([name, r]) => ({ name, ...r })), edges: [] };
   }
 
-  const api = { overlapArea, placeLabel, placeSketch, placeCaption, markBoxes, countOverlaps, smoothPath, busyGrid, busyArea, busyFraction, quietRects, placeInQuiet, routeLeader, segHits, layoutFlow,
+  const api = { overlapArea, placeLabel, placeSketch, placeCaption, placeCard, markBoxes, countOverlaps, smoothPath, busyGrid, busyArea, busyFraction, quietRects, placeInQuiet, routeLeader, segHits, layoutFlow,
     placeCallout, placeStamp, legendTones, quietTip, zoomSource, cropRect, lensSize, regionBox, bracketArms, braceSide, bracePath, trimPolyline, sharedWord,
     layoutTree, layoutTimeline, layoutCycle, layoutBars, layoutCompare, layoutSketch };
   globalThis.buddyLayout = api;

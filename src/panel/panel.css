@@ -10,7 +10,7 @@ h2, h3 { margin: 0; }
 
 /* Tabs: navigation, so a light toolbar (no track; the selected tab in --text with a 2 px accent underline over a
    hairline), not the filled segmented control that Access and Mode use. */
-.tabs { margin-bottom: var(--space-4); background: none; padding: 0; gap: 0; border-radius: 0; box-shadow: inset 0 -1px 0 var(--hairline); }
+.tabs { grid-auto-columns: auto; margin-bottom: var(--space-4); background: none; padding: 0; gap: 0; border-radius: 0; box-shadow: inset 0 -1px 0 var(--hairline); }
 .tabs button { border: none; background: none; padding: 0; min-width: 0; cursor: default; border-radius: 0; }
 .tabs button span { pointer-events: none; font: 600 13px/1 var(--font-ui); color: var(--muted); border-radius: 0; min-height: 32px; }
 .tabs button:hover span { color: var(--text); }
@@ -44,6 +44,7 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; margin-rig
 #history details[open] > .history-summary .history-expand { display: none; }
 #history .history-full { margin-top: 12px; display: grid; gap: 8px; }
 #history .history-text { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+#history .history-steps { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
 #history .history-actions { display: flex; flex-wrap: wrap; gap: 4px 10px; }
 #history .history-raw { font: var(--type-caption); color: var(--muted); }
 #history .history-raw summary { cursor: pointer; margin-bottom: 8px; }
@@ -107,7 +108,8 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; margin-rig
 .s-p50 { stroke: var(--accent); stroke-width: 2; }
 .s-p90 { stroke: var(--faint); stroke-width: 1.5; stroke-dasharray: 3 3; }
 .k-p50 { color: var(--text); font-weight: 600; }
-.k-p90::before { content: ''; display: inline-block; width: 10px; margin-right: 4px; vertical-align: 3px; border-top: 1.5px dashed var(--faint); } /* the dashed p90 line's key */
+.k-p50::before, .k-p90::before { content: ''; display: inline-block; width: 10px; margin-right: 4px; vertical-align: 3px; border-top: 2px solid var(--accent); }
+.k-p90::before { border-top: 1.5px dashed var(--faint); } /* each line's key: solid accent p50, dashed p90 */
 .legend { display: flex; flex-wrap: wrap; gap: 2px 10px; margin-top: var(--space-2); font: var(--type-caption); color: var(--muted); font-variant-numeric: tabular-nums; }
 .legend .key i { display: inline-block; width: 6px; height: 6px; border-radius: var(--r-full); margin-right: 5px; vertical-align: 1px; }
 .legend i.f-ok { background: var(--success); }

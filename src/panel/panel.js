@@ -106,12 +106,13 @@ function showSpeed(v) {
   $('speed-val').textContent = `${Number(v).toFixed(2)}×`;
 }
 
-// Full local conversation; render in pages so a long archive stays responsive.
+// Full local conversation, act-loop steps folded into the request that started them; rendered in pages so a
+// long archive stays responsive.
 let historyItems = [], historyLimit = 30;
 const openHistory = new Set();
 function renderHistory(items) {
   historyItems = items;
-  const recent = items.slice(-historyLimit).reverse();
+  const folded = foldHistory(items), recent = folded.slice(-historyLimit).reverse();
   if (!recent.length) {
     openHistory.clear(); historyLimit = 30;
     const empty = el('div', 'empty');
@@ -125,11 +126,17 @@ function renderHistory(items) {
     const item = el('details', 'item'), summary = el('summary', 'history-summary');
     item.open = openHistory.has(key);
     item.ontoggle = () => { if (item.open) openHistory.add(key); else openHistory.delete(key); };
-    summary.append(el('div', 'u', h.user), el('div', 'b', h.assistant || (h.status === 'pending' ? 'Waiting for Buddy…' : 'No response recorded')));
+    const asked = el('div', 'u', h.user);
+    if (h.steps > 1) asked.append(el('span', 'steps', ` · ${h.steps} steps`));
+    summary.append(asked, el('div', 'b', h.assistant || (h.status === 'pending' ? 'Waiting for Buddy…' : 'No response recorded')));
     summary.append(el('span', 'history-expand', 'Read / copy'));
     const full = el('div', 'history-full');
     full.append(el('div', 'muted t-caption', new Date(h.at).toLocaleString()), el('strong', '', 'You'), el('div', 'history-text', h.user));
-    full.append(el('strong', '', 'Buddy'), el('div', 'history-text', h.assistant || 'No response recorded'));
+    // a folded act loop lists each step's line in order; one exchange shows its answer
+    const said = h.lines.filter(Boolean), reply = said.join('\n');
+    full.append(el('strong', '', 'Buddy'));
+    if (said.length > 1) { const ol = el('ol', 'history-steps'); for (const line of said) ol.append(el('li', 'history-text', line)); full.append(ol); }
+    else full.append(el('div', 'history-text', reply || 'No response recorded'));
     if (h.status && h.status !== 'complete') full.append(el('div', 'muted t-caption', h.status === 'pending' ? 'Awaiting response' : h.status));
     if (h.error) full.append(el('div', 'bad', h.error));
     const actions = el('div', 'history-actions');
@@ -141,7 +148,7 @@ function renderHistory(items) {
       });
       return button;
     };
-    actions.append(copy('Copy prompt', h.user), copy('Copy response', h.assistant || ''), copy('Copy both', `You: ${h.user}\n\nBuddy: ${h.assistant || ''}`));
+    actions.append(copy('Copy prompt', h.user), copy('Copy response', reply), copy('Copy both', `You: ${h.user}\n\nBuddy: ${reply}`));
     full.prepend(actions);
     if (h.raw) {
       const raw = el('details', 'history-raw');
@@ -151,7 +158,7 @@ function renderHistory(items) {
     item.append(summary, full);
     return item;
   });
-  if (items.length > historyLimit) cards.push(taskButton(`Show older (${items.length - historyLimit})`, () => { historyLimit += 30; renderHistory(historyItems); }));
+  if (folded.length > historyLimit) cards.push(taskButton(`Show older (${folded.length - historyLimit})`, () => { historyLimit += 30; renderHistory(historyItems); }));
   $('history').replaceChildren(...cards);
 }
 
@@ -387,7 +394,7 @@ function renderInsights(a) {
   $('ins-lessons-sum').textContent = stepTotal ? `${passRate}% pass · ${stepTotal} steps` : 'no lessons yet';
   // Brains: turns and first-audio p50 per model, how often talk handed off, agent runs per tier.
   const br = a.brains || { models: [], tiers: {} }, topTurns = br.models[0]?.turns || 1;
-  $('ins-brains').innerHTML = br.models.length ? br.models.map(m => `<li><span class="name" title="${esc(m.name)}">${esc(m.name)}</span><span class="meter"><i style="width:${Math.round(m.turns / topTurns * 100)}%"></i></span><span class="n">${m.turns} turn${m.turns === 1 ? '' : 's'} · ${secs(m.p50)} p50</span></li>`).join('') : '<li class="muted">none yet</li>';
+  $('ins-brains').innerHTML = br.models.length ? br.models.map(m => `<li><span class="name" title="${esc(m.name)}">${esc(PanelView.modelName(m.name))}</span><span class="meter"><i style="width:${Math.round(m.turns / topTurns * 100)}%"></i></span><span class="n">${m.turns} turn${m.turns === 1 ? '' : 's'} · ${secs(m.p50)} p50</span></li>`).join('') : '<li class="muted">none yet</li>';
   const tierRuns = ['quick', 'standard', 'deep'].filter(k => br.tiers?.[k]).map(k => `${br.tiers[k]} ${k}`).join(', ');
   $('ins-brains-sum').textContent = [br.escalationRate != null && `${Math.round(br.escalationRate * 100)}% thought deeper`, tierRuns && `agents ${tierRuns}`].filter(Boolean).join(' · ');
   renderLearning(a.learning);

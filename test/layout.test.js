@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { placeLabel, placeSketch, placeCaption, markBoxes, overlapArea, countOverlaps, smoothPath } = require('../src/overlay/layout');
+const { placeLabel, placeSketch, placeCaption, markBoxes, overlapArea, countOverlaps, smoothPath, placeCard, busyArea } = require('../src/overlay/layout');
 
 const bounds = { x: 8, y: 8, w: 984, h: 634 };
 const size = { w: 120, h: 26 };
@@ -84,4 +84,39 @@ test('placeCaption: prefers the side away from the target, and keeps its side on
   const away = placeCaption({ x: 500, y: 300 }, size, [], bounds, { x: 560, y: 380 }); // target below right
   assert.strictEqual(away.side, 3); // above left, the farthest from it
   assert.strictEqual(placeCaption({ x: 500, y: 300 }, size, [], bounds, null, 2).side, 2);
+});
+
+// A busy grid with the given cells marked busy (cell 16, in the test bounds' units).
+const gridWith = (cells, cols = 63, rows = 41) => { const bits = new Uint8Array(cols * rows); for (const [c, r] of cells) bits[r * cols + c] = 1; return { cell: 16, cols, rows, bits }; };
+const busyBlock = (x0, y0, x1, y1) => { const out = []; for (let c = Math.floor(x0 / 16); c < Math.ceil(x1 / 16); c++) for (let r = Math.floor(y0 / 16); r < Math.ceil(y1 / 16); r++) out.push([c, r]); return out; };
+
+test('placeCaption: with a busy grid, keeps off the screen text when a side is quiet', () => {
+  const size = { w: 300, h: 60 };
+  // text below right of the tip (where the caption goes by default); everything else quiet
+  const grid = gridWith(busyBlock(300, 220, 700, 320));
+  const r = placeCaption({ x: 300, y: 200 }, size, [], bounds, null, 0, grid);
+  assert.strictEqual(busyArea(r, grid), 0, JSON.stringify(r));
+  // no grid: unchanged default
+  assert.strictEqual(placeCaption({ x: 300, y: 200 }, size, [], bounds).side, 0);
+  // the target ring still outranks text: the caption never sits on it to dodge text
+  const ring = { x: 0, y: 0, w: 1000, h: 190 };
+  const r2 = placeCaption({ x: 300, y: 200 }, size, [ring], bounds, null, 0, grid);
+  assert.strictEqual(overlapArea(r2, ring), 0);
+});
+
+test('placeCard: above right by default, moves to quiet space near the buddy, keeps off obstacles', () => {
+  const size = { w: 280, h: 150 };
+  const def = placeCard({ x: 330, y: 300 }, size, [], bounds);
+  assert.deepStrictEqual([def.x, def.y], [348, 132]);
+  // text all around the buddy except a quiet column to the right: the card goes there, still near
+  const grid = gridWith(busyBlock(0, 0, 640, 642));
+  const q = placeCard({ x: 330, y: 300 }, size, [], bounds, grid);
+  assert.strictEqual(busyArea(q, grid), 0, JSON.stringify(q));
+  assert.ok(q.x - 330 < 400, JSON.stringify(q));
+  // the buddy's own box is an obstacle
+  const box = { x: 318, y: 120, w: 400, h: 200 };
+  assert.strictEqual(overlapArea(placeCard({ x: 330, y: 300 }, size, [box], bounds), box), 0);
+  // always on screen
+  const edge = placeCard({ x: 985, y: 20 }, size, [], bounds);
+  assert.ok(edge.x >= 8 && edge.x + 280 <= 992 && edge.y >= 8 && edge.y + 150 <= 642, JSON.stringify(edge));
 });

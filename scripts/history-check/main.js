@@ -10,6 +10,8 @@ app.disableHardwareAcceleration();
 const settle = win => win.webContents.executeJavaScript('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
 let copied = '';
 const rows = Array.from({ length: 45 }, (_, i) => ({ id: String(i), at: new Date().toISOString(), user: `Request ${i}: type this prompt into the box`, assistant: prompt, raw: `[DRAFT:${prompt}] Pasting it.`, status: 'complete' }));
+// the oldest request ran as a two-step act loop: its continuations fold into it, so there are still 45 entries
+rows.splice(1, 0, { id: 'c1', at: rows[0].at, user: '(continuing) Request 0: type this prompt into the box', assistant: 'Clicking the box.', status: 'complete' }, { id: 'c2', at: rows[0].at, user: '(continuing) Request 0: type this prompt into the box', assistant: 'Done.', status: 'complete' });
 const responses = { 'settings:get': DEFAULTS, 'status:get': { codex: 'ready', stt: 'ready', tts: 'ready', models: [], voices: [] }, 'history:get': rows, 'agents:list': [], 'lesson:get': { state: 'off', steps: [], done: [] }, 'reminders:list': [] };
 for (const [name, value] of Object.entries(responses)) ipcMain.handle(name, () => value);
 ipcMain.handle('history:copy', (_e, text) => { copied = text; return true; });
@@ -31,6 +33,8 @@ app.whenReady().then(async () => {
   await win.webContents.executeJavaScript("document.querySelectorAll('#history .history-actions button')[1].click()");
   await new Promise(resolve => setTimeout(resolve, 80));
   assert.equal(copied, prompt);
+  const loop = await win.webContents.executeJavaScript("(() => { const it = [...document.querySelectorAll('#history > .item')].pop(); return { u: it.querySelector('.u').textContent, steps: it.querySelectorAll('.history-steps li').length, raw: !!it.querySelector('.history-raw') }; })()");
+  assert.deepEqual(loop, { u: 'Request 0: type this prompt into the box · 3 steps', steps: 3, raw: true });
   assert.equal(await win.webContents.executeJavaScript("document.querySelector('#history .item').scrollWidth <= document.querySelector('#history .item').clientWidth"), true);
   await settle(win);
   fs.writeFileSync(path.join(OUT, 'history-expanded.png'), (await win.webContents.capturePage()).toPNG());
@@ -39,7 +43,7 @@ app.whenReady().then(async () => {
   await fixture.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent('<html><body style="padding:60px;font:20px Arial;background:#f3f4f6"><h1>Build a game</h1><label for="prompt">Game prompt</label><br><textarea id="prompt" autofocus placeholder="Describe the game to build" style="margin-top:20px;width:780px;height:300px;font:20px Arial"></textarea><p>Your draft stays here until you press Build.</p><button>Build</button></body></html>'));
   await settle(fixture);
   fs.writeFileSync(path.join(OUT, 'action-prompt-fixture.png'), (await fixture.webContents.capturePage()).toPNG());
-  console.log('PASS: 45 full exchanges, expansion, exact copy, wrapping; synthetic prompt screenshot saved.');
+  console.log('PASS: 45 full exchanges (one folded act loop), expansion, exact copy, wrapping; synthetic prompt screenshot saved.');
   app.exit(0);
 }).catch(err => { console.error(err); app.exit(1); });
 

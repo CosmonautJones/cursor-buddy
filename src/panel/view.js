@@ -1,7 +1,8 @@
 // Pure panel helpers (no DOM). Loaded by panel.html and by node tests.
 (function () {
   // Act-loop turns are stored as '(continuing) <goal>' entries; Recent shows them folded into the request that
-  // started them: one entry with Buddy's latest line and the number of steps it took.
+  // started them: one entry with Buddy's latest line, every step's line (`lines`) and the number of steps it took.
+  // The entry keeps the request's own fields (id, raw…); status and error come from its latest step.
   const CONTINUING = /^\(continuing\)\s*/;
   function foldHistory(items) {
     const out = [];
@@ -11,9 +12,12 @@
       if (CONTINUING.test(user) && last) {
         if (assistant) last.assistant = assistant;
         last.steps += 1;
+        last.lines.push(assistant);
+        for (const k of ['status', 'error']) { if (h[k] !== undefined) last[k] = h[k]; else delete last[k]; }
+        if (h.raw) last.raw = [last.raw, h.raw].filter(Boolean).join('\n\n');
         continue;
       }
-      out.push({ user: user.replace(CONTINUING, ''), assistant, at: h.at, steps: 1 });
+      out.push({ ...h, user: user.replace(CONTINUING, ''), assistant, steps: 1, lines: [assistant] });
     }
     return out;
   }

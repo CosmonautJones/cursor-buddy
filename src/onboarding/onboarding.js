@@ -18,7 +18,7 @@ function renderStatus() {
   const c = status.codex;
   setStep('codex', codexStep(status));
   $('codex-detail').textContent =
-    c === 'ready' ? `Signed in. Talking on ${status.codexDetail}.` :
+    c === 'ready' ? `Signed in. Talking on ${PanelView.modelName(status.codexDetail)}.` :
     c === 'signed-out' ? 'Codex is installed. Sign in to start.' :
     c === 'not-installed' ? 'I need the Codex CLI. Install it with:' :
     c === 'error' ? `Codex hit an error: ${status.codexDetail}` : 'Connecting to Codex…';
@@ -103,6 +103,9 @@ buddy.on('first-turn', ({ text }) => {
   setStep('try', 'done');
   $('heard').hidden = false; $('heard').textContent = `“${text}”`;
 });
+
+// The window fits the checklist (a step's install or sign-in buttons make it taller), so the button sits under it.
+new ResizeObserver(() => buddy.send('onboarding:height', Math.ceil(document.body.getBoundingClientRect().height))).observe(document.body);
 
 $('done').onclick = () => { stopMic(); buddy.invoke('onboarding:done'); };
 buddy.on('status', s => { status = s; renderStatus(); });

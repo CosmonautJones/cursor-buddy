@@ -32,14 +32,20 @@ test('foldHistory: act-loop continuations fold into the request that started the
     { user: 'thanks', assistant: 'Anytime.', at: '5' },
   ];
   assert.deepStrictEqual(foldHistory(items), [
-    { user: 'what is this', assistant: 'A chart.', at: '1', steps: 1 },
-    { user: 'filter to open', assistant: "Done. The filter's on Open.", at: '2', steps: 3 },
-    { user: 'thanks', assistant: 'Anytime.', at: '5', steps: 1 },
+    { user: 'what is this', assistant: 'A chart.', at: '1', steps: 1, lines: ['A chart.'] },
+    { user: 'filter to open', assistant: "Done. The filter's on Open.", at: '2', steps: 3, lines: ['Opening the filter.', 'Choosing Open.', "Done. The filter's on Open."] },
+    { user: 'thanks', assistant: 'Anytime.', at: '5', steps: 1, lines: ['Anytime.'] },
   ]);
   // A continuation with no request before it (history trimmed) stands alone, without the prefix; an empty
   // continuation line keeps the previous answer.
   assert.deepStrictEqual(foldHistory([{ user: '(continuing) x', assistant: 'a', at: '1' }, { user: '(continuing) x', assistant: '', at: '2' }]),
-    [{ user: 'x', assistant: 'a', at: '1', steps: 2 }]);
+    [{ user: 'x', assistant: 'a', at: '1', steps: 2, lines: ['a', ''] }]);
+  // the request keeps its id and raw output; status and error follow its latest step
+  const [f] = foldHistory([
+    { id: 'r1', user: 'do it', assistant: 'Step one.', at: '1', status: 'complete', raw: 'r-one' },
+    { id: 'r2', user: '(continuing) do it', assistant: '', at: '2', status: 'pending', raw: 'r-two' },
+  ]);
+  assert.deepStrictEqual([f.id, f.status, f.raw, f.steps], ['r1', 'pending', 'r-one\n\nr-two', 2]);
   assert.deepStrictEqual(foldHistory([]), []);
   assert.deepStrictEqual(foldHistory(undefined), []);
 });
