@@ -62,15 +62,30 @@ function createStore(dir) {
   return store;
 }
 
-function createHistory(dir, max = 50) {
+function createHistory(dir, max = Infinity) {
   const file = path.join(dir, 'history.json');
   let items = readJson(file);
   if (!Array.isArray(items)) items = [];
   const save = () => writeJson(file, items);
   return {
     list: () => items.slice(),
-    add: ({ user, assistant, at = new Date().toISOString() }) => { items.push({ user, assistant, at }); items = items.slice(-max); save(); },
-    recent: (n = 10) => items.slice(-n),
+    add: ({ user, assistant, at = new Date().toISOString(), ...extra }) => { items.push({ user, assistant, at, ...extra }); items = items.slice(-max); save(); },
+    update: (id, patch) => { const item = items.find(h => h.id === id); if (!item) return; Object.assign(item, patch); save(); return item; },
+    recent: (n = 30, maxChars = 32000, excludeId = null) => {
+      const out = []; let remaining = maxChars;
+      for (const h of items.filter(h => h.id !== excludeId && h.assistant).slice(-n).reverse()) {
+        const user = h.user || '', assistant = h.assistant || '';
+        if (user.length + assistant.length > remaining) {
+          if (!out.length && remaining > 64) {
+            const marker = '\n[Earlier text shortened for context]', request = user.slice(0, Math.min(user.length, Math.floor(remaining / 4)));
+            out.unshift({ ...h, user: request, assistant: assistant.slice(0, remaining - request.length - marker.length) + marker });
+          }
+          break;
+        }
+        out.unshift(h); remaining -= user.length + assistant.length;
+      }
+      return out;
+    },
     clear: () => { items = []; save(); },
   };
 }

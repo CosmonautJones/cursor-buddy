@@ -103,15 +103,15 @@ test('set saves, emits changed keys, and round-trips through a new store', () =>
   assert.strictEqual(read(dir, 'settings.json').speed, 1.2);
 });
 
-test('history keeps the last 50, recent(n), persists and clears', () => {
+test('history retains every exchange, bounds model context, persists and clears', () => {
   const dir = tmp();
   const h = createHistory(dir);
   for (let i = 0; i < 60; i++) h.add({ user: `q${i}`, assistant: `a${i}`, at: `t${i}` });
-  assert.strictEqual(h.list().length, 50);
-  assert.strictEqual(h.list()[0].user, 'q10');
+  assert.strictEqual(h.list().length, 60);
+  assert.strictEqual(h.list()[0].user, 'q0');
   assert.deepStrictEqual(h.recent(2).map(x => x.user), ['q58', 'q59']);
-  assert.strictEqual(h.recent().length, 10);
-  assert.strictEqual(createHistory(dir).list().length, 50);
+  assert.strictEqual(h.recent().length, 30);
+  assert.strictEqual(createHistory(dir).list().length, 60);
   h.clear();
   assert.deepStrictEqual(read(dir, 'history.json'), []);
   assert.strictEqual(createHistory(dir).list().length, 0);
@@ -121,6 +121,30 @@ test('corrupt history file starts empty', () => {
   const dir = tmp();
   fs.writeFileSync(path.join(dir, 'history.json'), '{"a":1}');
   assert.deepStrictEqual(createHistory(dir).list(), []);
+});
+
+test('history saves pending requests, partial responses and raw payloads without duplicating turns', () => {
+  const dir = tmp(), h = createHistory(dir);
+  h.add({ id: 'turn1', user: 'type the prompt', assistant: '', status: 'pending' });
+  assert.strictEqual(createHistory(dir).list()[0].user, 'type the prompt');
+  const text = 'A detailed prompt\n'.repeat(400);
+  h.update('turn1', { assistant: text, raw: `[DRAFT:${text}]`, status: 'interrupted' });
+  const saved = createHistory(dir).list();
+  assert.strictEqual(saved.length, 1);
+  assert.strictEqual(saved[0].assistant, text);
+  assert.strictEqual(saved[0].raw, `[DRAFT:${text}]`);
+  h.clear();
+  assert.strictEqual(h.update('turn1', { assistant: 'late response' }), undefined);
+  assert.deepStrictEqual(h.list(), []);
+});
+
+test('conversation context excludes the current turn and bounds text without truncating stored history', () => {
+  const h = createHistory(tmp());
+  for (let i = 0; i < 40; i++) h.add({ id: `t${i}`, user: 'q'.repeat(100), assistant: 'a'.repeat(500) });
+  h.add({ id: 'current', user: 'type that', assistant: '' });
+  assert.strictEqual(h.recent(30, 32000, 'current').length, 30);
+  assert.ok(h.recent(30, 2000, 'current').reduce((n, r) => n + r.user.length + r.assistant.length, 0) <= 2000);
+  assert.strictEqual(h.list().length, 41);
 });
 
 test('vault memory: on by default with an auto-detected path; vaultPath must be a string', () => {
@@ -172,4 +196,12 @@ test('learning and learnShots default on and are booleans', () => {
   assert.strictEqual(DEFAULTS.learning, true);
   assert.strictEqual(DEFAULTS.learnShots, true);
   assert.deepStrictEqual([normalize({ learning: 0, learnShots: '' }).learning, normalize({ learnShots: 0 }).learnShots], [false, false]);
+});
+
+test('oversized context entries are shortened within budget without changing the archive', () => {
+  const h = createHistory(tmp());
+  h.add({ user: 'q'.repeat(40000), assistant: 'a'.repeat(40000) });
+  const [context] = h.recent();
+  assert.ok(context.user.length + context.assistant.length <= 32000);
+  assert.equal(h.list()[0].assistant.length, 40000);
 });

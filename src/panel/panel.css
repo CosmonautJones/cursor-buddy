@@ -37,6 +37,17 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; margin-rig
 #history .steps { color: var(--faint); }
 #history .b { margin-top: 2px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 
+#history .history-summary { cursor: pointer; list-style: none; }
+#history .history-summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+#history .history-expand { display: block; margin-top: 6px; font: var(--type-caption); color: var(--accent); }
+#history details[open] > .history-summary .b { display: none; }
+#history details[open] > .history-summary .history-expand { display: none; }
+#history .history-full { margin-top: 12px; display: grid; gap: 8px; }
+#history .history-text { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+#history .history-actions { display: flex; flex-wrap: wrap; gap: 4px 10px; }
+#history .history-raw { font: var(--type-caption); color: var(--muted); }
+#history .history-raw summary { cursor: pointer; margin-bottom: 8px; }
+
 /* Reminders */
 #reminders .when { flex: none; min-width: 64px; font-weight: 600; font-variant-numeric: tabular-nums; }
 #reminders .what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }

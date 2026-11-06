@@ -149,9 +149,16 @@ class CodexBrain extends EventEmitter {
     if (!a || msg.params?.threadId !== a.threadId) return;
     if (msg.method === 'item/agentMessage/delta') {
       if (!a.firstDeltaAt) a.firstDeltaAt = Date.now();
+      a.messages ||= new Map();
+      const id = msg.params.itemId || 'default', prior = a.messages.get(id);
+      a.messages.set(id, { text: (prior?.text || '') + msg.params.delta, streamed: true });
+      a.text = [...a.messages.values()].map(m => m.text).filter(Boolean).join('\n');
       a.onDelta(msg.params.delta);
     } else if (msg.method === 'item/completed' && msg.params.item?.type === 'agentMessage') {
-      a.text = msg.params.item.text;
+      a.messages ||= new Map();
+      const id = msg.params.item.id || 'default';
+      if (!a.messages.get(id)?.streamed) a.messages.set(id, { text: msg.params.item.text || '' });
+      a.text = [...a.messages.values()].map(m => m.text).filter(Boolean).join('\n');
     } else if (msg.method === 'turn/completed') {
       this.active = null;
       const status = msg.params.turn?.status;

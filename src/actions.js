@@ -86,15 +86,24 @@ function pillText(a) {
   }
 }
 
-// When an unasked action (Autopilot, an approved plan) fires (SPEC §9.6): as the phrase lands, but never before the
+// When an unasked action (Autopilot, an approved plan) fires (SPEC §9.6): as the phrase starts, but never before the
 // buddy has settled on the target for a beat; with no voice (Focus mode) a short beat after it arrives.
 // Times in ms; null while what it waits for has not happened yet.
 const ARRIVE_BEAT_MS = 150, SILENT_BEAT_MS = 400;
-function fireAt({ speechDoneAt, arrivedAt, voice = true }) {
+// Hold introductory speech for task requests until we know whether the reply acts or needs clarification.
+// This only controls narration; it never grants permission to execute an action.
+function holdActionSpeech(text, mode, access) {
+  if (!['auto', 'plan'].includes(access)) return false;
+  if (mode === 'act') return true;
+  if (mode !== 'answer') return false;
+  const t = String(text || '').trim().toLowerCase().replace(/^(?:please\s+|(?:can|could|would|will) you\s+|i (?:need|want)(?: you)? to\s+)+/, '');
+  return /^(?:type|paste|write|draft|create|make|open|close|click|fill|set|select|choose|scroll|drag|move|save|copy|rename|fix|run|do|put|enter|build|change|turn|go|find)\b/.test(t);
+}
+function fireAt({ speechStartedAt, arrivedAt, voice = true }) {
   if (arrivedAt == null) return null;
   if (!voice) return arrivedAt + SILENT_BEAT_MS;
-  if (speechDoneAt == null) return null;
-  return Math.max(speechDoneAt, arrivedAt + ARRIVE_BEAT_MS);
+  if (speechStartedAt == null) return null;
+  return Math.max(speechStartedAt, arrivedAt + ARRIVE_BEAT_MS);
 }
 
 // A spoken answer to "shall I?". Approve only on a clear yes with no no-word or question anywhere; bare
@@ -175,7 +184,7 @@ function actGoalText(goal, steps, maxSteps, plan = null) {
     ...(plan ? [`Approved plan (the user approved all of it once): ${plan.title}`, ...plan.steps.map((s, i) => `${i + 1}/${plan.steps.length}. ${s}`)] : []),
     'Steps already done (each was executed):',
     ...(steps.length ? steps.map((s, i) => `${i + 1}. ${s.label}: ${s.result}`) : ['(none yet)']),
-    `Next is step ${steps.length + 1} of ${maxSteps}. Look at the fresh screenshots: if the goal is reached (or cannot be reached), answer with [DONE:short summary]; otherwise one short sentence and exactly one action tag for the next step.`,
+    `Next is step ${steps.length + 1} of ${maxSteps}. Look at the fresh screenshots: if the goal is reached (or cannot be reached), answer with [DONE:short summary]; otherwise exactly one action tag for the next step; no narration for automatic or approved-plan steps.`,
     ...(plan ? ['Put [STEP:k/n:title] for the plan step this action belongs to right before the action tag.'] : []),
   ].join('\n');
 }
@@ -186,4 +195,4 @@ const planGoalText = goal => [
   'Look at the screenshots and plan how to do it: one short sentence, then [PLAN:Goal|step one|step two|...] with 1 to 10 short imperative steps. No action tag yet: the user approves the plan first.',
 ].join('\n');
 
-module.exports = { parseKeys, keysLabel, actionPoint, actionLabel, pillText, fireAt, classifyReply, createActLoop, actGoalText, planGoalText, lineCount, VK };
+module.exports = { holdActionSpeech, parseKeys, keysLabel, actionPoint, actionLabel, pillText, fireAt, classifyReply, createActLoop, actGoalText, planGoalText, lineCount, VK };

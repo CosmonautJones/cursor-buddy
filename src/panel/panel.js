@@ -106,22 +106,53 @@ function showSpeed(v) {
   $('speed-val').textContent = `${Number(v).toFixed(2)}×`;
 }
 
-// Recent: newest first, act-loop continuations folded into their request.
+// Full local conversation; render in pages so a long archive stays responsive.
+let historyItems = [], historyLimit = 30;
+const openHistory = new Set();
 function renderHistory(items) {
-  const recent = foldHistory(items).slice(-12).reverse();
+  historyItems = items;
+  const recent = items.slice(-historyLimit).reverse();
   if (!recent.length) {
+    openHistory.clear(); historyLimit = 30;
     const empty = el('div', 'empty');
     empty.append(el('div', 'mascot', '(•‿•)'), el('div', '', `Hold ${HOTKEYS[settings.hotkey] || 'Ctrl+Alt'} and ask about your screen.`));
     $('forget').hidden = true;
     return $('history').replaceChildren(empty);
   }
   $('forget').hidden = false;
-  $('history').replaceChildren(...recent.map(h => {
-    const item = el('div', 'item'), u = el('div', 'u', h.user);
-    if (h.steps > 1) u.append(el('span', 'steps', ` · ${h.steps} steps`));
-    item.append(u, el('div', 'b', h.assistant || '…'));
+  const cards = recent.map(h => {
+    const key = h.id || `${h.at}:${h.user}`;
+    const item = el('details', 'item'), summary = el('summary', 'history-summary');
+    item.open = openHistory.has(key);
+    item.ontoggle = () => { if (item.open) openHistory.add(key); else openHistory.delete(key); };
+    summary.append(el('div', 'u', h.user), el('div', 'b', h.assistant || (h.status === 'pending' ? 'Waiting for Buddy…' : 'No response recorded')));
+    summary.append(el('span', 'history-expand', 'Read / copy'));
+    const full = el('div', 'history-full');
+    full.append(el('div', 'muted t-caption', new Date(h.at).toLocaleString()), el('strong', '', 'You'), el('div', 'history-text', h.user));
+    full.append(el('strong', '', 'Buddy'), el('div', 'history-text', h.assistant || 'No response recorded'));
+    if (h.status && h.status !== 'complete') full.append(el('div', 'muted t-caption', h.status === 'pending' ? 'Awaiting response' : h.status));
+    if (h.error) full.append(el('div', 'bad', h.error));
+    const actions = el('div', 'history-actions');
+    const copy = (label, text) => {
+      const button = taskButton(label, async () => {
+        try { const ok = await buddy.invoke('history:copy', text); button.textContent = ok ? 'Copied' : 'Copy failed'; }
+        catch { button.textContent = 'Copy failed'; }
+        setTimeout(() => { button.textContent = label; }, 1500);
+      });
+      return button;
+    };
+    actions.append(copy('Copy prompt', h.user), copy('Copy response', h.assistant || ''), copy('Copy both', `You: ${h.user}\n\nBuddy: ${h.assistant || ''}`));
+    full.prepend(actions);
+    if (h.raw) {
+      const raw = el('details', 'history-raw');
+      raw.append(el('summary', '', 'Original response'), el('div', 'history-text', h.raw), copy('Copy original', h.raw));
+      full.append(raw);
+    }
+    item.append(summary, full);
     return item;
-  }));
+  });
+  if (items.length > historyLimit) cards.push(taskButton(`Show older (${items.length - historyLimit})`, () => { historyLimit += 30; renderHistory(historyItems); }));
+  $('history').replaceChildren(...cards);
 }
 
 // Agent task board: running, queued, then ended (newest first). Each card: title, a caption line (status dot,

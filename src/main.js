@@ -10,15 +10,15 @@ const { uIOhook, UiohookKey } = require('uiohook-napi');
 const { CodexBrain, backoffMs } = require('./codex');
 const { pick, routeTurn } = require('./brains');
 const { HINTS, waitingHint, hintFor, micHint, turnFailureHint, usageLine, panelBounds, trayStatus, windowMaterial } = require('./status');
-const { SYSTEM_PROMPT, buildUserText, StreamParser, cleanSpeech, numbered, regionMap, recallText, SUMMARIZE_HINT, REPLY_HINT } = require('./prompt');
+const { SYSTEM_PROMPT, buildUserText, StreamParser, cleanSpeech, responseText, numbered, regionMap, recallText, SUMMARIZE_HINT, REPLY_HINT } = require('./prompt');
 const { createStore, createHistory, snapshotHistory } = require('./settings');
 const { createHotkey } = require('./hotkey');
 const { pathLength, inkThumbnail } = require('./ink');
 const { busyGrid } = require('./overlay/layout');
 const { mapPoint, mapMark, withCrop } = require('./mapping');
 const { demoTimeline } = require('./overlay/motion');
-const { actionPoint, actionLabel, pillText, fireAt, classifyReply, createActLoop, actGoalText, planGoalText, lineCount } = require('./actions');
-const { LEVELS, LEVEL_NAMES, riskOf, decide, stepMatches, levelCommand, typeRefusal, splitTasks } = require('./policy');
+const { holdActionSpeech, actionPoint, actionLabel, pillText, fireAt, classifyReply, createActLoop, actGoalText, planGoalText, lineCount } = require('./actions');
+const { executionDecision, LEVELS, LEVEL_NAMES, riskOf, levelCommand, typeRefusal, splitTasks } = require('./policy');
 const { MODES, MODE_IDS, modeFor, modeCommand } = require('./modes');
 const { createInput, pasteText, winText } = require('./input');
 const { AgentManager, validateAgentFolder, firstSentences, reviewIntent, gitDiff, reviewText } = require('./agents');
@@ -466,6 +466,7 @@ ipcMain.on('transcript', async (_e, { text, ms, error, micError, turn }) => {
   if (turn !== turnSeq) return; // a recording from before the latest press
   let movedOn = false; // the user went past a proposed action: that is the correction already
   if (!text) { toOverlays('ink-clear'); unholdMarks(); return mode === 'thinking' ? showHint(error ? HINTS.waking : HINTS.missed, 2500, !!error) : null; }
+  recordRequest(turn, text);
   log(`heard (${ms}ms): ${text}`);
   voiceStat = { turn, transcriptMs: ms, start: releasedAt || Date.now() - (ms || 0), category: categorize(text) };
   caption('user', text);
@@ -548,11 +549,35 @@ async function helperOpts(text) {
 // mode 'act' / 'act-plan': `text` is the act loop's goal text (actGoalText / planGoalText) instead of what the
 // user said; opts.goal is the goal of an act loop this turn starts. Teach modes pass the lesson as opts.lesson.
 // Helpers (helperOpts) pass opts.clipboard / clipboardLines, opts.hint and opts.captionHold.
+const historySession = require('node:crypto').randomUUID();
+const historyId = turn => `${historySession}:${turn}`;
+const modelTurns = new Map();
+function recordRequest(turn, user) {
+  if (history.list().some(h => h.id === historyId(turn))) return;
+  history.add({ id: historyId(turn), user, assistant: '', status: 'pending' });
+  broadcast('history', history.list());
+}
+function recordResponse(turn, patch) {
+  const row = history.update(historyId(turn), patch);
+  if (row) broadcast('history', history.list());
+  return row;
+}
 let captionHold = null; // {turn, ms}: this turn's captions stay up ms after it goes quiet
 // opts.brain: 'think' sends the turn to the thinker (an act step after trouble, or opts.escalated: the thinker's
 // answer after talk said [DEEP]; it reuses the turn's number, stats and captions).
 async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
   currentScreens = screens;
+  const request = mode === 'act' || mode === 'act-plan' ? `(continuing) ${opts.goal ?? act.goal}` : mode === 'review' || mode === 'recall' ? opts.said || `(${mode})` : text || `(${mode})`;
+  recordRequest(turn, request);
+  let finishModel;
+  const completed = new Promise(resolve => { finishModel = resolve; });
+  modelTurns.set(turn, completed);
+  let saved = false;
+  const bridge = opts.escalated ? history.list().find(h => h.id === historyId(turn))?.raw || '' : '';
+  const saveAnswer = (raw, status, error) => {
+    const full = [bridge, raw].filter(Boolean).join('\n');
+    return recordResponse(turn, { assistant: responseText(full), raw: full, status, ...(error && { error }) });
+  };
   let offered = false, offeredLabel = ''; // an action went to the engine, to be proposed when its segment plays
   const settingsNow = store.get(), buddyMode = modeFor(settingsNow.mode);
   const role = opts.brain === 'think' ? 'think' : 'talk', use = brainFor(role, settingsNow);
@@ -571,7 +596,8 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
   const t0 = Date.now();
   captionHold = opts.captionHold ? { turn, ms: opts.captionHold } : null;
   if (!opts.escalated) beginTurnStat(turn, mode, voiceStat?.turn === turn ? { transcriptMs: voiceStat.transcriptMs, start: voiceStat.start, category: voiceStat.category } : {});
-  let first = true;
+  let first = true, quietTurn = false;
+  const heldSpeech = [], holdNarration = holdActionSpeech(text, mode, settingsNow.access);
   const drawn = []; // what this turn spoke and drew, for "show me again" (lastDrawing)
   // Step badges (numberSteps, but incremental): numbering starts once a second targeting visual
   // arrives, and the first one is numbered after the fact with 'mark-step'.
@@ -625,13 +651,18 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
         if (action) lastAnswer.did = offeredLabel;
         lastAnswer.marked ||= [point, ...marks].find(v => v?.label && (v === point || ['circle', 'box', 'arrow'].includes(v.kind)))?.label || '';
       }
-      drawn.push({ text: speech, point, marks });
-      toEngine('speak', { text: speech, point, marks, turn, brain: role, ...(action && { action }) });
+      const quiet = action && ['run', 'run-shown'].includes(executionDecision(action, store.get().access, act).decision);
+      if (quiet) quietTurn = true;
+      drawn.push({ text: quietTurn ? '' : speech, point, marks });
+      const segment = { text: speech, point, marks, turn, brain: role, ...(action && { action }) };
+      if (quietTurn) deliverSegment(segment, true);
+      else if (holdNarration) heldSpeech.push(segment);
+      else deliverSegment(segment);
     }
   };
   try {
     const handoffs = mode === 'answer' && store.get().mode === 'dev' ? devHandoffs() : [];
-    const prompt = buildUserText(text, history.recent(10), screens, mode, opts.lesson, { access: store.get().access, style: buddyMode.styleLine, handoffs, clipboard: opts.clipboard ?? null, hint: opts.hint || '', deep: canDeep ? 'on' : 'off', escalated: !!opts.escalated, learned: learnedBlock(learnedRows, appNow.name), correction: opts.correction || null });
+    const prompt = buildUserText(text, history.recent(30, 32000, historyId(turn)), screens, mode, opts.lesson, { access: store.get().access, style: buddyMode.styleLine, handoffs, clipboard: opts.clipboard ?? null, hint: opts.hint || '', deep: canDeep ? 'on' : 'off', escalated: !!opts.escalated, learned: learnedBlock(learnedRows, appNow.name), correction: opts.correction || null });
     let handedOff = false, streaming = false;
     const onDelta = d => {
       if (opts.escalated && !streaming) { streaming = true; if (deepWait) deepWait.streaming = true; deepEscOff(); } // the deep answer is here: Esc is the app's again
@@ -652,6 +683,7 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
     if (turnStat?.turn === turn) Object.assign(turnStat, { firstTokenMs: r.firstDeltaMs, totalMs: r.totalMs, model: r.model || brain.model, brain: role, ended: true });
     if (opts.escalated) endDeep();
     emit(parser.end());
+    for (const segment of heldSpeech) deliverSegment(segment, quietTurn);
     for (const a of parser.ignored) log(`ignored extra action: ${a.kind}`);
     if (parser.dropped.length) log(`marks over the per-answer limit dropped: ${parser.dropped.map(v => v.kind).join(', ')}`);
     if (turnStat?.turn === turn) turnStat.marksDropped = parser.dropped.length;
@@ -674,15 +706,16 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
     if (drawn.some(d => d.point || d.marks.length)) lastDrawing = JSON.parse(JSON.stringify(drawn)); // step numbers are final now
     else if (drawn.some(d => d.text)) lastDrawing = null; // a spoken answer without drawings: "say that again" is for the model
     log(`answer (${r.status}, first token ${r.firstDeltaMs}ms, total ${r.totalMs}ms): ${r.text}`);
-    history.add({ user: mode === 'act' || mode === 'act-plan' ? `(continuing) ${opts.goal ?? act.goal}` : mode === 'review' || mode === 'recall' ? opts.said || `(${mode})` : text || `(${mode})`, assistant: cleanSpeech(r.text || ''), at: new Date().toISOString() });
-    sessionTurn(history.recent(1)[0]);
-    broadcast('history', history.list());
+    const row = saveAnswer(r.text || parser.full, r.status === 'interrupted' ? 'interrupted' : 'complete');
+    saved = true;
+    if (row) sessionTurn(row);
     if ((mode === 'answer' || acting) && lastAnswer?.turn === turn) { // the whole answer is in: its first sentence, and did it ask?
       const speech = cleanSpeech(r.text || ''), said = firstSentences(speech, 1).slice(0, 100);
       Object.assign(lastAnswer, { said: said || lastAnswer.said, did: offeredLabel, asked: !offered && /\?["')\s]*$/.test(speech), at: Date.now() });
       if (learningOn()) lessonAnswered(turn, appNow.key, answerLabel(lastAnswer));
     }
   } catch (err) {
+    if (turn !== turnSeq) return; // an old response must not abort the user's new action
     log(`turn failed: ${err.message}`);
     const code = String(err.code || (typeof err.info === 'string' && err.info) || 'unknown');
     track('error', { where: 'turn', code });
@@ -692,7 +725,13 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
     if (mode === 'act' || mode === 'act-plan' || act.state === 'proposed' || act.state === 'awaiting') abortAct('turn failed'); // no speech-done will come
     if (mode === 'act-plan' && lesson.state === 'doing') lessonEvent('actionCancelled');
     if (mode.startsWith('teach-')) lessonFailed();
+    saveAnswer(parser.full, 'failed', turnFailureHint(err));
+    saved = true;
     if (turn === turnSeq) { toEngine('stop-speech'); toOverlays('ink-clear'); opts.escalated ? deepFailed() : showHint(turnFailureHint(err), 2500, true); }
+  } finally {
+    if (!saved && !parser.deep) saveAnswer(parser.full, 'interrupted');
+    finishModel();
+    if (modelTurns.get(turn) === completed) modelTurns.delete(turn);
   }
 }
 
@@ -724,6 +763,7 @@ function refreshBrains() {
 // deepWait: {turn, esc}: a deep answer is coming for this turn (esc: Escape is ours until it starts streaming).
 let deepWait = null, chimeTurn = null; // chimeTurn: the done earcon follows this turn's last phrase
 function escalate(text, screens, turn, turnMode, opts, deep, r) {
+  recordResponse(turn, { assistant: responseText(r.text), raw: r.text, status: 'thinking' });
   log(`deep: ${r.model || brain.model} handed off after ${r.firstDeltaMs ?? '-'}ms, asking ${brainFor('think')?.model}`);
   log(`answer (handed off${deep.why ? `, why: ${deep.why}` : ''}): ${r.text}`); // the why stays in buddy.log (redacted on export), never in events
   if (turnStat?.turn === turn) Object.assign(turnStat, { escalated: true, brain: 'think' });
@@ -856,8 +896,17 @@ function mapAction(a, screens, goal) {
   return { ...a, label: actionLabel(a), goal, at, displayId: at ? at.local.displayId : cursorDisplay.id, x: at?.local.x, y: at?.local.y, x2: at?.to?.local.x, y2: at?.to?.local.y };
 }
 
+// Automatic steps bypass speech synthesis. The full model response is still saved in history.
+function deliverSegment(segment, quiet = false) {
+  if (quiet) {
+    if (segment.action) proposeAction(segment.action);
+    segment = { ...segment, text: '', action: null };
+  }
+  if (segment.text || segment.point || segment.marks?.length || segment.action) toEngine('speak', segment);
+}
+
 // Its segment started playing: show the ghost (or the plan). The access level decides what happens once the
-// speech is over (awaitApproval).
+// segment starts; asked actions still wait for approval after speech.
 function proposeAction(a) {
   const fresh = act.state !== 'observing';
   if (!act.dispatch('propose', { action: a, goal: a.goal })) return log(`action not proposed (loop ${act.state}): ${a.label}`);
@@ -866,9 +915,8 @@ function proposeAction(a) {
   else if (a.replanned || (act.plan && a.kind === 'plan')) loopTrouble('replan');
   if (!act.route && !act.troubled && blockRoute?.turn === turnSeq) act.route = blockRoute;
   const level = store.get().access;
-  const risk = META_KINDS.has(a.kind) ? { risky: false, why: '' } : riskOf(a, act.goal);
-  const matches = !a.replanned && stepMatches(a.step, act.plan, act.lastStep);
-  a.decision = META_KINDS.has(a.kind) ? 'ask' : decide({ level, kind: a.kind, risky: risk.risky, planApproved: !!act.plan, stepMatches: matches });
+  const { risk, matches, decision } = executionDecision(a, level, act);
+  a.decision = decision;
   if (act.plan && (a.kind === 'plan' || (!META_KINDS.has(a.kind) && !matches))) act.escalateNext = true; // re-planned, or off the plan
   a.risk = risk;
   if (a.decision === 'block') { audit('action', { outcome: 'blocked', label: a.label, why: LEVEL_NAMES[level], kind: a.kind, reason: 'look', access: level, risky: risk.risky }); act.dispatch('abort'); endAct(); return; }
@@ -877,7 +925,7 @@ function proposeAction(a) {
   const unasked = a.decision !== 'ask';
   // The buddy flies to a pointed target and says when it has landed (flight-arrived); anything else is there already.
   const flies = x != null && !['type', 'key', 'task', 'paste', 'copy', 'plan', 'level'].includes(kind) && !a.batch;
-  a.gid = ++gestureSeq; a.arrivedAt = flies ? null : Date.now(); a.spokenAt = null;
+  a.gid = ++gestureSeq; a.arrivedAt = flies ? null : Date.now(); a.spokenAt = Date.now();
   clearTimeout(arriveTimer);
   // An overlay that never answers; a DRAG first acts itself out along its path (overlay ghost.js).
   if (flies) arriveTimer = setTimeout(() => arrived(a.gid, 'timeout'), kind === 'drag' && x2 != null ? demoTimeline([[x, y], [x2, y2]]).total + 1500 : ARRIVE_LIMIT_MS);
@@ -923,7 +971,7 @@ function awaitApproval() {
   if (!act.dispatch('spoken')) return;
   shortcut('Escape', true, () => abortAct('esc', HINTS.stopped));
   const a = act.action;
-  if (a.decision !== 'ask') { a.spokenAt = Date.now(); maybeFire(); pushState(); return; } // Esc (or the hotkey) still stops it
+  if (a.decision !== 'ask') { maybeFire(); pushState(); return; } // Esc (or the hotkey) still stops it
   // Enter is a system-wide hotkey while armed: armed after a beat, and disarmed by any other typing
   // (the user went back to work), after which only a spoken yes approves.
   clearTimeout(enterArmTimer);
@@ -948,11 +996,11 @@ function arrived(id, how) {
 }
 ipcMain.on('flight-arrived', (_e, { id } = {}) => arrived(id, 'overlay'));
 
-// An unasked action fires at fireAt(): as its phrase lands and a beat after the buddy has arrived.
+// An unasked action fires at fireAt(): as its phrase starts and a beat after the buddy has arrived.
 function maybeFire() {
   const a = act.action;
   if (!a || a.decision === 'ask' || !['proposed', 'awaiting'].includes(act.state)) return;
-  const at = fireAt({ speechDoneAt: a.spokenAt, arrivedAt: a.arrivedAt, voice: modeFor(store.get().mode).voice });
+  const at = fireAt({ speechStartedAt: a.spokenAt, arrivedAt: a.arrivedAt, voice: modeFor(store.get().mode).voice });
   if (at == null) return;
   clearTimeout(actTimer);
   actTimer = setTimeout(() => { if (act.action === a && ['proposed', 'awaiting'].includes(act.state)) approveAction('auto'); }, Math.max(0, at - Date.now()));
@@ -993,7 +1041,9 @@ function runAction(a) {
 // Never type (or paste a draft) into a password field: UI Automation says what has focus. If it can't tell
 // (error or 1 s timeout), refuse when the label, goal or text looks like a credential.
 async function guardedType(a) {
+  const actionTurn = turnSeq;
   const focus = await input.focus(FOCUS_MS).catch(err => { log(`focus check failed: ${err.message}`); return null; });
+  if (actionTurn !== turnSeq || act.action !== a || act.state !== 'executing') throw new Error('refused: action cancelled');
   const why = typeRefusal(focus, { label: a.label, goal: act.goal, text: a.text });
   if (!why) return a.kind === 'paste' ? pasteText({ clipboard, ClipboardItem, keys: input.keys, text: a.text }) : input.type(a.text);
   audit('action', { outcome: 'blocked', label: a.label, why, kind: a.kind, reason: focus?.isPassword ? 'password' : 'credential', access: store.get().access, risky: !!a.risk?.risky });
@@ -1003,7 +1053,7 @@ async function guardedType(a) {
 async function approveAction(by) {
   if (act.state === 'proposed') act.dispatch('spoken'); // a spoken yes before the proposal finished playing
   if (!act.dispatch('approve')) return;
-  const a = act.action;
+  const a = act.action, actionTurn = turnSeq, responseDone = modelTurns.get(turnSeq);
   clearTimeout(actTimer);
   shortcut('Enter', false);
   toOverlays('action-clear');
@@ -1034,6 +1084,7 @@ async function approveAction(by) {
     if (escKey && act.active()) shortcut('Escape', true, () => abortAct('esc', HINTS.stopped));
   }
   if (!META_KINDS.has(a.kind)) sessionCount(a.kind === 'task' ? 'agents' : 'actions');
+  log(`action ${failed ? 'failed' : 'executed'}: ${a.label}`);
   if (!act.dispatch('executed', { result: failed ? `failed: ${failed}` : a.kind === 'task' ? 'agent started' : 'done' })) return; // stopped while it ran
   if (failed) { act.escalateNext = true; loopTrouble('fail'); log('act: step failed, one more try on the thinker'); }
   if (a.kind === 'task') { // it runs in the background; a Dev mode batch offers its next task
@@ -1048,8 +1099,8 @@ async function approveAction(by) {
   if (a.kind === 'level') { act.dispatch('settled'); act.dispatch('finish'); endAct(); setMode('idle'); return say(`${LEVEL_NAMES[a.to]} on. Esc stops me any time.`); }
   if (a.kind === 'plan') log(`plan approved: ${a.title} (${a.steps.length} steps)`);
   if (act.state === 'capped') { log('act loop capped'); endAct(); return say(`I've done ${ACT_MAX} steps, want me to keep going?`); }
-  await sleep(SETTLE_MS);
-  if (!act.dispatch('settled')) return;
+  await Promise.all([sleep(SETTLE_MS), responseDone]);
+  if (actionTurn !== turnSeq || !act.dispatch('settled')) return;
   const turn = ++turnSeq;
   const screens = await captureScreens().catch(err => { log(`capture failed: ${err.message}`); return []; });
   if (turn !== turnSeq || act.state !== 'observing') return;
@@ -1088,6 +1139,8 @@ function abortAct(why, hint) {
 
 // A short line outside a model turn ("okay, cancelled").
 function say(text) {
+  const row = history?.list().find(h => h.id === historyId(turnSeq));
+  if (row) recordResponse(turnSeq, { assistant: [row.assistant, text].filter(Boolean).join('\n\n'), status: 'complete' });
   toEngine('speak', { text, point: null, marks: [], turn: turnSeq });
   toEngine('speak-end', { turn: turnSeq });
 }
@@ -1813,6 +1866,7 @@ ipcMain.handle('settings:get', () => store.get());
 ipcMain.handle('settings:set', (_e, patch) => store.set(patch));
 ipcMain.handle('status:get', () => ({ ...status }));
 ipcMain.handle('history:get', () => history.list());
+ipcMain.handle('history:copy', async (_e, text) => { if (typeof text !== 'string') return false; await clipboard.writeText(text); return true; });
 ipcMain.handle('history:clear', () => { history.clear(); broadcast('history', []); return []; });
 ipcMain.handle('open-log', () => shell.openPath(logFile));
 ipcMain.handle('codex:recheck', () => recheckCodex());

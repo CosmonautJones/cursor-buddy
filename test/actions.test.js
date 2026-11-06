@@ -262,17 +262,17 @@ test('actionLabel: the deep tier shows on an agent approval, other tiers do not'
 });
 
 const { fireAt } = require('../src/actions');
-test('fireAt: an unasked action fires as its phrase lands, after the buddy settles', () => {
-  assert.strictEqual(fireAt({ speechDoneAt: 2000, arrivedAt: 1000 }), 2000); // speech is the later one
-  assert.strictEqual(fireAt({ speechDoneAt: 1000, arrivedAt: 950 }), 1100); // a beat after arrival
-  assert.strictEqual(fireAt({ speechDoneAt: null, arrivedAt: 1000 }), null); // still talking
-  assert.strictEqual(fireAt({ speechDoneAt: 1000, arrivedAt: null }), null); // still flying
-  assert.strictEqual(fireAt({ speechDoneAt: 1000, arrivedAt: 1000, voice: true }), 1150);
+test('fireAt: an unasked action fires as its phrase starts, after the buddy settles', () => {
+  assert.strictEqual(fireAt({ speechStartedAt: 2000, arrivedAt: 1000 }), 2000); // speech is the later one
+  assert.strictEqual(fireAt({ speechStartedAt: 1000, arrivedAt: 950 }), 1100); // a beat after arrival
+  assert.strictEqual(fireAt({ speechStartedAt: null, arrivedAt: 1000 }), null); // speech has not started
+  assert.strictEqual(fireAt({ speechStartedAt: 1000, arrivedAt: null }), null); // still flying
+  assert.strictEqual(fireAt({ speechStartedAt: 1000, arrivedAt: 1000, voice: true }), 1150);
 });
 test('fireAt: with no voice (Focus) it waits only for the flight', () => {
-  assert.strictEqual(fireAt({ speechDoneAt: null, arrivedAt: 1000, voice: false }), 1400);
-  assert.strictEqual(fireAt({ speechDoneAt: 5000, arrivedAt: 1000, voice: false }), 1400);
-  assert.strictEqual(fireAt({ speechDoneAt: 5000, arrivedAt: null, voice: false }), null);
+  assert.strictEqual(fireAt({ speechStartedAt: null, arrivedAt: 1000, voice: false }), 1400);
+  assert.strictEqual(fireAt({ speechStartedAt: 5000, arrivedAt: 1000, voice: false }), 1400);
+  assert.strictEqual(fireAt({ speechStartedAt: 5000, arrivedAt: null, voice: false }), null);
 });
 
 test('act loop steps keep kind, short typed text and keys, never coordinates or secrets (SPEC §11.5)', () => {
@@ -289,4 +289,16 @@ test('act loop steps keep kind, short typed text and keys, never coordinates or 
     { label: 'type pw', result: 'done', kind: 'type', text: '' },
     { label: 'press Ctrl+S', result: 'done', kind: 'key', keys: 'ctrl+s' },
     { label: 'drag it', result: 'done', kind: 'drag' }]);
+});
+
+test('execution speech is quiet for automatic tasks, but questions and approval modes keep speaking', () => {
+  const { holdActionSpeech } = require('../src/actions');
+  for (const text of ['Type the prompt into the box', 'Can you fill this in for me?', 'I need you to open the settings', 'Please set the filter to Open', 'Create a prompt and paste it here']) {
+    assert.equal(holdActionSpeech(text, 'answer', 'auto'), true, text);
+  }
+  assert.equal(holdActionSpeech('next step', 'act', 'plan'), true);
+  assert.equal(holdActionSpeech('How do I type into this?', 'answer', 'auto'), false);
+  assert.equal(holdActionSpeech('What does this error mean?', 'answer', 'auto'), false);
+  assert.equal(holdActionSpeech('Type it', 'answer', 'ask'), false);
+  assert.equal(holdActionSpeech('Type it', 'answer', 'look'), false);
 });

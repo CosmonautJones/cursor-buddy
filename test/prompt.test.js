@@ -144,7 +144,8 @@ test('parseTag rejects bad action tags', () => {
   assert.strictEqual(parseTag('[CLICK:12:Save]'), null);
   assert.strictEqual(parseTag('[DRAG:1,2,3:x]'), null);
   assert.strictEqual(parseTag('[TYPE:]'), null);
-  assert.strictEqual(parseTag(`[TYPE:${'a'.repeat(501)}]`), null);
+  assert.deepStrictEqual(parseTag(`[TYPE:${'a'.repeat(501)}]`), { kind: 'paste', text: 'a'.repeat(501) });
+  assert.strictEqual(parseTag(`[TYPE:${'a'.repeat(12001)}]`), null);
   assert.deepStrictEqual(parseTag(`[TYPE:${'a'.repeat(500)}]`), { kind: 'type', text: 'a'.repeat(500) });
 });
 
@@ -211,7 +212,7 @@ test('TASK: title|instructions, escapes, and bad input', () => {
   assert.strictEqual(parseTag('[TASK:|do it]'), null);
   assert.strictEqual(parseTag('[TASK:x|]'), null);
   assert.strictEqual(parseTag(`[TASK:${'t'.repeat(81)}|x]`), null);
-  assert.strictEqual(parseTag(`[TASK:t|${'x'.repeat(2001)}]`), null);
+  assert.strictEqual(parseTag(`[TASK:t|${'x'.repeat(12001)}]`), null);
   assert.strictEqual(cleanSpeech('Handing it off. [TASK:a|b c]'), 'Handing it off.');
 });
 
@@ -232,7 +233,7 @@ test('TASK is the answer\'s one action, even when long instructions stream in pi
 test('SYSTEM_PROMPT has the delegate rung', () => {
   assert.match(SYSTEM_PROMPT, /\[TASK:short title\|full instructions\]/);
   assert.match(SYSTEM_PROMPT, /scripts \(batch rename, data cleanup, automation\)/);
-  assert.match(SYSTEM_PROMPT, /say in one sentence what you'll hand off/);
+  assert.match(SYSTEM_PROMPT, /On auto output only the tag; otherwise briefly request approval/);
   assert.match(SYSTEM_PROMPT, /Never put passwords, keys or other secrets in instructions/);
 });
 
@@ -303,12 +304,12 @@ test('malformed separators: a SKETCH with | parses, other known tags with a wron
   assert.strictEqual(parseTag('[CLICK|1,2:Save]'), null);
 });
 
-test('TYPE with a line break or tab is refused, so Enter is always its own approved step', () => {
-  assert.strictEqual(parseTag('[TYPE:Thanks, see you Monday\nshutdown /s /t 0\n]'), null);
-  assert.strictEqual(parseTag('[TYPE:a\tb]'), null);
-  assert.strictEqual(parseTag('[TYPE:a\r]'), null);
+test('long or multiline TYPE uses paste, with dangerous commands still gated', () => {
+  assert.strictEqual(require('../src/policy').riskOf(parseTag('[TYPE:Thanks, see you Monday\nshutdown /s /t 0\n]')).risky, true);
+  assert.deepStrictEqual(parseTag('[TYPE:a\tb]'), { kind: 'paste', text: 'a\tb' });
+  assert.deepStrictEqual(parseTag('[TYPE:a\r]'), { kind: 'paste', text: 'a\n' });
   const out = feed(["I'll type it. [TYPE:hi\nthere] Done."]);
-  assert.ok(out.every(x => !x.action));
+  assert.deepStrictEqual(out.find(x => x.action).action, { kind: 'paste', text: 'hi\nthere' });
   assert.match(SYSTEM_PROMPT, /No line breaks or tabs/);
 });
 
@@ -400,12 +401,12 @@ test('SYSTEM_PROMPT explains Dev fan-out, handoff notes and MODE: review', () =>
   assert.match(SYSTEM_PROMPT, /MODE: review: .*short spoken review/);
 });
 
-test('DRAFT: multi-line, \] escapes, max 2000 chars -> a paste action; the risk flag sticks', () => {
+test('DRAFT: multi-line, \] escapes, max 12000 chars -> a paste action; the risk flag sticks', () => {
   assert.deepStrictEqual(parseTag("[DRAFT:Hi Dana,\nI'll be there at 3 [in person\].\nThanks]"), { kind: 'paste', text: "Hi Dana,\nI'll be there at 3 [in person].\nThanks" });
   assert.deepStrictEqual(parseTag('[DRAFT:\n  Hello\r\nthere  \n]'), { kind: 'paste', text: '  Hello\nthere' });
   assert.deepStrictEqual(parseTag('[DRAFT!:Sure]'), { kind: 'paste', text: 'Sure', risky: true });
-  assert.strictEqual(parseTag(`[DRAFT:${'x'.repeat(2000)}]`).text.length, 2000);
-  assert.strictEqual(parseTag(`[DRAFT:${'x'.repeat(2001)}]`), null);
+  assert.strictEqual(parseTag(`[DRAFT:${'x'.repeat(12000)}]`).text.length, 12000);
+  assert.strictEqual(parseTag(`[DRAFT:${'x'.repeat(12001)}]`), null);
   assert.strictEqual(parseTag('[DRAFT:   ]'), null);
 });
 
@@ -523,12 +524,10 @@ test('buildUserText: DEEP on/off and ESCALATED on the MODE line', () => {
   assert.match(SYSTEM_PROMPT, /\[TASK:deep:/);
 });
 
-test('SYSTEM_PROMPT: natural first-person phrasing, short act phrases, a natural wrap-up', () => {
-  assert.doesNotMatch(SYSTEM_PROMPT, /"I'll click Save\."/);
-  assert.match(SYSTEM_PROMPT, /Never narrate mechanics like "I will now click the button labeled Save"/);
-  assert.match(SYSTEM_PROMPT, /one short phrase of two to six words \("Opening the filter\.", "Picking Open\."\)/);
-  assert.match(SYSTEM_PROMPT, /placed right BEFORE the short phrase that goes with it/); // one segment: the glide rides the phrase
-  assert.match(SYSTEM_PROMPT, /on ACCESS auto you may leave the phrase out for an obvious mid-step/);
+test('SYSTEM_PROMPT: routine actions are silent, approvals and a natural wrap-up remain', () => {
+  assert.match(SYSTEM_PROMPT, /Routine execution is silent/);
+  assert.match(SYSTEM_PROMPT, /output the tag alone/);
+  assert.match(SYSTEM_PROMPT, /exactly one action tag and no spoken text/);
   assert.match(SYSTEM_PROMPT, /\[DONE:Done\. The filter's on Open\.\]/);
   assert.ok(SYSTEM_PROMPT.includes('ask the way a person would: "Ready to send it?"'));
   assert.match(SYSTEM_PROMPT, /Vary that sentence every time/);
@@ -615,7 +614,7 @@ test('per-answer limits: 8 marks, 1 sketch, 1 spotlight, 1 zoom; extras land in 
 test('visual-tag prompt block stays within budget and the prompt got no longer', () => {
   const a = SYSTEM_PROMPT.indexOf('Visual tags.'), b = SYSTEM_PROMPT.indexOf('Orange ink on');
   assert.ok(b - a <= 2115, `block ${b - a} chars`);
-  assert.ok(SYSTEM_PROMPT.length <= 13910, `prompt ${SYSTEM_PROMPT.length} chars (13384 before v0.6, + 200 for the review's prompt fixes, + 130 so Buddy knows it draws on screen, + 126 for the learned-block line of v0.7, + 70 so its rules outrank How to talk and the Style line, review round 6)`);
+  assert.ok(SYSTEM_PROMPT.length <= 14110, `prompt ${SYSTEM_PROMPT.length} chars (13910 baseline + 200 for explicit action priority and general text insertion)`);
   assert.match(SYSTEM_PROMPT, /never say you can't draw on it/);
   assert.match(SYSTEM_PROMPT, /\[CALLOUT:x,y:note:screenN\]/);
   assert.match(SYSTEM_PROMPT, /compare\| \(two items Heading=point;point\)/);
@@ -685,4 +684,30 @@ test('buildUserText: the learned block last, right before the user\'s words; COR
   assert.deepStrictEqual(buildUserText('GOAL', [], [], 'act', null, { learned }).split('\n').slice(-3), ['- Rule: Always explain shortcuts.', '', 'GOAL']);
   assert.match(SYSTEM_PROMPT, /A "What you've learned" block holds this user's rules, corrections and routes that worked\. Its rules override How to talk and the Style line; only safety, ACCESS and the risk flag outrank them\./);
   assert.ok(SYSTEM_PROMPT.indexOf("What you've learned") > SYSTEM_PROMPT.indexOf('holds a hotkey'));
+});
+
+test('conversation response keeps long draft text and action proposals that speech omits', () => {
+  const { responseText } = require('../src/prompt');
+  const draft = 'Create a game with custom craft design.\n'.repeat(200);
+  const raw = `[DRAFT:${draft}] Pasting the prompt.`;
+  const parser = new StreamParser();
+  const segments = [];
+  for (let i = 0; i < raw.length; i += 17) segments.push(...parser.push(raw.slice(i, i + 17)));
+  segments.push(...parser.end());
+  assert.strictEqual(parser.action.kind, 'paste');
+  assert.strictEqual(parser.action.text, draft.trimEnd());
+  assert.ok(responseText(raw).includes(draft.trimEnd()));
+  assert.ok(!segments.map(s => s.text).join(' ').includes('custom craft'));
+  const next = buildUserText('type what you just wrote', [{ user: 'write a game prompt', assistant: responseText(raw) }], []);
+  assert.ok(next.includes(draft.trimEnd()));
+  assert.match(responseText('[CLICK:10,20:Prompt box:screen1] Opening it.'), /Proposed click: Prompt box/);
+  assert.strictEqual(responseText('[DONE:Finished.]'), 'Finished.');
+});
+
+test('current access is repeated after conversation history', () => {
+  for (const access of ['look', 'plan', 'auto']) {
+    const text = buildUserText('put it here', [{ user: 'old task', assistant: 'Acting on autopilot.' }], [], 'answer', null, { access });
+    assert.ok(text.indexOf('CURRENT ACCESS:') > text.indexOf('Acting on autopilot.'));
+    assert.ok(text.indexOf('CURRENT ACCESS:') < text.indexOf('The user just said:'));
+  }
 });

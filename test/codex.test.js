@@ -101,3 +101,17 @@ test('talk brain: the user model is checked against the catalog, the Fast tier o
   b.setFast(false);
   assert.strictEqual(b.serviceTier, null);
 });
+
+test('streamed replies survive empty completion messages and multiple response items', () => {
+  const { b } = fakeBrain();
+  let result;
+  b._release = () => {};
+  b.active = { threadId: 't', text: '', onDelta: () => {}, resolve: r => { result = r; }, startedAt: Date.now() };
+  const line = (method, params) => b._onLine(JSON.stringify({ method, params: { threadId: 't', ...params } }));
+  line('item/agentMessage/delta', { itemId: 'one', delta: 'The full prompt.' });
+  line('item/completed', { item: { type: 'agentMessage', id: 'one', text: '' } });
+  line('item/agentMessage/delta', { itemId: 'two', delta: ' Ready to use.' });
+  line('item/completed', { item: { type: 'agentMessage', id: 'two', text: ' Ready to use.' } });
+  line('turn/completed', { turn: { status: 'completed' } });
+  assert.equal(result.text, 'The full prompt.\n Ready to use.');
+});

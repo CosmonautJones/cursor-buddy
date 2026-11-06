@@ -32,12 +32,13 @@ const normKeys = keys => String(keys || '').toLowerCase().replace(/\s+/g, '')
   .split('+').map(k => ({ control: 'ctrl', del: 'delete', return: 'enter' }[k] || k)).join('+');
 
 // {risky, why}: the model's own flag ([CLICK!:...]) or a local second opinion. Either one suffices.
-// Writing the clipboard ('copy') is never risky; pasting a draft ('paste') only when the model flags it, since
-// a draft is all reply words ("I'll reply...") and pasting sends nothing (sending is its own risky click).
+// Writing the clipboard ('copy') is never risky. Pasted reply words alone are not risky; model flags and
+// dangerous commands are checked too (a terminal can interpret pasted line breaks).
 function riskOf(action, goal = '') {
   if (!action || action.kind === 'copy') return { risky: false, why: '' };
   if (action.risky) return { risky: true, why: 'flagged by the model' };
-  if (action.kind === 'paste') return { risky: false, why: '' };
+  if (action.kind === 'paste') return DANGEROUS_COMMAND.test(action.text || '')
+    ? { risky: true, why: 'pasted text contains a dangerous command' } : { risky: false, why: '' };
   if (action.kind === 'key') {
     const keys = normKeys(action.keys);
     if (RISKY_KEYS.has(keys)) return { risky: true, why: `key ${keys}` };
@@ -71,6 +72,15 @@ function decide({ level, kind, risky = false, planApproved = false, stepMatches 
 function stepMatches(step, plan, lastStep = 0) {
   if (!step || !plan?.steps?.length) return false;
   return step.n >= 1 && step.n <= plan.steps.length && (step.n === lastStep || step.n === lastStep + 1);
+}
+
+// Shared by speech delivery and execution so narration never bypasses an approval requirement.
+function executionDecision(action, level, loop = {}) {
+  const meta = ['plan', 'level'].includes(action.kind);
+  const risk = meta ? { risky: false, why: '' } : riskOf(action, action.goal || loop.goal);
+  const plan = !loop.state || ['observing', 'proposed', 'awaiting'].includes(loop.state) ? loop.plan : null;
+  const matches = !action.replanned && stepMatches(action.step, plan, loop.lastStep);
+  return { risk, matches, decision: meta ? 'ask' : decide({ level, kind: action.kind, risky: risk.risky, planApproved: !!plan, stepMatches: matches }) };
 }
 
 // Spoken commands: a short whole utterance like "switch to autopilot", "ask me every time", "dev mode".
@@ -118,4 +128,4 @@ function splitTasks(tasks, level, risky = t => riskOf(t).risky) {
   return { first: list.shift() || null, rest: list };
 }
 
-module.exports = { splitTasks, LEVELS, LEVEL_NAMES, riskOf, decide, stepMatches, levelCommand, credentialLike, typeRefusal, command };
+module.exports = { executionDecision, splitTasks, LEVELS, LEVEL_NAMES, riskOf, decide, stepMatches, levelCommand, credentialLike, typeRefusal, command };

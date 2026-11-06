@@ -1555,3 +1555,24 @@ The learned block turns `"` in every interpolated field into `'`, so a label can
 - `teach-check` still gets no block, because it judges a step rather than choosing one.
 - The early-press "yes" still ends the proposal as before, and only the lesson is gone. Leaving the proposal waiting for a second "yes" was not built.
 - A second correction of a cut-off turn that had spoken nothing yet has no wrong text, so it is dropped as before.
+
+### Action responsiveness and conversation fixes (2026-11-05)
+
+- Explicit action requests take precedence over explanation. The system prompt describes general text insertion and that Buddy executes tags outside the model sandbox; no separate personality file is required.
+- Permitted automatic actions start with their speech segment, after the existing arrival beat, instead of waiting for all speech. The next screenshot/model step waits for the current model response to finish. Asked/risky actions still require approval. Cancellation during focus lookup prevents later typing.
+- DRAFT accepts 12,000 characters. Long/multiline TYPE is normalized to the clipboard-preserving paste path instead of silently disappearing. Dangerous command text in a paste is approval-gated too.
+- Codex response text is accumulated across streamed message items; an empty completion item no longer erases spoken content.
+- Requests are saved on transcription; completed, interrupted and failed model responses retain readable text plus original output. Local spoken responses and deeper-thinking bridge text are retained. The previous 50-entry deletion cap is removed; existing deleted entries cannot be recovered.
+- Model context uses up to 30 answered exchanges / 32,000 text characters, excluding the current request. The local archive remains separate from this context budget.
+- Home → Conversation lists individual exchanges, expands full selectable text, provides copy buttons, and paginates older entries. Clear removes the archive as before.
+- Verification: node unit tests; `npx electron scripts/history-check/main.js` (hidden synthetic UI, no input injection); `node scripts/action-request-probe.mjs` (live Codex on a synthetic screenshot, never executes returned actions). The latter verifies exact reuse of a long draft, action proposals, plan/look boundaries and capability awareness. Real user-app typing has not been exercised by these checks.
+
+### Quiet automatic execution (2026-11-05)
+
+- User confirmed typing works and requested no routine spoken play-by-play.
+- Autopilot task requests and approved-plan steps use action tags without narration. Runtime delivery suppresses automatic action speech and dispatches actions without waiting for TTS, even if the model includes narration.
+- Introductory speech is held for recognizable task requests until an action or clarification is known; ordinary questions retain streaming speech. Continuation action turns also hold narration. Full raw responses remain in conversation history; completed action labels are written to buddy.log.
+- Approval decisions are shared between narration and execution. Ask/Look, risky actions, replanning, blockers and final DONE messages retain their existing behavior. Old completed plans cannot silence approval requests for a new task.
+- Verification: 408 unit tests, including quiet delivery without TTS, introductory narration selection and approval decisions. Synthetic-screen live model probe also checks runtime silence using the production delivery function with mocked input.
+
+- Current access is restated after history in each model request. Live models occasionally still add narration or propose inappropriate tags; runtime suppression/approval/blocking remains authoritative. Final synthetic model/delivery probe passed, including exact draft reuse and Plan/Look behavior.
