@@ -176,7 +176,8 @@ function taskItem(t) {
   const ended = !['queued', 'running'].includes(t.status), open = ended && expanded.has(t.id);
   card.append(Object.assign(el('div', 'title', PanelView.sentenceCase(t.title)), { title: t.title }));
   const meta = el('div', 'meta num');
-  const words = [STATUS_WORD[t.status] || t.status, t.startedAt ? elapsed(t) : '', folderName(t.folder), t.filesChanged ? `${t.filesChanged} file${t.filesChanged === 1 ? '' : 's'}` : ''].filter(Boolean);
+  const decided = { merged: 'Merged', discarded: 'Discarded' }[t.resolved] || (t.worktree && !t.resolved && ended ? 'Waiting for you' : '');
+  const words = [STATUS_WORD[t.status] || t.status, t.startedAt ? elapsed(t) : '', folderName(t.folder), t.filesChanged ? `${t.filesChanged} file${t.filesChanged === 1 ? '' : 's'}` : '', decided].filter(Boolean);
   meta.append(el('span', 'dot'), el('span', '', words.join(' · ')));
   const brainTag = t.model ? `${t.tier || 'standard'} · ${PanelView.modelName(t.model)}` : t.tier && t.tier !== 'standard' ? t.tier : '';
   if (brainTag) meta.append(Object.assign(el('span', 'brain', brainTag), { title: t.model ? `${t.tier || 'standard'} tier, runs on ${t.model}` : `${t.tier} tier` }));
@@ -187,15 +188,24 @@ function taskItem(t) {
     const d = el('div', 'detail');
     d.append(el('p', '', t.summary || (t.status === 'done' ? 'No summary.' : t.last)));
     d.append(el('div', 't-caption', t.files?.length ? `Changed files${t.filesChanged > t.files.length ? ` (first ${t.files.length} of ${t.filesChanged})` : ''}` : 'No changed files reported.'));
+    if (t.worktree) d.append(el('div', 't-caption', t.resolved === 'merged' ? `Merged from ${t.worktree.branch}.` : t.resolved ? 'Its worktree was removed.' : `On branch ${t.worktree.branch}, in its own worktree.`));
     if (t.files?.length) { const ul = el('ul', 'files'); for (const f of t.files) ul.append(el('li', '', String(f).replace(/\//g, '\\'))); d.append(ul); } // one separator, as Windows writes it
     card.append(d);
   }
   const acts = el('div', 'acts');
   if (!ended) acts.append(taskButton('Cancel', () => buddy.invoke('agents:cancel', t.id)));
   if (t.status !== 'queued') acts.append(taskButton('Open folder', () => buddy.invoke('agents:open-folder', t.id)));
+  // In its own worktree until the user decides: Merge puts the changes into their folder, Discard drops them.
+  if (ended && t.worktree && !t.resolved) {
+    const decide = (label, channel) => taskButton(label, async () => {
+      const r = await buddy.invoke(channel, t.id).catch(err => ({ error: err.message }));
+      $('board-sum').textContent = r?.error || r?.said || '';
+    });
+    acts.prepend(decide('Merge', 'agents:merge'), decide('Discard', 'agents:discard'));
+  }
   if (ended) {
     acts.append(taskButton(open ? 'Hide summary' : 'View summary', () => { open ? expanded.delete(t.id) : expanded.add(t.id); renderTasks(); }));
-    acts.append(taskButton(t.status === 'done' ? 'Run again' : 'Retry', async () => { const r = await buddy.invoke('agents:retry', t.id).catch(err => ({ error: err.message })); $('board-sum').textContent = r?.error || 'Offered again: press Enter to start'; }));
+    if (!(t.worktree && !t.resolved)) acts.append(taskButton(t.status === 'done' ? 'Run again' : 'Retry', async () => { const r = await buddy.invoke('agents:retry', t.id).catch(err => ({ error: err.message })); $('board-sum').textContent = r?.error || 'Offered again: press Enter to start'; }));
   }
   card.append(acts);
   return card;

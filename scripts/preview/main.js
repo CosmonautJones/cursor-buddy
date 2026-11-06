@@ -238,6 +238,19 @@ async function cardScenes(win) {
     fire('plan-pending', ${JSON.stringify({ title: 'Clipboard · 3 → 3 lines', lines: clipTag.text.split('\n'), foot: 'Look only · not copied', tone: 'look', mono: true })});`);
   await new Promise(r => setTimeout(r, 1500));
   await capture(win, 'helper-clipboard-preview.png');
+
+  // An agent finished in its own worktree: the result card beside the buddy, as main's showResultCard sends it,
+  // with the announcement in the captions.
+  await win.loadFile(path.join(__dirname, 'preview.html'));
+  await fixtureSpace(win);
+  const result = { title: 'Done: Fix the failing sum test', lines: ['sum.js added instead of subtracting; it adds now and the test passes.', '1 file changed · branch buddy/a7-mw4fwgzw'], foot: 'Say "merge it" · "discard it" · "review the changes"', tone: 'tell' };
+  await win.webContents.executeJavaScript(`fire('settings',{access:'ask',mode:'dev',badge:'D'}); fire('cursor',{x:330,y:300}); fire('state',{mode:'speaking'});
+    fire('caption',{role:'buddy',text:'Done with "Fix the failing sum test".'});
+    fire('plan-pending', ${JSON.stringify(result)});`);
+  await new Promise(r => setTimeout(r, 1500));
+  await capture(win, 'agent-result-preview.png');
+  const resultBusy = await win.webContents.executeJavaScript('window.buddyPlanRect ? Math.round(buddyLayout.busyFraction(window.buddyPlanRect, buddyInk.grid()) * 100) : null');
+  console.log(`agent-result card ${JSON.stringify(await win.webContents.executeJavaScript('window.buddyPlanRect'))}, over text: ${resultBusy}%`);
 }
 
 async function boardScenes(win) {

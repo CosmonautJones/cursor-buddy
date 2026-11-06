@@ -21,7 +21,8 @@ const { holdActionSpeech, actionPoint, actionLabel, pillText, fireAt, classifyRe
 const { executionDecision, LEVELS, LEVEL_NAMES, riskOf, levelCommand, typeRefusal, splitTasks } = require('./policy');
 const { MODES, MODE_IDS, modeFor, modeCommand } = require('./modes');
 const { createInput, pasteText, winText } = require('./input');
-const { AgentManager, validateAgentFolder, firstSentences, reviewIntent, gitDiff, reviewText } = require('./agents');
+const { AgentManager, validateAgentFolder, firstSentences, reviewIntent, agentIntent, statusSpeech, gitDiff, reviewText } = require('./agents');
+const { prepareWorktree, worktreeChanges, removeWorktree, mergeWorktree, mergeSpeech } = require('./worktree');
 const { teachIntent, isHowTo, teachCommand, createLesson, frameDiff, grayscale, shouldAutoCheck, AUTO } = require('./teach');
 const vault = require('./vault');
 const { createEventLog, categorize, redactLog, localDate, diagnosticsAllowed } = require('./events');
@@ -429,7 +430,7 @@ function takeOver() {
   const unasked = act.action && act.action.decision !== 'ask';
   if (act.state === 'proposed' && !unasked) awaitApproval(); // its speech was just cut off; the reply is judged on its transcript
   else if (act.active() && (act.state !== 'awaiting' || unasked)) abortAct('hotkey press');
-  toEngine('stop-speech'); ducked = false; clearPoint(); holdMarks(); toOverlays('caption-clear');
+  toEngine('stop-speech'); ducked = false; clearPoint(); holdMarks(); toOverlays('caption-clear'); clearResultCard();
   earcon('listen-start');
   endDeep();
   brain.interrupt().catch(() => {});
@@ -521,6 +522,8 @@ ipcMain.on('transcript', async (_e, { text, ms, error, micError, turn }) => {
   const recall = recallIntent(text);
   if (recall) { toOverlays('ink-clear'); return recallTurn(text, recall, turn); }
   if (reviewIntent(text)) { toOverlays('ink-clear'); return reviewLastAgent(text, turn); }
+  const agentCmd = agentIntent(text, { recent: agentFocused() });
+  if (agentCmd) { toOverlays('ink-clear'); return agentCommand(agentCmd); }
   const screens = capture?.turn === turn ? await capture.promise : [];
   if (turn !== turnSeq) return;
   if (lesson.active()) return teachTurn(text, screens, turn);
@@ -1499,13 +1502,21 @@ const agentProtected = () => [app.getPath('userData'), vault.resolveVault(store.
   process.env.CODEX_HOME || path.join(app.getPath('home'), '.codex')];
 const agentFolderProblem = (folder = store.get().agentFolder) => validateAgentFolder(folder, { home: app.getPath('home'), env: process.env, protect: agentProtected() });
 
-// Starts in the folder that was shown and approved; network only if it was on then and still is.
+// Starts in the folder that was shown and approved; network only if it was on then and still is. In a git repo
+// the task gets its own worktree and branch (src/worktree.js), so the user's checkout is untouched until they
+// merge. Starts run one after another: each worktree is named by the id the task is about to get.
+const worktreeRoot = () => path.join(process.env.LOCALAPPDATA || path.join(app.getPath('home'), 'AppData', 'Local'), 'cursor-buddy', 'worktrees');
+let agentStarts = Promise.resolve();
 function startAgent(a) {
   const folder = a.folder, network = !!a.network && store.get().agentNetwork, why = agentFolderProblem(folder);
   if (why) return Promise.reject(new Error(`agent folder: ${why}`));
-  agents.start({ title: a.title, instructions: a.instructions, folder, network, tier: a.tier, model: a.model, effort: a.effort });
-  track('feature', { name: 'agent' });
-  return Promise.resolve();
+  const run = agentStarts.then(async () => {
+    const worktree = await prepareWorktree({ folder, id: agents.nextId(), root: worktreeRoot(), git: runGitLong, log });
+    agents.start({ title: a.title, instructions: a.instructions, folder, network, tier: a.tier, model: a.model, effort: a.effort, worktree });
+    track('feature', { name: 'agent' });
+  });
+  agentStarts = run.catch(() => {});
+  return run;
 }
 
 function openAgentCard() {
@@ -1570,11 +1581,14 @@ function devHandoffs() {
 
 // "review the last agent's diff": a text-only MODE: review turn over the last finished task's changes. git is
 // only ever asked to read (gitDiff); outside a git repo the changed-file list stands in.
-const runGit = args => new Promise((resolve, reject) => execFile('git', args, { windowsHide: true, timeout: 10_000, maxBuffer: 4 << 20 }, (err, out) => (err ? reject(err) : resolve(out))));
+const gitRunner = timeout => args => new Promise((resolve, reject) => execFile('git', args, { windowsHide: true, timeout, maxBuffer: 4 << 20 }, (err, out) => (err ? reject(err) : resolve(out))));
+const runGit = gitRunner(10_000), runGitLong = gitRunner(120_000); // long: worktree add, merge
 async function reviewLastAgent(said, turn) {
   const t = agents.list().filter(x => x.status === 'done' || x.status === 'failed').sort((a, b) => a.endedAt - b.endedAt).pop();
   if (!t) return say("There's no finished agent task to review yet.");
-  const diff = fs.existsSync(t.folder) ? await gitDiff(t.folder, runGit) : null;
+  const dir = t.worktree && !t.resolved ? t.worktree.workdir : t.folder; // still in its worktree until merged
+  const diff = fs.existsSync(dir) ? await gitDiff(dir, runGit) : null;
+  focusAgent(t.id);
   if (turn !== turnSeq) return;
   log(`review: ${t.id} (${diff == null ? 'changed-file list' : 'git diff'})`);
   track('feature', { name: 'review' });
@@ -1588,6 +1602,7 @@ function onAgentUpdate(u) {
     agentsTracked.add(`${u.id}:end`);
     audit('agent', { phase: 'end', outcome: u.status, durationMs: u.startedAt ? u.endedAt - u.startedAt : 0, filesChanged: u.filesChanged || 0, cancelled: u.status === 'cancelled', backend: u.backend });
     if (u.status !== 'cancelled' || u.startedAt) agentHandoff(u);
+    settleAgent(u);
   }
   broadcast('agents', agents.list());
   if (agents.list().filter(t => t.status === 'running').length !== trayRunning) refreshTray(); // the header counts them
@@ -1596,9 +1611,79 @@ function onAgentUpdate(u) {
     agentCaptionAt = Date.now();
     caption('buddy', `agent: ${u.last}`);
   }
-  if (u.status === 'done') agentNews.push(`Done with "${u.title}". ${firstSentences(u.summary)}`.trim());
-  if (u.status === 'failed') agentNews.push(`Couldn't finish "${u.title}".`);
   flushAgentNews();
+}
+
+// A task ended: a worktree it changed nothing in goes at once; a finished or failed task is announced with its
+// result card (once Buddy is free).
+async function settleAgent(u) {
+  const changed = u.worktree ? await worktreeChanges(u.worktree, runGit) : 0;
+  if (u.worktree && !changed) { await removeWorktree(u.worktree, runGitLong); agents.resolve(u.id, 'empty'); log(`agent ${u.id} worktree removed (no changes)`); }
+  if (u.status === 'done') agentNews.push({ id: u.id, line: `Done with "${u.title}". ${firstSentences(u.summary)}`.trim() });
+  if (u.status === 'failed') agentNews.push({ id: u.id, line: `Couldn't finish "${u.title}".` });
+  flushAgentNews();
+}
+
+// The result card: when a task is announced, the plan card beside the buddy shows its title, summary, what changed
+// and what to say next, for RESULT_CARD_MS. The overlay never takes clicks, so its choices are voice ("merge it",
+// "discard it", "review the changes") and the Tasks tab's buttons. focusAgent marks the task that "it" means.
+const RESULT_CARD_MS = 20_000, AGENT_FOCUS_MS = 120_000;
+let resultCardTimer = null, resultCardUp = false, agentFocus = null;
+function focusAgent(id) { agentFocus = { id, at: Date.now() }; }
+const agentFocused = () => agentFocus && Date.now() - agentFocus.at < AGENT_FOCUS_MS;
+function showResultCard(id) {
+  const t = agents.get(id);
+  if (!t || act.active()) return;
+  const open = t.worktree && !t.resolved;
+  const meta = [t.filesChanged ? `${t.filesChanged} file${t.filesChanged === 1 ? '' : 's'} changed` : open ? '' : 'No files changed', open ? `branch ${t.worktree.branch}` : ''].filter(Boolean).join(' · ');
+  const lines = [firstSentences(t.summary, 2) || t.last, meta].filter(Boolean);
+  const foot = open ? 'Say "merge it" · "discard it" · "review the changes"' : 'Details in the Tasks tab';
+  const displayId = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id;
+  overlays.get(displayId)?.win.webContents.send('plan-pending', { title: `${t.status === 'done' ? 'Done' : 'Stopped'}: ${t.title}`, lines, foot, tone: 'tell' });
+  resultCardUp = true; focusAgent(id);
+  clearTimeout(resultCardTimer); resultCardTimer = setTimeout(clearResultCard, RESULT_CARD_MS);
+}
+function clearResultCard() {
+  clearTimeout(resultCardTimer);
+  if (resultCardUp && !act.active()) toOverlays('action-clear');
+  resultCardUp = false;
+}
+
+// The task "merge it" / "discard it" means: the focused one while it is recent and still open, else the newest
+// open one.
+function openAgentTask() {
+  const open = t => t && t.worktree && !t.resolved && ['done', 'failed', 'cancelled'].includes(t.status);
+  const focused = agentFocused() ? agents.get(agentFocus.id) : null;
+  return open(focused) ? focused : agents.list().filter(open).sort((a, b) => a.endedAt - b.endedAt).pop() || null;
+}
+async function mergeTask(id) {
+  const t = agents.get(id);
+  if (!t?.worktree || t.resolved || ['queued', 'running'].includes(t.status)) return { error: 'nothing to merge', speech: "There's no agent work waiting to merge." };
+  const r = await mergeWorktree(t.worktree, t.title, runGitLong);
+  log(`agent ${id} merge: ${r.ok ? `ok, ${r.files} files` : `${r.error}${r.detail ? ` (${r.detail})` : ''}`}`);
+  if (r.ok) agents.resolve(id, 'merged');
+  if (r.error === 'nothing') { await removeWorktree(t.worktree, runGitLong); agents.resolve(id, 'empty'); }
+  return { ...r, speech: mergeSpeech(r, t.worktree.branch) };
+}
+async function discardTask(id) {
+  const t = agents.get(id);
+  if (!t?.worktree || t.resolved || ['queued', 'running'].includes(t.status)) return { error: 'nothing to discard', speech: "There's no agent work waiting to discard." };
+  await removeWorktree(t.worktree, runGitLong);
+  agents.resolve(id, 'discarded');
+  log(`agent ${id} discarded`);
+  return { ok: true, speech: 'Discarded. Your folder is unchanged.' };
+}
+async function agentCommand(cmd) {
+  if (cmd === 'status') {
+    const waiting = openAgentTask();
+    if (waiting) focusAgent(waiting.id);
+    return say(statusSpeech(agents.list()));
+  }
+  const t = openAgentTask();
+  if (!t) return say(`There's no agent work waiting to ${cmd}.`);
+  clearResultCard();
+  const r = await (cmd === 'merge' ? mergeTask(t.id) : discardTask(t.id));
+  say(r.speech);
 }
 
 // Each finished task (done, failed, or cancelled after it started) leaves one new handoff note in the vault.
@@ -1612,8 +1697,9 @@ function agentHandoff(u) {
 // Speaks the next finished-agent line once Buddy is free (not listening, thinking, speaking or acting).
 function flushAgentNews() {
   if (!agentNews.length || !engineHello || mode !== 'idle' || listening || act.active()) return;
-  const line = agentNews.shift();
+  const { id, line } = agentNews.shift();
   say(line);
+  showResultCard(id);
   if (line.startsWith('Done with')) chimeTurn = turnSeq; // after the announcement, the done earcon
 }
 
@@ -1622,9 +1708,11 @@ ipcMain.handle('agents:cancel', (_e, id) => { log(`agent ${id} cancel requested`
 ipcMain.handle('agents:open-folder', async (_e, id) => {
   const t = agents.get(id);
   if (!t) return { error: 'no such task' };
-  const error = await shell.openPath(t.folder);
+  const error = await shell.openPath(t.worktree && !t.resolved && fs.existsSync(t.worktree.workdir) ? t.worktree.workdir : t.folder);
   return error ? { error } : {};
 });
+ipcMain.handle('agents:merge', async (_e, id) => { clearResultCard(); const r = await mergeTask(id); return r.ok ? { said: r.speech } : { error: r.speech }; });
+ipcMain.handle('agents:discard', async (_e, id) => { clearResultCard(); const r = await discardTask(id); return r.ok ? { said: r.speech } : { error: r.speech }; });
 // Retry: the same instructions in the same folder, offered again through the access level like a new TASK.
 ipcMain.handle('agents:retry', (_e, id) => {
   const t = agents.get(id);
@@ -2112,8 +2200,10 @@ async function preparePanelSnapshot() {
       { id: 's4', title: 'clean up csv exports', folder: 'D:\\data', status: 'queued', startedAt: null, endedAt: null, last: 'queued', summary: '', files: [], filesChanged: 0 },
       { id: 's5', title: 'download the reports', folder: 'D:\\data', status: 'failed', startedAt: now - 300_000, endedAt: now - 290_000, last: "Agents can't reach the internet.", summary: '', files: [], filesChanged: 0 },
       { id: 's6', title: 'tidy the notes folder', folder: 'D:\\notes', status: 'cancelled', startedAt: now - 900_000, endedAt: now - 880_000, last: 'Buddy was closed', summary: '', files: [], filesChanged: 0 },
+      { id: 's7', title: 'fix the sum bug', folder: 'D:\\code\\app', status: 'done', startedAt: now - 40_000, endedAt: now - 12_000, last: '', summary: 'sum.js subtracted; it adds now and the test passes.', files: ['sum.js'], filesChanged: 1, resolved: '',
+        worktree: { repo: 'D:\\code\\app', worktree: 'C:\\wt\\app-s7', workdir: 'C:\\wt\\app-s7', branch: 'buddy/s7-mw4fwgzw', base: 'abc1234' } }, // in its own worktree, waiting for Merge or Discard
     ].map(t => ({ backend: 'codex', tier: 'standard', model: 'gpt-6.1-sol', ...t }));
-    await panel.webContents.executeJavaScript(`setTasks(${JSON.stringify(sample)}); expandTask('s1');`);
+    await panel.webContents.executeJavaScript(`setTasks(${JSON.stringify(sample)}); expandTask('s7');`);
   }
   if (process.env.BUDDY_SNAPSHOT_REMINDERS) { // sample reminders (in memory), to check the Reminders card
     const now = Date.now();

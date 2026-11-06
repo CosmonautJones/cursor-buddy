@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
-const { buildExecArgs, agentPrompt, parseEvent, unwrapShell, validateAgentFolder, firstSentences, relName, reviewIntent, AgentManager } = require('../src/agents');
+const { buildExecArgs, agentPrompt, parseEvent, unwrapShell, validateAgentFolder, firstSentences, relName, reviewIntent, agentIntent, statusSpeech, AgentManager } = require('../src/agents');
 
 test('buildExecArgs: the measured sandbox flags, folder, prompt on stdin', () => {
   const args = buildExecArgs({ folder: 'D:\\work\\proj', network: false });
@@ -374,4 +374,50 @@ test('AgentManager: the frozen tier, model and effort reach codex exec and persi
     const again = new AgentManager({ exe: () => 'codex.exe', spawnFn: fakeSpawn([]), kill: () => {}, file }).get(id);
     assert.deepStrictEqual([again.tier, again.model, again.effort], ['deep', 'gpt-6-astra', 'high']);
   } finally { m.cancelAll(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('AgentManager: a task with a worktree runs there, keeps it across a restart, and records the decision', async () => {
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'buddy-agents-wt-')), file = path.join(dir, 'agents.json');
+  const children = [];
+  const m = new AgentManager({ exe: () => 'codex.exe', spawnFn: fakeSpawn(children), kill: () => {}, file });
+  try {
+    const worktree = { repo: String.raw`D:\proj`, worktree: String.raw`E:\wt\proj-a1`, workdir: String.raw`E:\wt\proj-a1\app`, branch: 'buddy/a1-x', base: 'abc' };
+    assert.strictEqual(m.nextId(), 'a1');
+    const id = m.start({ title: 'fix it', instructions: 'do it', folder: String.raw`D:\proj\app`, worktree });
+    const c = children[0];
+    assert.strictEqual(c.opts.cwd, worktree.workdir);
+    assert.deepStrictEqual(c.args, buildExecArgs({ folder: worktree.workdir, network: false }));
+    assert.ok(c.stdinText.includes(`Work only inside this folder: ${worktree.workdir}.`));
+    const change = JSON.stringify({ type: 'item.completed', item: { type: 'file_change', changes: [{ path: `${worktree.workdir}\\x.js` }] } });
+    c.finish(0, [change, ...ok]);
+    await tick();
+    const t = m.get(id);
+    assert.deepStrictEqual([t.status, t.folder, t.files, t.worktree.branch, t.resolved], ['done', String.raw`D:\proj\app`, ['x.js'], 'buddy/a1-x', '']);
+    t.worktree.branch = 'mutated'; // a view, never the task itself
+    m.resolve(id, 'merged');
+    const again = new AgentManager({ exe: () => 'codex.exe', spawnFn: fakeSpawn([]), kill: () => {}, file }).get(id);
+    assert.deepStrictEqual([again.worktree.branch, again.resolved], ['buddy/a1-x', 'merged']);
+  } finally { m.cancelAll(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('agentIntent: "merge it" / "discard it" only while a result is recent; naming the agent always works', () => {
+  for (const t of ['merge it', 'Merge it.', 'go ahead and merge it', 'apply the changes']) assert.strictEqual(agentIntent(t, { recent: true }), 'merge', t);
+  for (const t of ['discard it', 'throw it away', 'scrap that']) assert.strictEqual(agentIntent(t, { recent: true }), 'discard', t);
+  for (const t of ['merge it', 'discard it']) assert.strictEqual(agentIntent(t), null, t);
+  assert.strictEqual(agentIntent("merge the agent's changes"), 'merge');
+  assert.strictEqual(agentIntent("discard the agent's work"), 'discard');
+  for (const t of ["how's the agent going?", 'what are the agents doing', 'is the task done yet', 'agent status']) assert.strictEqual(agentIntent(t), 'status', t);
+  for (const t of ['merge these cells', 'keep it', 'delete that', 'what is this agent setting?']) assert.strictEqual(agentIntent(t, { recent: true }), null, t);
+});
+
+test('statusSpeech: running tasks with minutes and last line, queued count, one waiting for a decision', () => {
+  const now = 10 * 60_000;
+  const list = [
+    { title: 'Fix tests', status: 'running', startedAt: now - 4 * 60_000, last: 'running npm test' },
+    { title: 'Rename photos', status: 'queued' },
+    { title: 'Clean CSVs', status: 'done', worktree: { branch: 'b' }, resolved: '' },
+    { title: 'Old', status: 'done', worktree: { branch: 'c' }, resolved: 'merged' },
+  ];
+  assert.strictEqual(statusSpeech(list, now), 'Fix tests: 4 minutes in, running npm test. 1 queued. Clean CSVs is done and waiting for you: say merge it or discard it.');
+  assert.strictEqual(statusSpeech([], now), 'No agents are running.');
 });
