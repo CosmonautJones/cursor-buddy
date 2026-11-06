@@ -44,7 +44,17 @@ Hold a key, ask out loud, let go. Buddy looks at your screen, talks back, and po
 
 ## 🚀 Quick start
 
-You need Windows 10/11, Node 22+ and a ChatGPT plan (Plus, Pro, Business, etc).
+You need Windows 10/11 and a ChatGPT plan (Plus, Pro, Business, etc). No Node, no admin rights.
+
+1. Download **`Cursor-Buddy-Setup-<version>.exe`** from the [latest release](https://github.com/CosmonautJones/cursor-buddy-releases/releases/latest) and run it. It installs for your user, adds Start menu and Desktop shortcuts and starts Buddy. (The installer isn't code-signed yet, so Windows may say "Windows protected your PC": **More info → Run anyway**.)
+2. The Setup window downloads OpenAI's Codex CLI if you don't have it (**Download Codex**, about 180 MB, once, checked against npm's sha512), signs you in with ChatGPT, checks your mic, downloads the speech models (~600 MB, once), and has you try your first question.
+3. **Hold `Ctrl + Alt`, ask, and let go.**
+
+Buddy **updates itself**: it checks the releases repo at launch and every 6 hours, downloads in the background and installs when you quit (or right away from the tray's **Restart to update**). Uninstall it from Windows Settings → Apps. Settings, history and models stay in `%APPDATA%\cursor-buddy`.
+
+### From source
+
+You need Node 22+ as well.
 
 ```powershell
 git clone https://github.com/CosmonautJones/cursor-buddy
@@ -52,9 +62,7 @@ cd cursor-buddy
 .\Start-Buddy.cmd
 ```
 
-`Start-Buddy.cmd` installs whatever is missing (npm packages, the Electron binary, the Codex CLI) and walks you through **Sign in with ChatGPT** if you aren't already signed in. Then it launches Buddy. A Welcome window checks your mic, downloads the speech models (~600 MB, once), and has you try your first question.
-
-Then **hold `Ctrl + Alt`, ask, and let go.**
+`Start-Buddy.cmd` installs whatever is missing (npm packages, the Electron binary, the Codex CLI) and walks you through **Sign in with ChatGPT** if you aren't already signed in. Then it launches Buddy.
 
 Want an icon? `npm run shortcuts` adds **Cursor Buddy** to your Desktop and Start menu (no console window). To get it on the taskbar, right-click the Start menu entry and choose **Pin to taskbar**. Clicking the icon while Buddy is already running opens the panel.
 
@@ -69,9 +77,9 @@ npm start
 </details>
 
 <details>
-<summary>Single portable .exe</summary>
+<summary>Building and publishing the installer</summary>
 
-`npm run dist` writes `dist\Cursor Buddy <version>.exe`. It still needs the Codex CLI signed in with ChatGPT. The dev build and the exe share settings, history, logs and the model cache in `%APPDATA%\cursor-buddy`.
+`npm run dist` writes `dist\Cursor-Buddy-Setup-<version>.exe` (a per-user NSIS installer) and `latest.yml`. To ship: bump `version` in `package.json`, then `$env:GH_TOKEN = gh auth token; npm run release`, which builds and uploads both plus the blockmap to [CosmonautJones/cursor-buddy-releases](https://github.com/CosmonautJones/cursor-buddy-releases) (public; the source repo stays private). Installed copies pick it up within 6 hours. The dev build and the installed app share settings, history, logs and the model cache in `%APPDATA%\cursor-buddy`. `node scripts/codex-setup-probe.mjs` runs the Codex download for real into a temp folder.
 </details>
 
 ## 💳 How it uses your ChatGPT plan

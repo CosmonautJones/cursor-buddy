@@ -7,7 +7,9 @@ const os = require('node:os');
 const { pathToFileURL } = require('node:url');
 const { spawn, execFile } = require('node:child_process');
 const { uIOhook, UiohookKey } = require('uiohook-napi');
-const { CodexBrain, backoffMs } = require('./codex');
+const { CodexBrain, backoffMs, findCodex } = require('./codex');
+const { installCodex } = require('./codex-setup');
+const { startUpdater } = require('./updater');
 const { pick, routeTurn } = require('./brains');
 const { HINTS, waitingHint, hintFor, micHint, turnFailureHint, usageLine, panelBounds, trayStatus, windowMaterial } = require('./status');
 const { SYSTEM_PROMPT, buildUserText, StreamParser, cleanSpeech, responseText, numbered, regionMap, recallText, SUMMARIZE_HINT, REPLY_HINT } = require('./prompt');
@@ -1968,8 +1970,19 @@ ipcMain.handle('voice:preview', () => new Promise(resolve => {
 ipcMain.handle('onboarding:open', () => { openOnboarding(); });
 ipcMain.on('onboarding:height', (_e, h) => { if (onboarding && !onboarding.isDestroyed() && h > 0) onboarding.setContentSize(560, Math.max(360, Math.min(Math.round(h), 760))); });
 ipcMain.handle('onboarding:done', () => { store.set({ onboardingDone: true }); onboarding?.close(); });
-ipcMain.handle('codex:login', () => runInTerminal('Codex login', 'codex login'));
-ipcMain.handle('codex:install', () => runInTerminal('Install Codex', '"npm i -g @openai/codex && pause"')); // quoted so the visible inner cmd runs the &&, not the hidden outer one
+ipcMain.handle('codex:login', () => {
+  let exe = 'codex';
+  try { exe = findCodex(); } catch {}
+  return runInTerminal('Codex login', `""${exe}" login"`); // outer quotes are cmd /c's to strip, so the path keeps its own
+});
+let codexInstall = null;
+ipcMain.handle('codex:install', () => {
+  codexInstall ||= installCodex({ log, onProgress: p => { status.codexInstall = p; statusChanged(); } })
+    .then(r => { track('codex', { state: 'installed' }); return { version: r.version }; },
+      err => { log(`codex setup failed: ${err.message}`); return { error: err.message }; })
+    .then(r => { codexInstall = null; delete status.codexInstall; recheckCodex(); return r; });
+  return codexInstall;
+});
 ipcMain.handle('open-mic-settings', () => shell.openExternal('ms-settings:privacy-microphone'));
 ipcMain.handle('app:quit', () => app.quit());
 
@@ -2040,7 +2053,7 @@ function voiceLevel(level) {
 }
 
 // ---------- tray ----------
-let trayLevel = null, trayRunning = 0;
+let trayLevel = null, trayRunning = 0, updater = null, updateReady = '';
 function refreshTray() {
   if (!tray) return;
   const settings = store.get(), keyLabel = HOTKEY_LABELS[settings.hotkey];
@@ -2055,6 +2068,7 @@ function refreshTray() {
   trayRunning = agents ? agents.list().filter(t => t.status === 'running').length : 0;
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: `Cursor Buddy · ${trayStatus(status, trayRunning)}`, enabled: false },
+    ...(updateReady ? [{ label: `Restart to update to v${updateReady}`, click: () => updater.install() }] : []),
     { type: 'separator' },
     { label: 'Access level', submenu: LEVELS.map(l => ({ label: LEVEL_NAMES[l], type: 'radio', checked: settings.access === l, click: () => setAccess(l, 'tray') })) },
     { label: 'Mode', submenu: MODE_IDS.map(m => ({ label: MODES[m].name, type: 'radio', checked: settings.mode === m, click: () => setBuddyMode(m, 'tray') })) },
@@ -2281,6 +2295,7 @@ if (primary) app.whenReady().then(async () => {
   brain.on('exit', codexFailed);
   loadVault();
   startCodex();
+  if (!SNAPSHOT && !SELFTEST) updater = startUpdater({ app, log, onReady: v => { updateReady = v; log(`update ${v} downloaded, installs on quit`); refreshTray(); } });
   ptt = createHotkey(settings.hotkey, { onBegin: beginListening, onEnd: endListening, onCancel: () => { cancelled = true; endListening(); } });
   store.on('change', onSettingsChange);
 

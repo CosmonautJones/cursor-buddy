@@ -20,7 +20,8 @@ function renderStatus() {
   $('codex-detail').textContent =
     c === 'ready' ? `Signed in. Talking on ${PanelView.modelName(status.codexDetail)}.` :
     c === 'signed-out' ? 'Codex is installed. Sign in to start.' :
-    c === 'not-installed' ? 'I need the Codex CLI. Install it with:' :
+    status.codexInstall ? (status.codexInstall === 'unpacking' || status.codexInstall === 'done' ? 'Unpacking Codex…' : `Downloading Codex… ${status.codexInstall}`) :
+    c === 'not-installed' ? (installError ? `The download failed: ${installError}` : 'I talk through OpenAI\'s Codex. Download it once (about 180 MB), then sign in.') :
     c === 'error' ? `Codex hit an error: ${status.codexDetail}` : 'Connecting to Codex…';
   $('login').hidden = c !== 'signed-out';
   $('recheck').hidden = !showRecheck(status);
@@ -45,9 +46,9 @@ function renderSettings() {
 // ---------- codex actions ----------
 const busy = (btn, text, p) => { const old = btn.textContent; btn.disabled = true; btn.textContent = text; return p.finally(() => { btn.disabled = false; btn.textContent = old; }); };
 $('login').onclick = () => busy($('login'), 'Waiting for sign-in…', buddy.invoke('codex:login'));
-$('install').onclick = () => busy($('install'), 'Installing…', buddy.invoke('codex:install'));
+let installError = '';
+$('install').onclick = () => { installError = ''; busy($('install'), 'Downloading…', buddy.invoke('codex:install').then(r => { installError = r?.error || ''; renderStatus(); })); };
 $('recheck').onclick = () => busy($('recheck'), 'Checking…', buddy.invoke('codex:recheck').then(s => { status = s; renderStatus(); }));
-$('copy').onclick = () => navigator.clipboard.writeText('npm i -g @openai/codex').then(() => { $('copy').textContent = 'Copied'; setTimeout(() => { $('copy').textContent = 'Copy'; }, 1500); });
 
 // ---------- microphone ----------
 let micStream = null, micCtx = null, micRaf = 0;

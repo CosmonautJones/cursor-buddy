@@ -8,6 +8,7 @@ const { tmpdir, homedir } = require('node:os');
 const { createInterface } = require('node:readline');
 const { EventEmitter } = require('node:events');
 const { normCatalog, pick } = require('./brains');
+const { codexRoot, localCodex } = require('./codex-setup');
 
 // Errors carry a code: NOT_INSTALLED, NOT_SIGNED_IN, EXITED or TIMEOUT.
 function codexError(code, message) { return Object.assign(new Error(message), { code }); }
@@ -28,7 +29,9 @@ function findCodex(env = process.env) {
     const direct = join(dir, 'codex.exe');
     if (existsSync(direct)) return direct;
   }
-  throw codexError('NOT_INSTALLED', 'Codex CLI not found. Install it (npm i -g @openai/codex), run `codex login`, or set BUDDY_CODEX_EXE.');
+  const own = localCodex(codexRoot(env)); // downloaded by Buddy's Setup window
+  if (own) return own;
+  throw codexError('NOT_INSTALLED', 'Codex CLI not found. Download it from Setup, install it (npm i -g @openai/codex), or set BUDDY_CODEX_EXE.');
 }
 
 // Per-process overrides: no tools, no MCP, no history. Pure vision chat.

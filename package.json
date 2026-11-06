@@ -8,14 +8,16 @@
     "start": "electron .",
     "test": "node --test",
     "probe": "node scripts/latency-probe.mjs",
-    "dist": "electron-builder --win portable",
+    "dist": "electron-builder --win nsis",
     "shortcuts": "electron scripts/shortcuts.js",
-    "icon": "node scripts/make-app-icon.js"
+    "icon": "node scripts/make-app-icon.js",
+    "release": "electron-builder --win nsis --publish always"
   },
   "license": "MIT",
   "author": "CosmonautJones",
   "dependencies": {
     "@huggingface/transformers": "^3.8.1",
+    "electron-updater": "^6.8.11",
     "kokoro-js": "^1.2.1",
     "uiohook-napi": "^1.5.5"
   },
@@ -42,8 +44,25 @@
       "output": "dist"
     },
     "win": {
-      "target": "portable",
+      "target": "nsis",
       "icon": "assets/app-icon.ico"
-    }
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "runAfterFinish": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Cursor Buddy",
+      "artifactName": "Cursor-Buddy-Setup-${version}.${ext}"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "CosmonautJones",
+        "repo": "cursor-buddy-releases",
+        "releaseType": "release"
+      }
+    ]
   }
 }
