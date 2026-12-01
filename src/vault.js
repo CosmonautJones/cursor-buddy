@@ -180,7 +180,7 @@ ${bullets(followUps, 'None.')}
 const one = (x, max) => sanitizeText(x, max).replace(/\s*\n\s*/g, ' ');
 const folderName = folder => String(folder || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || '';
 const duration = ms => { const s = Math.max(0, Math.round((ms || 0) / 1000)); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`; };
-const NOTE_STATUS = { done: 'completed', failed: 'failed', cancelled: 'cancelled' };
+const NOTE_STATUS = { done: 'completed', failed: 'failed', cancelled: 'cancelled', blocked: 'blocked', 'needs-you': 'needs-input' };
 
 // One finished agent task (done, failed, or cancelled after it started) as a handoff in the Handoff Template
 // shape. Only the folder's name goes in, never its path; every free-text field is sanitized.
@@ -190,6 +190,7 @@ function agentNote(task, end = new Date(task.endedAt || Date.now())) {
   const count = Math.max(task.filesChanged || 0, files.length);
   const agent = task.backend && task.backend !== 'codex' ? `Cursor Buddy (${one(task.backend, 30)})` : 'Cursor Buddy (codex exec)';
   const problem = task.status !== 'done' && task.last ? `- Problem: ${one(task.last, 200)}` : '- None recorded.';
+  const lineage = task.parentId ? `\n- Attempt: ${Number(task.attempt) || 2}, ${task.origin === 'followup' ? 'follow-up' : 'rerun'} of ${one(task.parentId, 20)}${task.note ? ` (${one(task.note, 200)})` : ''}` : '';
   return `---
 type: ai-handoff
 created: ${day(end)} ${clock(end)} ${tz(end)}
@@ -208,7 +209,7 @@ status: ${NOTE_STATUS[task.status] || 'completed'}
 - Explicit non-goals: no transcripts, screenshots, credentials or full paths are stored
 
 ## Actions and artifacts
-- Status: ${task.status}
+- Status: ${task.status}${lineage}
 - Duration: ${duration(task.startedAt ? (task.endedAt || end.getTime()) - task.startedAt : 0)}
 - Files changed (${count}): ${files.length ? files.join(', ') : 'none reported'}
 - Summary: ${one(task.summary, 1200) || 'no summary'}

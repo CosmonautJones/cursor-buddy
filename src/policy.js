@@ -36,7 +36,7 @@ const normKeys = keys => String(keys || '').toLowerCase().replace(/\s+/g, '')
 // dangerous commands are checked too (a terminal can interpret pasted line breaks).
 function riskOf(action, goal = '') {
   if (!action || action.kind === 'copy') return { risky: false, why: '' };
-  if (action.risky) return { risky: true, why: 'flagged by the model' };
+  if (action.risky) return { risky: true, why: action.kind === 'task' && action.why ? action.why : 'flagged by the model' };
   if (action.kind === 'paste') return DANGEROUS_COMMAND.test(action.text || '')
     ? { risky: true, why: 'pasted text contains a dangerous command' } : { risky: false, why: '' };
   if (action.kind === 'key') {
