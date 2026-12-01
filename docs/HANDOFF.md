@@ -15,7 +15,7 @@ Principles a change must keep:
 3. **Work is resumable.** A finished, failed or blocked task can take a follow-up, more scope or a rerun after a blocker is fixed, with its history kept and linked. A rerun never silently inherits broader permissions.
 4. **Delegation is visible.** A queue shows each task's lifecycle: queued, running, awaiting the user, blocked, completed, failed. Independent tasks run in parallel without conflicting edits.
 5. **Buddy is a reviewer, not a relay.** It compares an agent's result with the original goal and the evidence (diff, tests, files) and pushes back on gaps. It never reports success on an agent's word alone.
-6. **Providers are transparent.** ChatGPT (Codex) stays. A second provider is optional, clearly labelled, and chosen by the user.
+6. **Providers are transparent.** ChatGPT (Codex) stays the default. Other providers (Claude Code, a local open model) are optional, clearly labelled, and chosen by the user.
 
 ## 2. Earlier claims that are not in the repository
 
@@ -63,16 +63,18 @@ How the follow-up and review branches were combined (merge commit on `main`): bo
 
 Remaining gaps: the automatic check reads evidence, not code, so a wrong result that looks complete can pass ("review the changes" is the deeper model check, on request); it can't tell whether tests ran *after* the last edit, because Codex events don't interleave edits and commands in a way we keep; wording it has never seen can still slip through either way (add a fixture); overlapping edits between parallel tasks are only caught at merge time (tasks without a worktree take turns per folder, §3.6).
 
-### 3.4 Providers (`src/codex.js`, `src/brains.js`, `src/agents.js`, `src/claude.js`)
+### 3.4 Providers (`src/codex.js`, `src/brains.js`, `src/agents.js`, `src/claude.js`, `src/local-model.js`)
 
-- The voice brain is `codex app-server` signed in with ChatGPT. Owner rule (SPEC intro and §3 non-goals): **sign-in only, never an API key**, extended on 2026-12-01 to the user's own Claude Code sign-in for agents.
+- The voice brain is `codex app-server` signed in with ChatGPT. Owner rule (SPEC intro and §3 non-goals): **sign-in only, never an API key**, extended on 2026-12-01 to the user's own Claude Code sign-in for agents, and to a local open model the user hosts (no key, no paid API).
 - `brains.js` picks talk, think and agent-tier models from the plan's own model list, with fallbacks.
-- Agents run on one of two backends (`BACKENDS` in `src/agents.js`), each `{ id, label, network, commands, exe(), args(task), env(env), prompt(task), parseEvent(line) }`:
+- Agents run on one of three backends (`BACKENDS` in `src/agents.js`), each `{ id, label, network, commands, exe(), args(task), env(env), prompt(task), parseEvent(line) }`:
   - **ChatGPT (`codex`, default, unchanged):** `codex exec` in the measured `workspace-write` sandbox; commands, tests and (if allowed) network.
   - **Claude Code (`claude`, opt-in):** `claude -p --restricted` with only Read/Edit/Write/Glob/Grep, `--permission-mode dontAsk`, no MCP, no session kept. No commands or web: Claude Code has no command sandbox on Windows, so this is what keeps it in the folder and offline. Network is never on for it. The env allowlist drops every Anthropic key and token, so it uses only the user's own `claude` sign-in.
+  - **Local model (`local`, opt-in, draft PR, 2026-12-01):** the same `codex exec`, sandbox flags, prompt and parser as ChatGPT, with the model calls sent to a server the user hosts (Ollama, LM Studio, anything with an OpenAI **Responses API** `/v1/responses`): `model_providers.buddy_local` with that `base_url`, no ChatGPT sign-in, no key, no reasoning effort, and Codex analytics and feedback off. So local tasks can run commands and tests in the OS sandbox, the network setting means the same thing, and Buddy's review gets real commands and exit codes. Address rules (`validateLocalEndpoint`): only this PC (`localhost`, `127.x`, `::1`) unless *Allow a model on my home network* (`localModelAllowLan`, off) also allows private addresses; never a public one. Checked when the task is offered (the approval label says `· local model <name>`), again at start (refused if Settings changed since approval), and again where the command line is built (a hand-edited file fails the task before spawn). Follow-ups always re-pick the model and address from today's Settings. `localEnv` adds `localhost,127.0.0.1,::1` to `NO_PROXY`. Settings → Tasks → *Local model* shows *Model server*, *Model* and **Check** (lists the server's models). Voice turns stay on Codex: they need vision and a fast first token.
 - Choice: Settings → Tasks → *Agents run on* (`agentProvider`, default ChatGPT), with a note on what Claude Code can't do and whether it is installed. Per task: a `claude:` TASK tag when the user asks for Claude, the approval label (`· Claude Code`), the provider on every card, and a provider pick in Follow up (Retry keeps the task's own).
 - Same rules and evidence: folder checks, worktrees, approval, BLOCKED / NEEDS YOU, changed files and Buddy's review all run unchanged. Claude tasks record no commands (none can run), so a task that asked for tests gets "You asked for tests, but it never ran any".
 - Measured on Linux with Claude Code 2.1.333: a write outside the folder was refused, Bash didn't exist, a write inside worked (`test/fixtures/claude-stream.jsonl`). Details: SPEC "Claude Code as a second agent provider".
+- Local model measured on Linux with Codex CLI 0.172 against a stub Responses server (`test/fixtures/local-codex.jsonl`, and an opt-in live test that runs the real CLI through `AgentManager`: `BUDDY_E2E_CODEX=<codex binary> node --test test/local-model.test.js`): a command wrote a file in the folder, a failing command was recorded with its exit code, a write outside the folder was refused by the sandbox, and no `Authorization` header was sent. Codex 0.172 rejects `wire_api = "chat"`, so a server without `/v1/responses` won't work. Honest limit: small local models (7 to 30 B) often miss steps or stop early on real coding work; Buddy's review treats their claims like any other. Details: SPEC "Local open models as a third agent provider".
 
 ### 3.5 Tests
 
@@ -88,6 +90,7 @@ Remaining gaps: the automatic check reads evidence, not code, so a wrong result 
 | + task safety (PR #8) | 475 | 475 | 0 |
 | + review accuracy (PR #6: fixture suite, runner counts, continue unmerged worktree) | 517 | 517 | 0 |
 | + Claude Code provider (PR #7: `test/claude-provider.test.js`, stubbed CLI) | 529 | 529 | 0 |
+| + local open model provider (draft PR: `test/local-model.test.js`, stub HTTP server; the live Codex test is skipped unless `BUDDY_E2E_CODEX` is set, and passed when set) | 541 | 540 | 0 (1 skipped) |
 
 The five failures before PR #5 were test and path assumptions, fixed by PR #5 (CI and 0.8.0 release):
 
@@ -100,7 +103,7 @@ The five failures before PR #5 were test and path assumptions, fixed by PR #5 (C
 
 After the fix, `node --test` on Linux: **453 tests, 453 pass** (2026-12-01). CI on PR #5: **453/453 on `windows-latest` and `ubuntu-latest`**, and the Windows smoke launch passes (2026-12-01).
 
-Not verified: anything needing Electron, the Windows input helper, a live Codex sign-in, a Claude Code run on Windows or the vault. No interactive desktop check was done on the merged code. The Tasks tab with the provider picker was rendered in Chromium with a stubbed `window.buddy` only.
+Not verified: anything needing Electron, the Windows input helper, a live Codex sign-in, a Claude Code run on Windows, a real Ollama or LM Studio server, or the vault. No interactive desktop check was done on the merged code. The Tasks tab with the provider picker was rendered in Chromium with a stubbed `window.buddy` only.
 
 ### 3.6 Task safety and data reliability (PR #8, merged 2026-12-01)
 
@@ -132,6 +135,7 @@ Tests: `test/jsonfile.test.js`, `test/snapshot.test.js`, `test/agent-safety.test
 4. **Earlier conflict warnings**: when parallel tasks share a work folder, compare changed-file lists as they arrive and warn on overlap before merge.
 5. **Deeper review automatically for risky tasks**: "review the changes" now judges the diff against the goal on request; consider running it automatically when `reviewTask` says `check` on a large diff, keeping the pattern check as the always-on floor.
 6. **Claude Code on Windows** (built, see §3.4 and §5): run one task with `agentProvider: claude` and check the flags are accepted by the installed CLI, a write outside the folder (also through a junction) is refused, and the card, review and merge work. Optionally let Buddy's check say "Claude Code can't run tests" instead of only "never ran any".
+7. **Local model with a real server** (built, see §3.4): install Ollama (0.13 or newer, for `/v1/responses`) or LM Studio, pull a tool-calling model with at least a 32 K context (for example a Qwen coder model), pick *Local model*, press Check, and run one small task on Windows. Record which models finish the task, whether Codex's large system prompt fits, and how long a turn takes; if `/v1/responses` tool calls fail for a server, say so in the panel note rather than adding a second agent loop.
 
 ## 5. Claude Code CLI: the second provider (built 2026-12-01)
 
@@ -154,6 +158,8 @@ Open questions for the owner and for measurement:
 ## 6. Files
 
 Claude Code provider (PR #7, merged 2026-12-01): `src/claude.js` (new), `src/agents.js`, `src/settings.js`, `src/prompt.js`, `src/actions.js`, `src/main.js`, `src/panel/panel.html`, `src/panel/panel.js`, `src/panel/view.js`, `docs/SPEC.md`, `docs/HANDOFF.md`, `README.md`, tests `test/claude-provider.test.js` (new), `test/fixtures/claude-stream.jsonl` (new), `test/prompt.test.js` (prompt budget +40 characters for the `claude:` tag). When merged on top of PRs #8 and #6, two Claude tests moved to separate folders (PR #8 makes in-place tasks in one folder take turns) and the review-mode prompt line from PR #6 was shortened to stay within budget.
+
+Local open model provider (draft PR, 2026-12-01): `src/local-model.js` (new), `src/agents.js`, `src/settings.js`, `src/prompt.js`, `src/actions.js`, `src/main.js`, `src/panel/panel.html`, `src/panel/panel.css`, `src/panel/panel.js`, `src/panel/view.js`, `docs/SPEC.md`, `docs/HANDOFF.md`, `README.md`, tests `test/local-model.test.js` (new), `test/fixtures/local-codex.jsonl` (new), `test/claude-provider.test.js` (provider list and panel option), `test/prompt.test.js` (prompt budget +70 characters for the `local:` tag).
 
 Merged into `main` on 2026-12-01: `README.md`, `docs/SPEC.md`, `docs/HANDOFF.md`, `src/actions.js`, `src/agent-review.js` (new), `src/agents.js`, `src/events.js`, `src/main.js`, `src/overlay/text.js`, `src/panel/panel.css`, `src/panel/panel.html`, `src/panel/panel.js`, `src/panel/view.js`, `src/policy.js` (approval label only), `src/settings.js`, `src/vault.js`, and tests `test/agent-review.test.js` (new), `test/agents.test.js`, `test/followups.test.js` (new), `test/panel.test.js`, `test/settings.test.js`.
 
