@@ -10,6 +10,7 @@ const { createInterface } = require('node:readline');
 const { EventEmitter } = require('node:events');
 const { findCodex } = require('./codex');
 const { writeJsonAtomic, readJson } = require('./jsonfile');
+const { isTestCommand, testCounts } = require('./agent-review');
 
 // The measured safe flag set (docs/SPEC.md 7.2/7.6). --ignore-user-config is mandatory: with the user's
 // own config loaded the agent escaped the sandbox through an MCP tool. The prompt goes on stdin ('-').
@@ -82,7 +83,12 @@ function parseEvent(line) {
       if (item.type === 'file_change') { const n = (item.changes || []).length; return { kind: 'progress', text: `edited ${n} file${n === 1 ? '' : 's'}`, files: (item.changes || []).map(c => c.path).filter(Boolean) }; }
       if (item.type === 'agent_message' && item.text) return { kind: 'message', text: item.text.trim() };
       // A finished command is evidence for Buddy's review (src/agent-review.js), not a progress line.
-      if (item.type === 'command_execution') return { kind: 'command', command: clip(unwrapShell(item.command), 200), exit: typeof item.exit_code === 'number' ? item.exit_code : null };
+      // A test run also keeps its counts (never its raw output), so "0 tests" or "2 failing" can't pass as green.
+      if (item.type === 'command_execution') {
+        const command = unwrapShell(item.command), exit = typeof item.exit_code === 'number' ? item.exit_code : null;
+        const tests = isTestCommand(command) ? testCounts(String(item.aggregated_output || '').slice(-8000)) : null;
+        return { kind: 'command', command: clip(command, 200), exit, ...(tests ? { tests } : {}) };
+      }
       return null;
     default: return null;
   }
@@ -131,13 +137,22 @@ async function gitDiff(folder, run) {
     .filter(Boolean).join('\n\n') || 'git shows no changes';
 }
 
-// The user text of a MODE: review turn for task t: its title, summary, and the diff (or its changed files),
-// at most REVIEW_MAX characters of change detail.
+// The user text of a MODE: review turn for task t: what it was asked to do (the goal the review judges it by),
+// its summary, Buddy's own evidence check (src/agent-review.js), the commands it ran with their exit codes, and the
+// diff (or its changed files), at most REVIEW_MAX characters of change detail.
 function reviewText(t, diff) {
   const files = (t.files || []).length ? t.files.join('\n') : 'none reported';
   let body = diff == null ? `The folder is not a git repository. Files the agent changed:\n${files}` : diff;
   if (body.length > REVIEW_MAX) body = `${body.slice(0, REVIEW_MAX)}\n… (truncated at ${REVIEW_MAX / 1000} KB: review what is shown)`;
-  return [`Review what the background agent changed for the task "${t.title}" (${t.status}).`, `Its summary: ${t.summary || 'none'}`, '', body].join('\n');
+  const goal = String(t.instructions || '').trim();
+  const gaps = t.review?.gaps?.length ? t.review.gaps.map(g => `- ${g}`).join('\n') : '';
+  const cmds = (t.commands || []).slice(-8).map(c => `- ${clip(c.command, 120)} -> ${c.exit == null ? 'exit unknown' : `exit ${c.exit}`}${c.tests ? ` (${c.tests.total} tests, ${c.tests.failed} failed)` : ''}`).join('\n');
+  return [`Review what the background agent changed for the task "${t.title}" (${t.status}).`,
+    ...(goal ? [`What it was asked to do: ${clip(goal, 1500)}`] : []),
+    `Its summary: ${t.summary || 'none'}`,
+    ...(gaps ? [`Buddy's evidence check found:\n${gaps}`] : t.review ? ["Buddy's evidence check found no gaps."] : []),
+    ...(cmds ? [`Commands it ran (newest last):\n${cmds}`] : []),
+    '', body].join('\n');
 }
 
 // Refuses folders an agent must never get write access to. Returns null when fine, else a short reason.
@@ -253,7 +268,10 @@ function attemptContext(chain, max = 3) {
 //   - network is on only when the earlier attempt had it AND it is still allowed (current.network). A follow-up
 //     that asks for network the earlier attempt did not have (opts.network) needs it allowed in Settings, and is
 //     marked risky so every access level asks before it starts;
-//   - a task whose worktree still waits for merge or discard is refused: decide that first.
+//   - a task whose worktree still waits for merge or discard is continued there: the new attempt runs in the same
+//     worktree and branch, so it builds on the unmerged work without the user merging or discarding it first, and
+//     never touches their checkout. (Once it starts, the earlier attempt is resolved 'continued' and the decision
+//     moves to the new one.) A task already continued is refused: follow up on its newer attempt.
 // note: the user's added scope, the answer to a NEEDS YOU, or how they resolved a blocker. Empty = a plain rerun.
 // review: Buddy's own list of what the earlier attempt left missing (src/agent-review.js reviewNote), sent along.
 // noUndo: run in place without an undo copy (only after a task was blocked because its folder is too big to copy);
@@ -262,7 +280,8 @@ function followUpSpec(parent, chain, { note = '', network = false, review = '', 
   if (!parent) return { error: 'no such task' };
   if (!ENDED.includes(parent.status)) return { error: 'that task is still running' };
   if (!parent.instructions) return { error: 'nothing to retry' };
-  if (parent.worktree && !parent.resolved) return { error: 'merge or discard its changes first' };
+  if (parent.resolved === 'continued') return { error: 'a newer attempt carries its changes: follow up on that one' };
+  const carry = parent.worktree && !parent.resolved ? { worktree: parent.worktree } : {};
   const norm = f => path.win32.resolve(String(f || '')).replace(/[\\/]+$/, '').toLowerCase();
   if (!current.folder || norm(current.folder) !== norm(parent.folder)) return { error: "Buddy's agent folder changed since this task ran: choose that folder again to follow up" };
   const why = current.folderProblem ? current.folderProblem(parent.folder) : null;
@@ -276,13 +295,15 @@ function followUpSpec(parent, chain, { note = '', network = false, review = '', 
     kind: 'task', title: parent.title, instructions, context: attemptContext(chain), folder: parent.folder,
     network: (!!parent.network || widen) && !!current.network, tier: parent.tier, model: parent.model, effort: parent.effort,
     parentId: parent.id, origin: note || review ? 'followup' : 'rerun', note: note || (review ? "fix the gaps in Buddy's review" : ''),
+    ...carry,
     ...(widen ? { risky: true, why: 'asks for network access the earlier attempt did not have' } : {}),
     ...(noUndo ? { noUndo: true, risky: true, why: [widen && 'asks for network access the earlier attempt did not have', "runs without an undo copy, so its changes can't be undone"].filter(Boolean).join(' and ') } : {}),
   };
 }
 
 // worktree: { repo, worktree, workdir, branch, base } when the task runs in its own git worktree (src/worktree.js);
-// resolved: 'merged' | 'discarded' once the user decided (or 'empty' when it changed nothing).
+// resolved: 'merged' | 'discarded' once the user decided (or 'empty' when it changed nothing, or 'continued' when a
+// follow-up took over its worktree).
 // Linked history: parentId (the attempt it follows), rootId (the first attempt), attempt (1, 2, ...), origin
 // ('new' | 'rerun' | 'followup'), note (the follow-up's added scope) and blocker (the BLOCKED / NEEDS YOU reason).
 // review: Buddy's own check of the result against the task (src/agent-review.js), set once it ended.
@@ -483,7 +504,7 @@ class AgentManager extends EventEmitter {
       const ev = b.parseEvent(line);
       if (!ev) return;
       if (ev.files) { for (const f of ev.files) t.fileSet.add(relName(t.workdir || t.folder, f)); t.filesChanged = t.fileSet.size; t.files = [...t.fileSet].slice(0, MAX_FILES); }
-      if (ev.kind === 'command') { t.commands.push({ command: ev.command, exit: ev.exit }); if (t.commands.length > MAX_COMMANDS) t.commands.shift(); return; }
+      if (ev.kind === 'command') { t.commands.push({ command: ev.command, exit: ev.exit, ...(ev.tests ? { tests: ev.tests } : {}) }); if (t.commands.length > MAX_COMMANDS) t.commands.shift(); return; }
       if (ev.kind === 'message') { t.summary = ev.text; t.last = clip(ev.text, 120); }
       else if (ev.kind === 'progress' || ev.kind === 'error') t.last = ev.kind === 'error' ? `error: ${ev.text}` : ev.text;
       else if (ev.kind === 'done') { t.completed = true; if (ev.usage) this.log(`agent ${t.id} usage: ${JSON.stringify(ev.usage)}`); }
@@ -538,7 +559,8 @@ function loadTasks(file, log = () => {}) {
     o.files = Array.isArray(o.files) ? o.files.filter(f => typeof f === 'string').slice(0, MAX_FILES) : [];
     o.filesChanged = Number(o.filesChanged) || o.files.length;
     o.worktree = o.worktree && typeof o.worktree === 'object' && o.worktree.worktree ? o.worktree : null; o.workdir = o.worktree?.workdir || ''; o.resolved ||= '';
-    o.commands = Array.isArray(o.commands) ? o.commands.filter(c => c && typeof c.command === 'string').slice(-MAX_COMMANDS) : [];
+    o.commands = Array.isArray(o.commands) ? o.commands.filter(c => c && typeof c.command === 'string').slice(-MAX_COMMANDS)
+      .map(c => ({ command: c.command, exit: typeof c.exit === 'number' ? c.exit : null, ...(c.tests && Number.isFinite(c.tests.total) && Number.isFinite(c.tests.failed) ? { tests: { total: c.tests.total, failed: c.tests.failed } } : {}) })) : [];
     o.review = o.review && typeof o.review === 'object' && Array.isArray(o.review.gaps) ? o.review : null; o.followUpOf ||= '';
     o.backend ||= 'codex'; o.summary ||= ''; o.last ||= ''; o.tier ||= 'standard'; o.model ||= ''; o.effort ||= '';
     // Tasks saved before linked history: each is its own first attempt.

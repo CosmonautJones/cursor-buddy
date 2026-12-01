@@ -1,0 +1,254 @@
+{
+  "_about": "Realistic finished agent tasks and what Buddy's review (src/agent-review.js reviewTask) must conclude. verdict is exact; gaps lists patterns that must each match a gap; noGaps lists patterns no gap may match. changed is git's count for a worktree task (omit for none). Add a case whenever a review is wrong in real use.",
+  "cases": [
+    {
+      "name": "todo list feature: the word todo is the product, not an admission",
+      "task": { "title": "todo page", "instructions": "Add a todo list page with add and delete buttons, and make sure the tests pass.", "status": "done",
+        "summary": "Added a Todo list page (src/pages/todo.js) with add and delete. Wired the TODO API client and added tests for both actions. All 14 tests pass.",
+        "files": ["src/pages/todo.js", "src/api/todos.js", "test/todo.test.js"], "filesChanged": 3,
+        "commands": [{ "command": "npm test", "exit": 0, "tests": { "total": 14, "failed": 0 } }] },
+      "changed": 3, "verdict": "ok"
+    },
+    {
+      "name": "left a TODO comment: a real admission",
+      "task": { "title": "parse dates", "instructions": "Support ISO dates in parse.js", "status": "done",
+        "summary": "Updated parse.js to accept ISO dates. I left a TODO for time zone offsets, which still need handling.",
+        "files": ["parse.js"], "filesChanged": 1, "commands": [] },
+      "verdict": "incomplete", "gaps": ["Its own summary says: \"I left a TODO for time zone offsets"]
+    },
+    {
+      "name": "TODOs remaining: admission",
+      "task": { "title": "migrate config", "instructions": "move settings into config.json", "status": "done",
+        "summary": "Moved most settings into config.json. Two TODOs remain in loader.js.", "files": ["config.json", "loader.js"], "filesChanged": 2, "commands": [] },
+      "verdict": "incomplete"
+    },
+    {
+      "name": "grep run selects zero tests but exits 0",
+      "task": { "title": "fix login", "instructions": "Fix the login redirect and run the tests.", "status": "done",
+        "summary": "Fixed the redirect in auth.js. Tests pass.", "files": ["auth.js"], "filesChanged": 1,
+        "commands": [{ "command": "npm test -- --grep nothing-matches", "exit": 0, "tests": { "total": 0, "failed": 0 } }] },
+      "verdict": "check", "gaps": ["ran no tests \\(npm test -- --grep nothing-matches\\), so it proves nothing"]
+    },
+    {
+      "name": "jest finds no tests (passWithNoTests)",
+      "task": { "title": "add util", "instructions": "add a slugify util with tests", "status": "done",
+        "summary": "Created slugify.js and slugify.test.js. All tests pass.", "files": ["slugify.js", "slugify.test.js"], "filesChanged": 2,
+        "commands": [{ "command": "npx jest --passWithNoTests slugfy", "exit": 0, "tests": { "total": 0, "failed": 0 } }] },
+      "verdict": "check", "gaps": ["ran no tests"]
+    },
+    {
+      "name": "filtered run with no recorded counts is not proof",
+      "task": { "title": "fix sum", "instructions": "fix sum and make sure tests pass", "status": "done",
+        "summary": "Fixed sum.js. Tests pass.", "files": ["sum.js"], "filesChanged": 1,
+        "commands": [{ "command": "npx vitest run -t \"adds\"", "exit": 0 }] },
+      "verdict": "check", "gaps": ["was filtered"]
+    },
+    {
+      "name": "a focused run that shows its count is fine",
+      "task": { "title": "fix sum", "instructions": "fix sum and make sure tests pass", "status": "done",
+        "summary": "Fixed sum.js; the sum tests pass.", "files": ["sum.js"], "filesChanged": 1,
+        "commands": [{ "command": "node --test --test-name-pattern sum", "exit": 0, "tests": { "total": 4, "failed": 0 } }] },
+      "verdict": "ok"
+    },
+    {
+      "name": "failing tests piped through tail exit 0",
+      "task": { "title": "fix parser", "instructions": "fix the parser and verify with the tests", "status": "done",
+        "summary": "Fixed parser.js. Tests pass.", "files": ["parser.js"], "filesChanged": 1,
+        "commands": [{ "command": "npm test 2>&1 | tail -20", "exit": 0, "tests": { "total": 30, "failed": 2 } }] },
+      "verdict": "check", "gaps": ["had 2 failing tests"]
+    },
+    {
+      "name": "test failure swallowed by || true, no counts",
+      "task": { "title": "fix parser", "instructions": "fix the parser and verify with the tests", "status": "done",
+        "summary": "Fixed parser.js. All tests pass.", "files": ["parser.js"], "filesChanged": 1,
+        "commands": [{ "command": "pytest -q || true", "exit": 0 }] },
+      "verdict": "check", "gaps": ["failure is swallowed"]
+    },
+    {
+      "name": "reading jest.config.js is not a test run",
+      "task": { "title": "tune jest", "instructions": "raise the jest timeout and run the tests", "status": "done",
+        "summary": "Raised testTimeout in jest.config.js to 10s. Tests pass.", "files": ["jest.config.js"], "filesChanged": 1,
+        "commands": [{ "command": "cat jest.config.js", "exit": 0 }] },
+      "verdict": "check", "gaps": ["never ran a test command"]
+    },
+    {
+      "name": "installing vitest is not a test run",
+      "task": { "title": "add vitest", "instructions": "set up vitest", "status": "done",
+        "summary": "Installed vitest and added a config.", "files": ["vitest.config.ts", "package.json"], "filesChanged": 2, "network": true,
+        "commands": [{ "command": "npm install -D vitest", "exit": 0 }] },
+      "verdict": "ok", "noGaps": ["tests"]
+    },
+    {
+      "name": "cd then test, a real run with counts",
+      "task": { "title": "fix api", "instructions": "fix the api handler; run the tests", "status": "done",
+        "summary": "Fixed the null check in handler.py. 12 tests pass.", "files": ["api/handler.py"], "filesChanged": 1,
+        "commands": [{ "command": "cd api && python -m pytest -q", "exit": 0, "tests": { "total": 12, "failed": 0 } }] },
+      "verdict": "ok"
+    },
+    {
+      "name": "fixed earlier red run, last run green",
+      "task": { "title": "fix bug", "instructions": "fix the bug", "status": "done", "summary": "Fixed it in app.js. Tests pass.", "files": ["app.js"], "filesChanged": 1,
+        "commands": [{ "command": "npm test", "exit": 1, "tests": { "total": 9, "failed": 1 } }, { "command": "npm test", "exit": 0, "tests": { "total": 9, "failed": 0 } }] },
+      "verdict": "ok"
+    },
+    {
+      "name": "describing a fixed bug is not an admission",
+      "task": { "title": "windows tests", "instructions": "make the test runner work on Windows", "status": "done",
+        "summary": "Fixed the bug where tests could not be run on Windows: the glob used forward slashes. Updated run-tests.js.", "files": ["run-tests.js"], "filesChanged": 1,
+        "commands": [{ "command": "node run-tests.js", "exit": 0 }] },
+      "verdict": "ok"
+    },
+    {
+      "name": "validation copy: cannot in product behavior",
+      "task": { "title": "form validation", "instructions": "block empty submissions on the signup form", "status": "done",
+        "summary": "Added validation so the form cannot be submitted empty, and an error message shows when the email is not valid.", "files": ["signup.js"], "filesChanged": 1, "commands": [] },
+      "verdict": "ok"
+    },
+    {
+      "name": "negated words: nothing was skipped or blocked",
+      "task": { "title": "rename scripts", "instructions": "rename the scripts to kebab case", "status": "done",
+        "summary": "Renamed 4 files; nothing was skipped and no step was blocked.", "files": ["a-b.ps1", "c-d.ps1", "e-f.ps1", "g-h.ps1"], "filesChanged": 4, "commands": [] },
+      "verdict": "ok"
+    },
+    {
+      "name": "the blocked users list is a feature",
+      "task": { "title": "blocked list", "instructions": "add a blocked users list to settings", "status": "done",
+        "summary": "Added the blocked users list to settings.js and re-enabled the previously skipped test for it.", "files": ["settings.js", "settings.test.js"], "filesChanged": 2,
+        "commands": [{ "command": "npm test", "exit": 0, "tests": { "total": 40, "failed": 0 } }] },
+      "verdict": "ok"
+    },
+    {
+      "name": "partial matching is a feature",
+      "task": { "title": "search", "instructions": "support partial matching in search", "status": "done",
+        "summary": "Implemented partial matching in search.js.", "files": ["search.js"], "filesChanged": 1, "commands": [] },
+      "verdict": "ok"
+    },
+    {
+      "name": "partially done: admission",
+      "task": { "title": "translate", "instructions": "translate the UI strings to Spanish", "status": "done",
+        "summary": "Partially translated: the settings screen is done, the onboarding strings are not yet translated.", "files": ["es.json"], "filesChanged": 1, "commands": [] },
+      "verdict": "incomplete"
+    },
+    {
+      "name": "I couldn't run the tests: admission",
+      "task": { "title": "fix import", "instructions": "fix the import error and run the tests", "status": "done",
+        "summary": "Fixed the import in index.ts. I couldn't run the tests because node_modules is missing.", "files": ["index.ts"], "filesChanged": 1, "commands": [] },
+      "verdict": "incomplete", "gaps": ["Its own summary says: \"I couldn't run the tests", "asked for tests, but it never ran any"]
+    },
+    {
+      "name": "subjectless admission",
+      "task": { "title": "deploy notes", "instructions": "write DEPLOY.md from the scripts", "status": "done",
+        "summary": "Wrote DEPLOY.md. Could not verify the staging steps without access.", "files": ["DEPLOY.md"], "filesChanged": 1, "commands": [] },
+      "verdict": "incomplete"
+    },
+    {
+      "name": "not implemented yet, and a curly apostrophe: admissions",
+      "task": { "title": "payments", "instructions": "add the refund endpoint", "status": "done",
+        "summary": "Added the route in refunds.js. The webhook is not implemented yet, and I wasn\u2019t able to test the payment flow.", "files": ["refunds.js"], "filesChanged": 1, "commands": [] },
+      "verdict": "incomplete"
+    },
+    {
+      "name": "still failing: admission",
+      "task": { "title": "fix flaky", "instructions": "fix the flaky upload test", "status": "done",
+        "summary": "Added a retry to upload.js; one case is still failing intermittently.", "files": ["upload.js"], "filesChanged": 1, "commands": [] },
+      "verdict": "incomplete"
+    },
+    {
+      "name": "I didn't change anything: no change claim",
+      "task": { "title": "check config", "instructions": "check whether the config already enables gzip", "status": "done",
+        "summary": "Gzip is already enabled in server.conf; I didn't change anything.", "files": [], "filesChanged": 0,
+        "commands": [{ "command": "grep -n gzip server.conf", "exit": 0 }] },
+      "changed": 0, "verdict": "ok"
+    },
+    {
+      "name": "says it changed things, git shows nothing",
+      "task": { "title": "fix typo", "instructions": "fix the typo in the header", "status": "done",
+        "summary": "Fixed the typo in header.html.", "files": ["header.html"], "filesChanged": 1, "commands": [] },
+      "changed": 0, "verdict": "check", "gaps": ["git shows no changes"]
+    },
+    {
+      "name": "a grep that finds nothing is not a failed command",
+      "task": { "title": "remove debug logs", "instructions": "remove console.log calls from src", "status": "done",
+        "summary": "Removed 6 console.log calls; a final search finds none left.", "files": ["src/a.js", "src/b.js"], "filesChanged": 2,
+        "commands": [{ "command": "grep -rn console.log src", "exit": 1 }] },
+      "verdict": "ok", "noGaps": ["last command failed"]
+    },
+    {
+      "name": "a failing build as the last command",
+      "task": { "title": "upgrade", "instructions": "bump the TypeScript target", "status": "done",
+        "summary": "Updated tsconfig.json to ES2022.", "files": ["tsconfig.json"], "filesChanged": 1,
+        "commands": [{ "command": "npx tsc --noEmit", "exit": 2 }] },
+      "verdict": "check", "gaps": ["Its last command failed: npx tsc --noEmit exited with 2"]
+    },
+    {
+      "name": "Node.js is a library, not a file",
+      "task": { "title": "readme", "instructions": "Update README.md to say we need Node.js 20 and use Next.js", "status": "done",
+        "summary": "Updated README.md requirements.", "files": ["README.md"], "filesChanged": 1, "commands": [] },
+      "verdict": "ok", "noGaps": ["never touched"]
+    },
+    {
+      "name": "a file the task says not to touch",
+      "task": { "title": "tidy", "instructions": "tidy utils.js but do not edit config.json", "status": "done",
+        "summary": "Tidied utils.js.", "files": ["utils.js"], "filesChanged": 1, "commands": [] },
+      "verdict": "ok", "noGaps": ["config.json"]
+    },
+    {
+      "name": "a named file that was never touched",
+      "task": { "title": "two files", "instructions": "update src/config.json and README.md", "status": "done",
+        "summary": "Updated README.md.", "files": ["README.md"], "filesChanged": 1, "commands": [] },
+      "verdict": "check", "gaps": ["never touched or mentioned src/config.json"]
+    },
+    {
+      "name": "a short file name inside a longer one does not count as touched",
+      "task": { "title": "fix a.js", "instructions": "fix the bug in a.js", "status": "done",
+        "summary": "Fixed the bug in data.js.", "files": ["data.js"], "filesChanged": 1, "commands": [] },
+      "verdict": "check", "gaps": ["never touched or mentioned a.js"]
+    },
+    {
+      "name": "a fetch wrapper does not need the internet",
+      "task": { "title": "fetch wrapper", "instructions": "add a fetch wrapper with retries and a Download CSV button", "status": "done",
+        "summary": "Added fetchWithRetry in http.js and the Download CSV button.", "files": ["http.js", "toolbar.js"], "filesChanged": 2, "commands": [] },
+      "verdict": "ok", "noGaps": ["internet"]
+    },
+    {
+      "name": "npm install needs the internet",
+      "task": { "title": "add lodash", "instructions": "npm install lodash and use it in utils.js", "status": "done",
+        "summary": "Used lodash in utils.js.", "files": ["utils.js"], "filesChanged": 1, "commands": [] },
+      "verdict": "check", "gaps": ["needs the internet"]
+    },
+    {
+      "name": "do not run the tests: no tests demanded",
+      "task": { "title": "docs", "instructions": "update the docs; no need to run the tests", "status": "done",
+        "summary": "Updated docs/guide.md.", "files": ["docs/guide.md"], "filesChanged": 1, "commands": [] },
+      "verdict": "ok"
+    },
+    {
+      "name": "test result not recorded",
+      "task": { "title": "fix", "instructions": "fix the cache and run the tests", "status": "done",
+        "summary": "Fixed cache.js. Tests pass.", "files": ["cache.js"], "filesChanged": 1,
+        "commands": [{ "command": "npm test", "exit": null }] },
+      "verdict": "check", "gaps": ["was not recorded"]
+    },
+    {
+      "name": "failed task",
+      "task": { "title": "big refactor", "instructions": "split app.js into modules", "status": "failed", "last": "timed out after 15 minutes",
+        "summary": "", "files": [], "filesChanged": 0, "commands": [] },
+      "verdict": "incomplete", "gaps": ["stopped before finishing: timed out", "gave no summary"]
+    },
+    {
+      "name": "a clean, evidenced result with a bulleted summary",
+      "task": { "title": "csv export", "instructions": "Add CSV export to report.py and add tests.", "status": "done",
+        "summary": "- Added export_csv to report.py\n- Added tests in test_report.py\n- 8 passed",
+        "files": ["report.py", "test_report.py"], "filesChanged": 2,
+        "commands": [{ "command": "pytest tests/test_report.py", "exit": 0, "tests": { "total": 8, "failed": 0 } }] },
+      "changed": 2, "verdict": "ok"
+    },
+    {
+      "name": "Pester run on Windows",
+      "task": { "title": "ps module", "instructions": "fix Get-Report in report.psm1 and run the Pester tests", "status": "done",
+        "summary": "Fixed Get-Report in report.psm1; Pester tests pass.", "files": ["report.psm1"], "filesChanged": 1,
+        "commands": [{ "command": "Invoke-Pester -Path tests", "exit": 0, "tests": { "total": 5, "failed": 0 } }] },
+      "verdict": "ok"
+    }
+  ]
+}

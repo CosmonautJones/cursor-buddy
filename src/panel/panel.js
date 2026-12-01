@@ -181,7 +181,7 @@ function taskItem(t) {
   card.append(Object.assign(el('div', 'title', PanelView.sentenceCase(t.title)), { title: t.title }));
   const meta = el('div', 'meta num');
   const undoable = ended && !t.worktree && !!t.snapshot?.dir && !t.resolved; // ran in place, its undo copy waits
-  const decided = { merged: 'Merged', discarded: 'Discarded', undone: 'Undone', kept: 'Kept' }[t.resolved] || ((t.worktree && !t.resolved && ended) || undoable ? 'Waiting for you' : '');
+  const decided = { merged: 'Merged', discarded: 'Discarded', continued: 'Continued', undone: 'Undone', kept: 'Kept' }[t.resolved] || ((t.worktree && !t.resolved && ended) || undoable ? 'Waiting for you' : '');
   const next = tasks.filter(x => x.parentId === t.id).map(x => x.attempt).sort((a, b) => b - a)[0];
   const lineage = [t.attempt > 1 ? `attempt ${t.attempt}` : '', next ? `followed up (attempt ${next})` : ''].filter(Boolean).join(', ');
   const doubt = ended && t.review && t.review.verdict !== 'ok' ? REVIEW_WORD[t.review.verdict] : '';
@@ -205,7 +205,7 @@ function taskItem(t) {
     const chain = tasks.filter(x => x.rootId && x.rootId === t.rootId && x.id !== t.id).sort((a, b) => a.attempt - b.attempt);
     if (chain.length) d.append(el('div', 't-caption', `History: ${chain.map(x => `attempt ${x.attempt} ${STATUS_WORD[x.status] || x.status}`.toLowerCase()).join(' · ')}`));
     d.append(el('div', 't-caption', t.files?.length ? `Changed files${t.filesChanged > t.files.length ? ` (first ${t.files.length} of ${t.filesChanged})` : ''}` : 'No changed files reported.'));
-    if (t.worktree) d.append(el('div', 't-caption', t.resolved === 'merged' ? `Merged from ${t.worktree.branch}.` : t.resolved ? 'Its worktree was removed.' : `On branch ${t.worktree.branch}, in its own worktree.`));
+    if (t.worktree) d.append(el('div', 't-caption', t.resolved === 'merged' ? `Merged from ${t.worktree.branch}.` : t.resolved === 'continued' ? `Its changes carried on in a follow-up, on branch ${t.worktree.branch}.` : t.resolved ? 'Its worktree was removed.' : `On branch ${t.worktree.branch}, in its own worktree.`));
     else if (t.snapshot) d.append(el('div', 't-caption', undoable ? 'Ran in your folder. Undo puts back what it changed; files changed again since are left alone.' : t.snapshot.skipped ? `No undo copy: ${t.snapshot.skipped}.` : t.resolved === 'undone' ? 'Its changes were undone.' : 'Ran in your folder. The changes were kept.'));
     else if (t.noUndo) d.append(el('div', 't-caption', 'Ran in your folder without an undo copy.'));
     if (t.files?.length) { const ul = el('ul', 'files'); for (const f of t.files) ul.append(el('li', '', String(f).replace(/\//g, '\\'))); d.append(ul); } // one separator, as Windows writes it
@@ -228,14 +228,14 @@ function taskItem(t) {
   if (t.status === 'blocked' && t.snapshot?.skipped) acts.prepend(taskButton('Run without undo', async () => { const r = await buddy.invoke('agents:run-without-undo', t.id).catch(err => ({ error: err.message })); $('board-sum').textContent = r?.error || 'Offered without undo: Buddy asks before it starts'; }));
   if (ended) {
     acts.append(taskButton(open ? 'Hide summary' : 'View summary', () => { open ? expanded.delete(t.id) : expanded.add(t.id); renderTasks(); }));
-    if (['done', 'failed'].includes(t.status) && t.review && t.review.verdict !== 'ok') acts.prepend(taskButton('Send back', async () => { const r = await buddy.invoke('agents:followup', t.id).catch(err => ({ error: err.message })); $('board-sum').textContent = r?.error || 'Follow-up offered: press Enter to start'; }));
-    if (!(t.worktree && !t.resolved)) {
+    if (['done', 'failed'].includes(t.status) && t.review && t.review.verdict !== 'ok' && t.resolved !== 'continued') acts.prepend(taskButton('Send back', async () => { const r = await buddy.invoke('agents:followup', t.id).catch(err => ({ error: err.message })); $('board-sum').textContent = r?.error || 'Follow-up offered: press Enter to start'; }));
+    if (t.resolved !== 'continued') { // unmerged work continues in the same worktree; a continued task's newer attempt has it
       acts.append(taskButton(t.status === 'done' ? 'Run again' : 'Retry', async () => { const r = await buddy.invoke('agents:retry', t.id).catch(err => ({ error: err.message })); $('board-sum').textContent = r?.error || 'Offered again: press Enter to start'; }));
       acts.append(taskButton(followDrafts.has(t.id) ? 'Close follow-up' : 'Follow up', () => { followDrafts.has(t.id) ? followDrafts.delete(t.id) : followDrafts.set(t.id, { note: '', network: false }); renderTasks(); }));
     }
   }
   card.append(acts);
-  if (ended && followDrafts.has(t.id) && !(t.worktree && !t.resolved)) card.append(followUpForm(t));
+  if (ended && followDrafts.has(t.id) && t.resolved !== 'continued') card.append(followUpForm(t));
   return card;
 }
 // Follow up: added scope, an answer to its question, or what was fixed. The new attempt is offered for approval like
