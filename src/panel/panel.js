@@ -93,6 +93,7 @@ function renderSettings() {
   checkRadio('buddyStyle', settings.buddyStyle);
   checkRadio('hotkey', settings.hotkey);
   checkRadio('agentMaxRunning', settings.agentMaxRunning || 2);
+  renderProvider();
   renderFolders();
   $('speed').value = settings.speed;
   showSpeed(settings.speed);
@@ -187,8 +188,10 @@ function taskItem(t) {
   const doubt = ended && t.review && t.review.verdict !== 'ok' ? REVIEW_WORD[t.review.verdict] : '';
   const words = [STATUS_WORD[t.status] || t.status, doubt, t.startedAt ? elapsed(t) : '', folderName(t.folder), t.filesChanged ? `${t.filesChanged} file${t.filesChanged === 1 ? '' : 's'}` : '', decided, lineage].filter(Boolean);
   meta.append(el('span', 'dot'), el('span', '', words.join(' · ')));
-  const brainTag = t.model ? `${t.tier || 'standard'} · ${PanelView.modelName(t.model)}` : t.tier && t.tier !== 'standard' ? t.tier : '';
-  if (brainTag) meta.append(Object.assign(el('span', 'brain', brainTag), { title: t.model ? `${t.tier || 'standard'} tier, runs on ${t.model}` : `${t.tier} tier` }));
+  // Which provider ran it, always shown: ChatGPT or Claude Code, then the tier and model.
+  const who = PanelView.providerName(t.backend || 'codex');
+  const brainTag = [who, t.model ? `${t.tier || 'standard'} · ${PanelView.modelName(t.model)}` : t.tier && t.tier !== 'standard' ? t.tier : ''].filter(Boolean).join(' · ');
+  meta.append(Object.assign(el('span', 'brain', brainTag), { title: `Runs on ${who}${t.model ? `, ${t.tier || 'standard'} tier, model ${t.model}` : t.tier ? `, ${t.tier} tier, plan default model` : ''}` }));
   card.append(meta);
   const last = t.status === 'done' && t.summary ? t.summary : t.blocker || t.last;
   if (!open && last && last !== 'queued') card.append(Object.assign(el('div', 'last', last), { title: t.folder }));
@@ -231,7 +234,7 @@ function taskItem(t) {
     if (['done', 'failed'].includes(t.status) && t.review && t.review.verdict !== 'ok' && t.resolved !== 'continued') acts.prepend(taskButton('Send back', async () => { const r = await buddy.invoke('agents:followup', t.id).catch(err => ({ error: err.message })); $('board-sum').textContent = r?.error || 'Follow-up offered: press Enter to start'; }));
     if (t.resolved !== 'continued') { // unmerged work continues in the same worktree; a continued task's newer attempt has it
       acts.append(taskButton(t.status === 'done' ? 'Run again' : 'Retry', async () => { const r = await buddy.invoke('agents:retry', t.id).catch(err => ({ error: err.message })); $('board-sum').textContent = r?.error || 'Offered again: press Enter to start'; }));
-      acts.append(taskButton(followDrafts.has(t.id) ? 'Close follow-up' : 'Follow up', () => { followDrafts.has(t.id) ? followDrafts.delete(t.id) : followDrafts.set(t.id, { note: '', network: false }); renderTasks(); }));
+      acts.append(taskButton(followDrafts.has(t.id) ? 'Close follow-up' : 'Follow up', () => { followDrafts.has(t.id) ? followDrafts.delete(t.id) : followDrafts.set(t.id, { note: '', network: false, provider: t.backend || 'codex' }); renderTasks(); }));
     }
   }
   card.append(acts);
@@ -247,7 +250,13 @@ function followUpForm(t) {
   input.oninput = () => { draft.note = input.value; };
   input.onblur = () => setTimeout(() => { if (followRenderDue && !document.activeElement?.closest?.('.followup')) { followRenderDue = false; renderTasks(); } }, 0);
   form.append(input);
-  if (!t.network) {
+  // The next attempt may run on the other provider; it keeps the folder, and network still follows that provider.
+  const pick = Object.assign(el('select', 'popup'), { title: 'Which provider runs this attempt' });
+  pick.append(...Object.entries(PanelView.PROVIDER_NAMES).map(([v, n]) => new Option(`Run on ${n}`, v)));
+  pick.value = draft.provider || t.backend || 'codex';
+  pick.onchange = () => { draft.provider = pick.value; pick.blur(); renderTasks(); };
+  form.append(pick);
+  if (!t.network && (draft.provider || t.backend || 'codex') !== 'claude') {
     const label = el('label', 't-caption'), box = Object.assign(el('input'), { type: 'checkbox', checked: draft.network });
     box.onchange = () => { draft.network = box.checked; };
     label.append(box, document.createTextNode(' Allow internet for this attempt (Buddy will ask first)'));
@@ -255,7 +264,7 @@ function followUpForm(t) {
   }
   const send = taskButton('Start follow-up', async () => {
     if (!draft.note.trim()) { $('board-sum').textContent = 'Write what the follow-up should do, or use Retry.'; return; }
-    const r = await buddy.invoke('agents:follow-up', { id: t.id, note: draft.note, network: !!draft.network }).catch(err => ({ error: err.message }));
+    const r = await buddy.invoke('agents:follow-up', { id: t.id, note: draft.note, network: !!draft.network, provider: draft.provider || t.backend || 'codex' }).catch(err => ({ error: err.message }));
     if (!r?.error) followDrafts.delete(t.id);
     $('board-sum').textContent = r?.error || 'Follow-up offered: press Enter to start';
     renderTasks();
@@ -536,6 +545,16 @@ for (const name of ['access', 'mode', 'buddyStyle', 'hotkey']) {
   for (const r of document.querySelectorAll(`input[name=${name}]`)) r.onchange = e => save({ [name]: e.target.value });
 }
 for (const r of document.querySelectorAll('input[name=agentMaxRunning]')) r.onchange = e => save({ agentMaxRunning: Number(e.target.value) });
+// Agent provider: ChatGPT (default) or Claude Code. Picking Claude checks the CLI is installed and says what it can't do.
+let claudeCheck = null;
+function renderProvider() {
+  const p = settings.agentProvider || 'codex';
+  $('agentProvider').value = p;
+  $('agent-provider-note').textContent = PanelView.providerHelp(p, claudeCheck);
+  $('agent-provider-note').classList.toggle('bad', p === 'claude' && claudeCheck?.found === false);
+  if (p === 'claude' && !claudeCheck) buddy.invoke('claude:check').then(r => { claudeCheck = r || { found: false }; renderProvider(); }).catch(() => {});
+}
+$('agentProvider').onchange = e => { claudeCheck = null; save({ agentProvider: e.target.value }); };
 $('preview').onclick = async () => {
   $('preview').disabled = true; $('preview').textContent = 'Speaking…';
   const r = await buddy.invoke('voice:preview').catch(err => ({ error: err.message }));

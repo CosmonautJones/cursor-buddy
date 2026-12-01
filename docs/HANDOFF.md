@@ -63,11 +63,16 @@ How the follow-up and review branches were combined (merge commit on `main`): bo
 
 Remaining gaps: the automatic check reads evidence, not code, so a wrong result that looks complete can pass ("review the changes" is the deeper model check, on request); it can't tell whether tests ran *after* the last edit, because Codex events don't interleave edits and commands in a way we keep; wording it has never seen can still slip through either way (add a fixture); overlapping edits between parallel tasks are only caught at merge time (tasks without a worktree take turns per folder, §3.6).
 
-### 3.4 Providers (`src/codex.js`, `src/brains.js`, `src/agents.js`)
+### 3.4 Providers (`src/codex.js`, `src/brains.js`, `src/agents.js`, `src/claude.js`)
 
-- The voice brain is `codex app-server` signed in with ChatGPT. Owner rule (SPEC intro and §3 non-goals): **ChatGPT sign-in only, never an OpenAI API key.**
+- The voice brain is `codex app-server` signed in with ChatGPT. Owner rule (SPEC intro and §3 non-goals): **sign-in only, never an API key**, extended on 2026-12-01 to the user's own Claude Code sign-in for agents.
 - `brains.js` picks talk, think and agent-tier models from the plan's own model list, with fallbacks.
-- Agents go through a `backend` object `{ id, exe(), args(task), env(env), prompt(task), parseEvent(line) }`. Only `codexBackend` exists. `test/agents.test.js` already runs the manager on a fake backend, and each task records `backend`.
+- Agents run on one of two backends (`BACKENDS` in `src/agents.js`), each `{ id, label, network, commands, exe(), args(task), env(env), prompt(task), parseEvent(line) }`:
+  - **ChatGPT (`codex`, default, unchanged):** `codex exec` in the measured `workspace-write` sandbox; commands, tests and (if allowed) network.
+  - **Claude Code (`claude`, opt-in):** `claude -p --restricted` with only Read/Edit/Write/Glob/Grep, `--permission-mode dontAsk`, no MCP, no session kept. No commands or web: Claude Code has no command sandbox on Windows, so this is what keeps it in the folder and offline. Network is never on for it. The env allowlist drops every Anthropic key and token, so it uses only the user's own `claude` sign-in.
+- Choice: Settings → Tasks → *Agents run on* (`agentProvider`, default ChatGPT), with a note on what Claude Code can't do and whether it is installed. Per task: a `claude:` TASK tag when the user asks for Claude, the approval label (`· Claude Code`), the provider on every card, and a provider pick in Follow up (Retry keeps the task's own).
+- Same rules and evidence: folder checks, worktrees, approval, BLOCKED / NEEDS YOU, changed files and Buddy's review all run unchanged. Claude tasks record no commands (none can run), so a task that asked for tests gets "You asked for tests, but it never ran any".
+- Measured on Linux with Claude Code 2.1.333: a write outside the folder was refused, Bash didn't exist, a write inside worked (`test/fixtures/claude-stream.jsonl`). Details: SPEC "Claude Code as a second agent provider".
 
 ### 3.5 Tests
 
@@ -82,6 +87,7 @@ Remaining gaps: the automatic check reads evidence, not code, so a wrong result 
 | + CI and Windows fixes (PR #5) | 453 | 453 | 0 |
 | + task safety (PR #8) | 475 | 475 | 0 |
 | + review accuracy (PR #6: fixture suite, runner counts, continue unmerged worktree) | 517 | 517 | 0 |
+| + Claude Code provider (PR #7: `test/claude-provider.test.js`, stubbed CLI) | 529 | 529 | 0 |
 
 The five failures before PR #5 were test and path assumptions, fixed by PR #5 (CI and 0.8.0 release):
 
@@ -94,7 +100,7 @@ The five failures before PR #5 were test and path assumptions, fixed by PR #5 (C
 
 After the fix, `node --test` on Linux: **453 tests, 453 pass** (2026-12-01). CI on PR #5: **453/453 on `windows-latest` and `ubuntu-latest`**, and the Windows smoke launch passes (2026-12-01).
 
-Not verified: anything needing Electron, the Windows input helper, a live Codex sign-in or the vault. No interactive desktop check was done on the merged code.
+Not verified: anything needing Electron, the Windows input helper, a live Codex sign-in, a Claude Code run on Windows or the vault. No interactive desktop check was done on the merged code. The Tasks tab with the provider picker was rendered in Chromium with a stubbed `window.buddy` only.
 
 ### 3.6 Task safety and data reliability (PR #8, merged 2026-12-01)
 
@@ -122,14 +128,14 @@ Tests: `test/jsonfile.test.js`, `test/snapshot.test.js`, `test/agent-safety.test
 
 1. **Try the merged build in the Electron app on Windows**: new-install default (Ask once per task), the access help text, adding/switching/removing agent folders, a task that ends blocked or needs-you, Follow up with a note, Retry after removing its folder (should be refused), and a doubtful result being announced as *Needs a check* and sent back.
 2. **Try §3.6 on Windows**: remove a folder while a task runs and while one is queued; run two tasks in one non-git folder (they should take turns); Undo after an agent edits, deletes and creates files, with one file edited by hand afterwards; a folder over 5,000 files ending blocked, then Run without undo; a hand-corrupted `settings.json`.
-3. **Release 0.8.0** once the other open fixes land: follow `docs/RELEASING.md` (draft release, install it on Windows, then Publish). Travis sets up the `release` environment, `RELEASES_TOKEN` and, if available, a signing certificate first.
+3. **Release 0.8.0** now that PRs #5 to #8 are merged: follow `docs/RELEASING.md` (draft release, install it on Windows, then Publish). Travis sets up the `release` environment, `RELEASES_TOKEN` and, if available, a signing certificate first.
 4. **Earlier conflict warnings**: when parallel tasks share a work folder, compare changed-file lists as they arrive and warn on overlap before merge.
 5. **Deeper review automatically for risky tasks**: "review the changes" now judges the diff against the goal on request; consider running it automatically when `reviewTask` says `check` on a large diff, keeping the pattern check as the always-on floor.
-6. **Claude Code CLI as a second agent backend** (see §5). Optional, off by default; ChatGPT stays the default.
+6. **Claude Code on Windows** (built, see §3.4 and §5): run one task with `agentProvider: claude` and check the flags are accepted by the installed CLI, a write outside the folder (also through a junction) is refused, and the card, review and merge work. Optionally let Buddy's check say "Claude Code can't run tests" instead of only "never ran any".
 
-## 5. Claude Code CLI: the simplest second provider
+## 5. Claude Code CLI: the second provider (built 2026-12-01)
 
-Why this one: `AgentManager` already takes a backend object, so a second provider is one new object and a setting, with no change to the queue, worktrees, board or review. Claude Code (`claude`) has a non-interactive mode with streaming JSON events, much like `codex exec --json`.
+Built as planned below, with one decision the plan left open: **file tools only**. Claude Code has no command sandbox on Windows, so instead of trusting `--allowedTools` patterns for shell commands, the backend gets no command or web tools at all. That keeps the "folder only, network off unless allowed" rule without a new sandbox, at the cost of no tests or scripts on Claude tasks. Where the choice lives: both a setting (`agentProvider`) and per task. The original plan, kept for reference:
 
 What a `claudeBackend` needs (flags checked against `claude --help` for version 2.1.333 on 2026-12-01; **re-check on the user's installed version** and measure the sandbox on Windows before shipping):
 
@@ -147,8 +153,10 @@ Open questions for the owner and for measurement:
 
 ## 6. Files
 
+Claude Code provider (PR #7, merged 2026-12-01): `src/claude.js` (new), `src/agents.js`, `src/settings.js`, `src/prompt.js`, `src/actions.js`, `src/main.js`, `src/panel/panel.html`, `src/panel/panel.js`, `src/panel/view.js`, `docs/SPEC.md`, `docs/HANDOFF.md`, `README.md`, tests `test/claude-provider.test.js` (new), `test/fixtures/claude-stream.jsonl` (new), `test/prompt.test.js` (prompt budget +40 characters for the `claude:` tag). When merged on top of PRs #8 and #6, two Claude tests moved to separate folders (PR #8 makes in-place tasks in one folder take turns) and the review-mode prompt line from PR #6 was shortened to stay within budget.
+
 Merged into `main` on 2026-12-01: `README.md`, `docs/SPEC.md`, `docs/HANDOFF.md`, `src/actions.js`, `src/agent-review.js` (new), `src/agents.js`, `src/events.js`, `src/main.js`, `src/overlay/text.js`, `src/panel/panel.css`, `src/panel/panel.html`, `src/panel/panel.js`, `src/panel/view.js`, `src/policy.js` (approval label only), `src/settings.js`, `src/vault.js`, and tests `test/agent-review.test.js` (new), `test/agents.test.js`, `test/followups.test.js` (new), `test/panel.test.js`, `test/settings.test.js`.
 
-CI and release (branch `claude/project-thread-5gb6x7`): `.github/workflows/ci.yml`, `.github/workflows/release.yml` (new), `scripts/smoke-launch.mjs` (new), `CHANGELOG.md` (new), `docs/RELEASING.md` (new), `package.json`, `package-lock.json`, `README.md`, `src/worktree.js`, `test/worktree.test.js`, `test/agents.test.js`.
+CI and release (PR #5, merged 2026-12-01): `.github/workflows/ci.yml`, `.github/workflows/release.yml` (new), `scripts/smoke-launch.mjs` (new), `CHANGELOG.md` (new), `docs/RELEASING.md` (new), `package.json`, `package-lock.json`, `README.md`, `src/worktree.js`, `test/worktree.test.js`, `test/agents.test.js`.
 
 Key files for the next agent: `src/policy.js`, `src/settings.js`, `src/agents.js`, `src/agent-review.js`, `src/worktree.js`, `src/main.js` (agent wiring: `startAgent`, `settleAgent`, `showResultCard`, `offerFollowUp`, `offerReviewFollowUp`), `src/panel/panel.js` and `view.js`.

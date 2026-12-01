@@ -1,8 +1,9 @@
-// Codex agents: real work (code edits, commands, folder research, scripts) runs in a background
-// `codex exec`, sandboxed to the folder the user picked. ChatGPT sign-in only, never an API key.
-// buildExecArgs, agentPrompt, parseEvent and validateAgentFolder are pure and unit tested. The manager talks to
-// a backend object only (codexBackend below), so another CLI (e.g. Claude Code) can be added later with the
-// same shape; only Codex is built.
+// Background agents: real work (code edits, commands, folder research, scripts) runs in a background CLI,
+// confined to the folder the user picked. Two providers, each through the user's own CLI sign-in, never an API key:
+// - codex (default): `codex exec`, sandboxed to the folder, ChatGPT sign-in;
+// - claude (optional): Claude Code `claude -p --restricted`, file tools only, confined to the folder, Claude sign-in.
+// buildExecArgs, buildClaudeArgs, agentPrompt, parseEvent, parseClaudeEvent and validateAgentFolder are pure and unit
+// tested. The manager talks to backend objects only (BACKENDS below); each task records which one ran it.
 const path = require('node:path');
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
@@ -11,6 +12,7 @@ const { EventEmitter } = require('node:events');
 const { findCodex } = require('./codex');
 const { writeJsonAtomic, readJson } = require('./jsonfile');
 const { isTestCommand, testCounts } = require('./agent-review');
+const { findClaude } = require('./claude');
 
 // The measured safe flag set (docs/SPEC.md 7.2/7.6). --ignore-user-config is mandatory: with the user's
 // own config loaded the agent escaped the sandbox through an MCP tool. The prompt goes on stdin ('-').
@@ -45,7 +47,8 @@ function agentEnv(env) {
 }
 
 // context: what earlier attempts of the same task did (followUpSpec), so a follow-up or rerun picks up from there.
-function agentPrompt(title, instructions, folder, context = '') {
+// commands: false for a provider that can only read and edit files (Claude Code here): it says what to run instead.
+function agentPrompt(title, instructions, folder, context = '', { commands = true } = {}) {
   return [
     `Task: ${title}`,
     '',
@@ -54,7 +57,9 @@ function agentPrompt(title, instructions, folder, context = '') {
     ...(context ? ['Earlier attempts of this task (for context; the folder may already hold their changes):', context, ''] : []),
     'Rules:',
     `- Work only inside this folder: ${folder}. Never read, write or delete anything outside it.`,
-    '- When the job is batch work, cleanup or automation, write a script file under the folder (for example scripts/<name>.ps1), run it, and keep it.',
+    commands
+      ? '- When the job is batch work, cleanup or automation, write a script file under the folder (for example scripts/<name>.ps1), run it, and keep it.'
+      : '- You can read and edit files in the folder but cannot run commands, scripts or tests here. Do the file work, then name in your summary the commands the user should run. Never claim tests pass.',
     '- If something is blocked or fails, say so plainly instead of working around the sandbox.',
     '- If a permission, the sandbox or something outside the folder stopped you, start your final message with "BLOCKED:" and the reason.',
     '- If you need a decision or information only the user can give, start your final message with "NEEDS YOU:" and the question.',
@@ -101,15 +106,135 @@ function unwrapShell(cmd) {
 }
 
 // The Codex CLI backend: everything the manager needs to run one task. Another backend is an object with the
-// same shape: id, exe(), args(task), env(env), prompt(task), parseEvent(line).
+// same shape: id, label, exe(), args(task), env(env), prompt(task), parseEvent(line) (one event, a list, or null),
+// and what it can do: network (it honours the network setting) and commands (it can run commands and tests).
 const codexBackend = {
   id: 'codex',
+  label: 'ChatGPT',
+  network: true,
+  commands: true,
   exe: () => findCodex(),
   args: task => buildExecArgs({ folder: task.workdir || task.folder, network: task.network, model: task.model, effort: task.effort }),
   env: agentEnv,
   prompt: task => agentPrompt(task.title, task.instructions, task.workdir || task.folder, task.context),
   parseEvent,
 };
+
+// ---- Claude Code (optional second provider) ----
+// Measured with Claude Code 2.1.333 on 2026-12-01 (Linux; re-measure on Windows): with these flags a Write outside
+// the working folder was refused ("--restricted confines the file tools to the working directory"), Bash did not
+// exist, and a Write inside the folder worked. Claude Code has no OS sandbox for commands on Windows, so this
+// provider gets no command or web tools at all: that is what keeps it inside the folder and off the network.
+//   --restricted: no command tools, ignores the user's/project's settings files and hooks, confines file tools;
+//   --tools / --allowedTools: exactly the file tools; --permission-mode dontAsk: anything else is denied, not asked;
+//   --strict-mcp-config with no --mcp-config: no MCP servers; --disable-slash-commands: no skills;
+//   --no-session-persistence: no transcript kept. The prompt goes on stdin. --model only when a tier picks one.
+const CLAUDE_TOOLS = 'Read,Edit,Write,Glob,Grep';
+function buildClaudeArgs({ model = '' } = {}) {
+  return [
+    '-p', '--output-format', 'stream-json', '--verbose',
+    '--restricted', '--strict-mcp-config', '--no-session-persistence', '--disable-slash-commands',
+    '--permission-mode', 'dontAsk',
+    '--tools', CLAUDE_TOOLS, '--allowedTools', CLAUDE_TOOLS,
+    '--disallowedTools', 'Bash,PowerShell,WebFetch,WebSearch,Task',
+    ...(model ? ['--model', model] : []),
+  ];
+}
+
+// The tier's Claude model: an alias that tracks the newest of its family ('' = the user's plan default).
+const CLAUDE_TIER_MODEL = { quick: 'haiku', standard: '', deep: 'opus' };
+const claudeModel = tier => CLAUDE_TIER_MODEL[tier] ?? '';
+
+// The same allowlist as Codex's, with Claude Code's own config folder instead of Codex's. ANTHROPIC_API_KEY,
+// ANTHROPIC_AUTH_TOKEN, ANTHROPIC_BASE_URL, CLAUDE_CODE_OAUTH_TOKEN and every other variable never reach it,
+// so it signs in only the way the user signed in with `claude` itself. Non-essential traffic (telemetry,
+// auto-update) is switched off for agent runs.
+const CLAUDE_KEEP_ENV = new Set([...KEEP_ENV].filter(k => k !== 'codex_home').concat(['claude_config_dir', 'claude_code_git_bash_path', 'home']));
+function claudeEnv(env) {
+  const out = {};
+  for (const [k, v] of Object.entries(env)) if (CLAUDE_KEEP_ENV.has(k.toLowerCase()) || /^processor_/i.test(k)) out[k] = v;
+  out.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = '1';
+  return out;
+}
+
+const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
+// One line of `claude -p --output-format stream-json --verbose` -> the same events as parseEvent (a list when one
+// line holds several), or null. Text is kept as the summary (the final `result` wins), edits list their files,
+// refused or failed tools show as errors, and the result ends the run as done or failed.
+function parseClaudeEvent(line) {
+  let ev; try { ev = JSON.parse(line); } catch { return null; }
+  if (!ev || typeof ev !== 'object') return null;
+  if (ev.type === 'system' && ev.subtype === 'init') return { kind: 'progress', text: 'started' };
+  const content = Array.isArray(ev.message?.content) ? ev.message.content : [];
+  if (ev.type === 'assistant') {
+    const out = [];
+    for (const c of content) {
+      if (c?.type === 'text' && c.text?.trim()) out.push({ kind: 'message', text: c.text.trim() });
+      else if (c?.type === 'tool_use' && EDIT_TOOLS.has(c.name)) {
+        const f = c.input?.file_path || c.input?.notebook_path;
+        out.push({ kind: 'progress', text: `editing ${clip(f ? path.win32.basename(String(f).replace(/\//g, '\\')) : 'a file', 60)}` });
+      } else if (c?.type === 'tool_use' && c.name) out.push({ kind: 'progress', text: `${String(c.name).toLowerCase()} ${clip(c.input?.pattern || c.input?.file_path || c.input?.path || '', 50)}`.trim() });
+    }
+    return out.length ? out : null;
+  }
+  if (ev.type === 'user') {
+    const out = [];
+    for (const c of content) {
+      if (c?.type !== 'tool_result') continue;
+      const text = typeof c.content === 'string' ? c.content : Array.isArray(c.content) ? c.content.map(x => x?.text || '').join(' ') : '';
+      if (c.is_error) out.push({ kind: 'error', text: clip(text.replace(/<\/?tool_use_error>/g, ''), 200) || 'a tool failed' });
+    }
+    return out.length ? out : null;
+  }
+  if (ev.type === 'result') {
+    // Files: only writes the CLI let through. Denied ones are listed in permission_denials, so they are left out.
+    const denied = Array.isArray(ev.permission_denials) ? ev.permission_denials : [];
+    const out = denied.map(d => ({ kind: 'error', text: clip(`not allowed: ${d?.tool_name || 'a tool'}${d?.tool_input?.file_path ? ` ${d.tool_input.file_path}` : d?.tool_input?.command ? ` ${d.tool_input.command}` : ''}`, 200) }));
+    if (ev.subtype === 'success' && !ev.is_error) {
+      if (typeof ev.result === 'string' && ev.result.trim()) out.push({ kind: 'message', text: ev.result.trim() });
+      out.push({ kind: 'done', usage: ev.usage || null });
+    } else out.push({ kind: 'failed', text: clip((typeof ev.result === 'string' && ev.result) || (Array.isArray(ev.errors) && ev.errors.join(' ')) || ev.subtype || 'the run failed', 200) });
+    return out;
+  }
+  return null;
+}
+
+// Edited files come from the CLI's own record of successful edits: a tool_result for an Edit/Write tool_use that was
+// not an error. parseClaudeEvent is per line, so the backend keeps which tool_use ids were edits until their result.
+function claudeEdits() {
+  const pending = new Map();
+  return line => {
+    const events = [].concat(parseClaudeEvent(line) || []);
+    let ev; try { ev = JSON.parse(line); } catch { return events; }
+    for (const c of Array.isArray(ev?.message?.content) ? ev.message.content : []) {
+      if (ev.type === 'assistant' && c?.type === 'tool_use' && EDIT_TOOLS.has(c.name) && (c.input?.file_path || c.input?.notebook_path)) pending.set(c.id, c.input.file_path || c.input.notebook_path);
+      if (ev.type === 'user' && c?.type === 'tool_result' && pending.has(c.tool_use_id)) {
+        const f = pending.get(c.tool_use_id); pending.delete(c.tool_use_id);
+        if (!c.is_error) events.push({ kind: 'progress', text: 'edited 1 file', files: [f] });
+      }
+    }
+    return events.length ? events : null;
+  };
+}
+
+const claudeBackend = {
+  id: 'claude',
+  label: 'Claude Code',
+  network: false, // no web or command tools: the network setting can't widen it
+  commands: false,
+  exe: () => findClaude(),
+  args: task => buildClaudeArgs({ model: task.model }),
+  env: claudeEnv,
+  prompt: task => agentPrompt(task.title, task.instructions, task.workdir || task.folder, task.context, { commands: false }),
+  parseEvent: parseClaudeEvent,
+  // A parser with memory for one run (edited files arrive as a tool_use, then its result).
+  parser: claudeEdits,
+};
+
+// The providers a task may run on, by id. ChatGPT (codex) is the default everywhere.
+const BACKENDS = { codex: codexBackend, claude: claudeBackend };
+const PROVIDERS = Object.keys(BACKENDS);
+const providerLabel = id => BACKENDS[id]?.label || String(id || '');
 
 // A changed path as a name relative to the task's folder (absolute paths inside it, or already relative).
 function relName(folder, p) {
@@ -272,11 +397,13 @@ function attemptContext(chain, max = 3) {
 //     worktree and branch, so it builds on the unmerged work without the user merging or discarding it first, and
 //     never touches their checkout. (Once it starts, the earlier attempt is resolved 'continued' and the decision
 //     moves to the new one.) A task already continued is refused: follow up on its newer attempt.
+//   - the provider stays the earlier attempt's unless the user picks another (opts.provider, one of PROVIDERS); a
+//     provider without network (Claude Code) never gets it, whatever was asked.
 // note: the user's added scope, the answer to a NEEDS YOU, or how they resolved a blocker. Empty = a plain rerun.
 // review: Buddy's own list of what the earlier attempt left missing (src/agent-review.js reviewNote), sent along.
 // noUndo: run in place without an undo copy (only after a task was blocked because its folder is too big to copy);
 // always asked, at every access level, and never passed on to a later attempt.
-function followUpSpec(parent, chain, { note = '', network = false, review = '', noUndo = false } = {}, current = {}) {
+function followUpSpec(parent, chain, { note = '', network = false, review = '', noUndo = false, provider = '' } = {}, current = {}) {
   if (!parent) return { error: 'no such task' };
   if (!ENDED.includes(parent.status)) return { error: 'that task is still running' };
   if (!parent.instructions) return { error: 'nothing to retry' };
@@ -286,14 +413,18 @@ function followUpSpec(parent, chain, { note = '', network = false, review = '', 
   if (!current.folder || norm(current.folder) !== norm(parent.folder)) return { error: "Buddy's agent folder changed since this task ran: choose that folder again to follow up" };
   const why = current.folderProblem ? current.folderProblem(parent.folder) : null;
   if (why) return { error: `agent folder: ${why}` };
-  const widen = !!network && !parent.network;
+  if (provider && !BACKENDS[provider]) return { error: 'unknown provider' };
+  const backend = provider || (BACKENDS[parent.backend] ? parent.backend : 'codex'), canNet = BACKENDS[backend].network !== false;
+  const widen = canNet && !!network && !parent.network;
   if (widen && !current.network) return { error: 'network access is off in Settings' };
   note = clip(note, 2000);
   review = String(review || '').trim().slice(0, 3000);
   const instructions = [parent.instructions, note ? `Follow-up from the user: ${note}` : '', review].filter(Boolean).join('\n\n');
   return {
     kind: 'task', title: parent.title, instructions, context: attemptContext(chain), folder: parent.folder,
-    network: (!!parent.network || widen) && !!current.network, tier: parent.tier, model: parent.model, effort: parent.effort,
+    network: canNet && (!!parent.network || widen) && !!current.network, tier: parent.tier, provider: backend,
+    // A new provider can't run the old one's model name: the tier picks again (main.js mapAction).
+    ...(backend === (parent.backend || 'codex') ? { model: parent.model, effort: parent.effort } : { model: '', effort: '', repick: true }),
     parentId: parent.id, origin: note || review ? 'followup' : 'rerun', note: note || (review ? "fix the gaps in Buddy's review" : ''),
     ...carry,
     ...(widen ? { risky: true, why: 'asks for network access the earlier attempt did not have' } : {}),
@@ -329,16 +460,17 @@ const MAX_FILES = 50;
 // Runs at most maxRunning agents at once and queues the rest. Emits 'update' with a task's public view
 // on every change and 'line' (task, raw stdout line) for logging. Keeps the last `keep` tasks; with `file`
 // they persist there (a task still queued or running when Buddy closed is loaded as cancelled).
-// Everything about the CLI comes from `backend`; `exe` overrides backend.exe() (tests).
+// Everything about the CLI comes from the task's backend: `backend` is the default one, `backends` every one a task
+// may name (BACKENDS plus the default). `exe(backend)` overrides backend.exe() (tests).
 // canRun(task) -> null | why: asked before every task starts and by recheck(), so a task never runs (or keeps
 // running) in a folder the user no longer allows. undo: { take(task) -> Promise<snapshot>, settle(task), drop(snapshot) }
 // (main wires src/snapshot.js): a task without a worktree is copied before it starts and recorded when it ends.
 // Tasks without a worktree never run at the same time in overlapping folders, and never while the folder is
 // locked (lock(): an undo or merge in progress); worktree tasks run in parallel as before.
 class AgentManager extends EventEmitter {
-  constructor({ backend = codexBackend, maxRunning = 2, timeoutMs = 15 * 60_000, keep = 20, file = null, log = () => {}, exe = () => backend.exe(), spawnFn = spawn, kill = killTree, canRun = () => null, undo = null } = {}) {
+  constructor({ backend = codexBackend, backends = BACKENDS, maxRunning = 2, timeoutMs = 15 * 60_000, keep = 20, file = null, log = () => {}, exe = b => b.exe(), spawnFn = spawn, kill = killTree, canRun = () => null, undo = null } = {}) {
     super();
-    Object.assign(this, { backend, maxRunning, timeoutMs, keep, file, log, exe, spawnFn, kill, canRun, undo });
+    Object.assign(this, { backend, backends: { ...backends, [backend.id]: backend }, maxRunning, timeoutMs, keep, file, log, exe, spawnFn, kill, canRun, undo });
     this.locks = [];
     this.tasks = file ? loadTasks(file, log) : []; this.seq = 0;
     for (const t of this.tasks) this.seq = Math.max(this.seq, Number(String(t.id).slice(1)) || 0);
@@ -362,15 +494,19 @@ class AgentManager extends EventEmitter {
   // nextId(): the id start() will give, so the caller can make the task's worktree first.
   nextId() { return `a${this.seq + 1}`; }
   // parentId/origin/note/context: a follow-up or rerun (followUpSpec); it joins the parent's history chain.
-  start({ title, instructions, folder, network = false, tier = 'standard', model = '', effort = '', worktree = null, parentId = '', origin = '', note = '', context = '', followUpOf = '', noUndo = false }) {
+  // backend: the provider id ('' = the default). A provider without network (backend.network false) never gets it.
+  start({ title, instructions, folder, network = false, tier = 'standard', model = '', effort = '', worktree = null, parentId = '', origin = '', note = '', context = '', followUpOf = '', backend = '', noUndo = false }) {
+    const b = backend ? this.backends[backend] : this.backend;
+    if (!b) throw new Error(`unknown agent provider: ${backend}`);
+    network = !!network && b.network !== false;
     const parent = parentId ? this.tasks.find(x => x.id === parentId) : null;
     const id = `a${++this.seq}`;
-    const t = { id, title: clip(title, 80) || 'task', instructions, folder, worktree, workdir: worktree?.workdir || '', resolved: '', review: null, followUpOf: followUpOf || parentId || '', commands: [], network: !!network, tier, model: model || '', effort: effort || '', backend: this.backend.id, status: 'queued', startedAt: null, endedAt: null, last: 'queued', summary: '', child: null, timer: null, completed: false, fileSet: new Set(), files: [], filesChanged: 0,
+    const t = { id, title: clip(title, 80) || 'task', instructions, folder, worktree, workdir: worktree?.workdir || '', resolved: '', review: null, followUpOf: followUpOf || parentId || '', commands: [], network: !!network, tier, model: model || '', effort: effort || '', backend: b.id, status: 'queued', startedAt: null, endedAt: null, last: 'queued', summary: '', child: null, timer: null, completed: false, fileSet: new Set(), files: [], filesChanged: 0,
       parentId: parentId || '', rootId: parent ? parent.rootId : parentId || id, attempt: parent ? parent.attempt + 1 : parentId ? 2 : 1, origin: parentId ? origin || 'rerun' : 'new', note: note || '', blocker: '', context: context || '', snapshot: null, noUndo: !!noUndo };
     this.tasks.push(t);
     const done = this.tasks.filter(x => !LIVE.includes(x.status));
     while (this.tasks.length > this.keep && done.length) this.tasks.splice(this.tasks.indexOf(done.shift()), 1);
-    this.log(`agent ${t.id} queued: ${t.title}${parentId ? ` (${t.origin} of ${parentId}, attempt ${t.attempt})` : ''} in ${folder}${worktree ? ` (worktree ${worktree.branch})` : ''}${network ? ' (network on)' : ''} [${tier}${model ? ` ${model} ${effort}` : ', plan default model'}]`);
+    this.log(`agent ${t.id} queued on ${b.id}: ${t.title}${parentId ? ` (${t.origin} of ${parentId}, attempt ${t.attempt})` : ''} in ${folder}${worktree ? ` (worktree ${worktree.branch})` : ''}${network ? ' (network on)' : ''} [${tier}${model ? ` ${model} ${effort}` : ', plan default model'}]`);
     this._emit(t);
     this._save();
     this._pump();
@@ -487,9 +623,10 @@ class AgentManager extends EventEmitter {
   }
 
   _spawn(t) {
+    const b = this.backends[t.backend] || this.backend;
     let exe;
-    try { exe = this.exe(); } catch (err) { return this._finish(t, 'failed', err.message); }
-    const b = this.backend;
+    try { exe = this.exe(b); } catch (err) { return this._finish(t, 'failed', err.message); }
+    const parse = b.parser ? b.parser() : b.parseEvent;
     const child = t.child = this.spawnFn(exe, b.args(t), { cwd: t.workdir || t.folder, env: b.env(process.env), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     this.log(`agent ${t.id} running pid=${child.pid}`);
     this._emit(t);
@@ -501,15 +638,16 @@ class AgentManager extends EventEmitter {
     createInterface({ input: child.stdout }).on('line', line => {
       if (t.child !== child) return;
       this.emit('line', view(t), line);
-      const ev = b.parseEvent(line);
-      if (!ev) return;
-      if (ev.files) { for (const f of ev.files) t.fileSet.add(relName(t.workdir || t.folder, f)); t.filesChanged = t.fileSet.size; t.files = [...t.fileSet].slice(0, MAX_FILES); }
-      if (ev.kind === 'command') { t.commands.push({ command: ev.command, exit: ev.exit, ...(ev.tests ? { tests: ev.tests } : {}) }); if (t.commands.length > MAX_COMMANDS) t.commands.shift(); return; }
-      if (ev.kind === 'message') { t.summary = ev.text; t.last = clip(ev.text, 120); }
-      else if (ev.kind === 'progress' || ev.kind === 'error') t.last = ev.kind === 'error' ? `error: ${ev.text}` : ev.text;
-      else if (ev.kind === 'done') { t.completed = true; if (ev.usage) this.log(`agent ${t.id} usage: ${JSON.stringify(ev.usage)}`); }
-      else if (ev.kind === 'failed') { t.failed = ev.text; t.last = ev.text; } // the card's status already says Failed
-      this._emit(t);
+      const events = [].concat(parse(line) || []);
+      for (const ev of events) {
+        if (ev.files) { for (const f of ev.files) t.fileSet.add(relName(t.workdir || t.folder, f)); t.filesChanged = t.fileSet.size; t.files = [...t.fileSet].slice(0, MAX_FILES); }
+        if (ev.kind === 'command') { t.commands.push({ command: ev.command, exit: ev.exit, ...(ev.tests ? { tests: ev.tests } : {}) }); if (t.commands.length > MAX_COMMANDS) t.commands.shift(); continue; }
+        if (ev.kind === 'message') { t.summary = ev.text; t.last = clip(ev.text, 120); }
+        else if (ev.kind === 'progress' || ev.kind === 'error') t.last = ev.kind === 'error' ? `error: ${ev.text}` : ev.text;
+        else if (ev.kind === 'done') { t.completed = true; if (ev.usage) this.log(`agent ${t.id} usage: ${JSON.stringify(ev.usage)}`); }
+        else if (ev.kind === 'failed') { t.failed = ev.text; t.last = ev.text; } // the card's status already says Failed
+      }
+      if (events.length) this._emit(t);
     });
     child.on('error', err => { if (t.child === child) this._finish(t, 'failed', err.message); });
     child.on('exit', code => {
@@ -562,7 +700,7 @@ function loadTasks(file, log = () => {}) {
     o.commands = Array.isArray(o.commands) ? o.commands.filter(c => c && typeof c.command === 'string').slice(-MAX_COMMANDS)
       .map(c => ({ command: c.command, exit: typeof c.exit === 'number' ? c.exit : null, ...(c.tests && Number.isFinite(c.tests.total) && Number.isFinite(c.tests.failed) ? { tests: { total: c.tests.total, failed: c.tests.failed } } : {}) })) : [];
     o.review = o.review && typeof o.review === 'object' && Array.isArray(o.review.gaps) ? o.review : null; o.followUpOf ||= '';
-    o.backend ||= 'codex'; o.summary ||= ''; o.last ||= ''; o.tier ||= 'standard'; o.model ||= ''; o.effort ||= '';
+    o.backend = typeof o.backend === 'string' && o.backend ? o.backend : 'codex'; o.summary ||= ''; o.last ||= ''; o.tier ||= 'standard'; o.model ||= ''; o.effort ||= '';
     // Tasks saved before linked history: each is its own first attempt.
     o.parentId ||= ''; o.rootId ||= o.id; o.attempt = Number(o.attempt) || 1; o.origin ||= 'new'; o.note ||= ''; o.blocker ||= ''; o.context ||= ''; o.network = !!o.network;
     o.snapshot = o.snapshot && typeof o.snapshot === 'object' && (typeof o.snapshot.dir === 'string' || typeof o.snapshot.skipped === 'string') ? o.snapshot : null; o.noUndo = !!o.noUndo;
@@ -577,4 +715,5 @@ function killTree(pid, log) {
   k.on('error', err => log(`taskkill failed: ${err.message}`));
 }
 
-module.exports = { overlaps, LIVE, ENDED, WAITING, endMarker, attemptContext, followUpSpec, buildExecArgs, agentEnv, agentPrompt, parseEvent, unwrapShell, validateAgentFolder, allowedAgentFolder, firstSentences, relName, reviewIntent, agentIntent, statusSpeech, gitDiff, reviewText, codexBackend, AgentManager };
+module.exports = { overlaps, LIVE, ENDED, WAITING, endMarker, attemptContext, followUpSpec, buildExecArgs, agentEnv, agentPrompt, parseEvent, unwrapShell, validateAgentFolder, allowedAgentFolder, firstSentences, relName, reviewIntent, agentIntent, statusSpeech, gitDiff, reviewText, codexBackend,
+  buildClaudeArgs, claudeEnv, parseClaudeEvent, claudeEdits, claudeModel, claudeBackend, BACKENDS, PROVIDERS, providerLabel, AgentManager };
