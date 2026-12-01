@@ -83,7 +83,7 @@ Those five were test and path assumptions, fixed on branch `claude/project-threa
 |---|---|---|
 | `agents.test.js`: AgentManager passes only an allowlisted environment | Asserts a `SystemRoot` key, which only exists on Windows | The test sets `SystemRoot` when the OS has none; the allowlist check is unchanged |
 | `worktree.test.js`: prepareWorktree, 2× mergeWorktree, removeWorktree | `prepareWorktree` ran `path.win32.normalize` on the repo path, turning `/tmp/...` into `\\tmp\\...` | `path.normalize` (identical on Windows) |
-| (same tests, then) | Outside Windows the `node_modules` link is a symlink, which the `node_modules/` ignore rule doesn't cover: it counted as a change and `mergeWorktree` committed it into the user's repo | `worktreeChanges` and `mergeWorktree`'s `git add` exclude the top-level `node_modules` by pathspec; a new assertion checks the merge commit holds no `node_modules` |
+| (same tests, then) | Outside Windows the `node_modules` link is a symlink, which the `node_modules/` ignore rule doesn't cover: it counted as a change and `mergeWorktree` committed it into the user's repo | `worktreeChanges` skips the `node_modules` link and `mergeWorktree` unstages it before committing (an exclude pathspec broke `git add` on Windows, where the junction is ignored); a new assertion checks the merge commit holds no `node_modules` |
 
 After the fix, `node --test` on Linux: **453 tests, 453 pass** (2026-12-01). CI runs the same suite on `windows-latest` and `ubuntu-latest`; see the PR's checks for the first Windows result.
 

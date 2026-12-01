@@ -32,7 +32,8 @@ test('prepareWorktree: a new branch and worktree, the same subfolder, node_modul
   try {
     const wt = await prepareWorktree({ folder: path.join(r.repo, 'app'), id: 'a1', root: r.root, git, now: 1 });
     assert.strictEqual(wt.branch, 'buddy/a1-1');
-    assert.strictEqual(path.resolve(wt.repo).toLowerCase(), path.resolve(r.repo).toLowerCase());
+    const real = p => fs.realpathSync.native(p).toLowerCase(); // Windows %TEMP% can be an 8.3 short path
+    assert.strictEqual(real(wt.repo), real(r.repo));
     assert.strictEqual(wt.workdir, path.join(wt.worktree, 'app'));
     assert.strictEqual(fs.readFileSync(path.join(wt.workdir, 'main.txt'), 'utf8'), 'one\n');
     assert.ok(fs.existsSync(path.join(wt.worktree, 'node_modules', 'dep', 'index.js')), 'node_modules reachable');

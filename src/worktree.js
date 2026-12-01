@@ -41,14 +41,17 @@ async function linkNodeModules({ repo, worktree, git, log }) {
   } catch { log('worktree: node_modules not linked'); }
 }
 
-// Pathspec that leaves out the node_modules link. A folder rule like 'node_modules/' ignores a Windows junction
-// only on some git builds, and never a POSIX symlink, so status and add name it explicitly: the link is never
-// counted as the agent's change and never committed into the user's repo.
-const NOT_LINK = ['--', '.', ':(top,exclude)node_modules'];
+// The node_modules link is never the agent's change. A folder rule like 'node_modules/' ignores a Windows
+// junction but never a POSIX symlink (git sees a file), so it is left out of the count by name and unstaged before
+// the commit; it is never committed into the user's repo. (An exclude pathspec can't do this: git add fails when a
+// pathspec names an ignored path, as the junction is on Windows.)
+const LINK = 'node_modules';
+const isLink = p => { try { return fs.lstatSync(p).isSymbolicLink(); } catch { return false; } };
+const isLinkLine = l => /^\?\? "?node_modules\/?"?$/.test(l);
 
 // How many paths the agent changed in its worktree (tracked and new), or 0 when the worktree is gone.
 async function worktreeChanges(wt, git) {
-  try { return (await git(['-C', wt.worktree, 'status', '--porcelain', ...NOT_LINK])).split('\n').filter(Boolean).length; } catch { return 0; }
+  try { return (await git(['-C', wt.worktree, 'status', '--porcelain'])).split('\n').filter(l => l && !isLinkLine(l)).length; } catch { return 0; }
 }
 
 // Removes the worktree and its branch. The node_modules junction goes first (unlinking a junction never follows
@@ -71,7 +74,8 @@ async function mergeWorktree(wt, title, git) {
   if (!files) return { error: 'nothing' };
   try {
     if ((await at(wt.repo, 'status', '--porcelain', '--untracked-files=no')).trim()) return { error: 'dirty' };
-    await at(wt.worktree, 'add', '-A', ...NOT_LINK);
+    await at(wt.worktree, 'add', '-A');
+    if (isLink(path.join(wt.worktree, LINK))) await at(wt.worktree, 'rm', '-r', '--cached', '-q', '--ignore-unmatch', '--', LINK);
     await at(wt.worktree, 'commit', '-q', '--no-verify', '-m', `Buddy agent: ${title}`);
   } catch (err) { return { error: 'failed', detail: String(err.message || err).split('\n')[0] }; }
   try { await at(wt.repo, 'merge', '--no-ff', '--no-edit', '-m', `Merge Buddy agent: ${title}`, wt.branch); }
