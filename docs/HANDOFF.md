@@ -1,0 +1,120 @@
+# Cursor Buddy: verified handoff
+
+Updated 2026-12-01 after merging four pieces of work into `main`: permissions (PR #3), follow-ups and linked reruns (PR #1), Buddy's evidence-based review of agent results (PR #4), and this handoff (PR #2). The first version was written against `9f68eac`; §3 now describes the merged `main`. Everything under "Verified current state" was read in the source or run with `node --test` on Linux. **Nothing here has been tried in the running Electron app on Windows.**
+
+Read `docs/SPEC.md` (binding owner decisions, especially §7.6, §8.2 and §8.7, and the 2026-12-01 sections on allowed folders, follow-ups and Buddy's check) and `README.md` before changing code.
+
+## 1. Product vision
+
+Cursor Buddy should be the user's dependable, user-controlled sidekick across development and everyday work, not just a launcher for agents. It helps the user make progress, coordinates delegated work, remembers task context, and advocates for the user when a result is incomplete or unsupported.
+
+Principles a change must keep:
+
+1. **The user decides what Buddy may touch.** Access is explained in plain words, defaults are safe, and nothing silently broadens it.
+2. **Consequential actions always ask**: sending or publishing, deleting, purchasing, security or permission changes, discarding unsaved work. Buddy never handles passwords, payment details or other secrets.
+3. **Work is resumable.** A finished, failed or blocked task can take a follow-up, more scope or a rerun after a blocker is fixed, with its history kept and linked. A rerun never silently inherits broader permissions.
+4. **Delegation is visible.** A queue shows each task's lifecycle: queued, running, awaiting the user, blocked, completed, failed. Independent tasks run in parallel without conflicting edits.
+5. **Buddy is a reviewer, not a relay.** It compares an agent's result with the original goal and the evidence (diff, tests, files) and pushes back on gaps. It never reports success on an agent's word alone.
+6. **Providers are transparent.** ChatGPT (Codex) stays. A second provider is optional, clearly labelled, and chosen by the user.
+
+## 2. Earlier claims that are not in the repository
+
+Earlier conversations reported "permission validation and settings clarification" (82 tests), "task follow-up and rerun history" (87 tests) and a 181-test run, plus a handoff file being updated. On `9f68eac`:
+
+- No commit, branch or PR adds permission validation beyond what is described below, and there is no follow-up or rerun-history code. Those test counts do not match any state of this repository (the suite has 423 tests).
+- No handoff file existed in either repository before this one. Earlier handoffs live in the user's Obsidian vault (`02-Shared Work/Handoffs/`), which a cloud session cannot reach.
+
+Treat those reports as work that was never pushed, or that happened in another checkout. If the user has that work locally, it should be pushed and compared with this document before anything is rebuilt.
+
+## 3. Verified current state (merged `main`, 2026-12-01)
+
+### 3.1 Access levels and approval (`src/policy.js`, `src/settings.js`, `src/main.js`, `src/panel/view.js`)
+
+- Four levels: `look` (Look only), `ask` (Ask every action), `plan` (Ask once per task), `auto` (Autopilot). **The default for a new install is now `plan`** (`settings.js` `DEFAULTS.access`). A level the user already saved, Autopilot included, is kept.
+- `decide()` returns `block | ask | run-shown | run`. Look only blocks everything. A risky action returns `ask` at every level, including Autopilot. `src/policy.js` was not changed by this work.
+- Risk comes from the model's `!` flag or the local `riskOf()` (consequence words on step labels, damaging typed commands, risky keys; agent tasks judged by title and full instructions).
+- Raising to Autopilot by voice needs a confirmation; lowering applies at once. Switching to Look only cancels queued agent tasks.
+- Secrets: `typeRefusal()` refuses typing into password fields and credential-looking text when the field can't be checked.
+- The panel explains each level in plain words (`ACCESS_HELP` in `src/panel/view.js`) and states what always asks (`ACCESS_ALWAYS`: sending, deleting, paying, installing, security changes and discarding work, and never typing into password fields).
+
+Remaining gaps: the risk check is still a keyword heuristic plus the model's flag; no per-app or per-site allow/deny list.
+
+### 3.2 Agent folders and capabilities (`src/agents.js`, `src/settings.js`, `src/main.js`)
+
+- `agentFolders`: up to 10 folders the user added (deduplicated case-insensitively); `agentFolder` is the one new tasks use and is always in the list. Panel → Tasks adds (`agents:pick-folder`), switches (`agents:use-folder`) and removes (`agents:remove-folder`); `settings:set` cannot change folder keys.
+- `allowedAgentFolder()` = in the list **and** `validateAgentFolder()` (refuses relative paths, drives, home, Windows, Program Files, Buddy's data, the vault, Codex home, and checks junction/symlink targets). `startAgent` runs it at every start, so retries and follow-ups can't run in a removed folder.
+- `agentNetwork` defaults to `false`; a task's network is `task.network && current setting`.
+- Codex flags (`buildExecArgs`), the environment allowlist (`agentEnv`) and per-task git worktrees are unchanged from `9f68eac`.
+
+Known gap: a task already approved and queued in `AgentManager` for a free slot is not rechecked if its folder is removed meanwhile.
+
+### 3.3 Tasks, queue, follow-ups and review (`AgentManager` in `src/agents.js`, `src/agent-review.js`)
+
+- Statuses: live `queued`, `running`; ended `done`, `failed`, `blocked`, `needs-you`, `cancelled`. The agent prompt asks for a final message opening with `BLOCKED:` or `NEEDS YOU:`; `endMarker` turns that into the state and keeps the reason as `blocker`. Codex `exec` can't pause, so needs-you is an ended state that waits for a follow-up. Up to `agentMaxRunning` (1 to 3, default 2) run in parallel, each in its own worktree; the rest queue.
+- **Linked history.** Each task has `rootId`, `parentId`, `attempt`, `origin` (`new` | `rerun` | `followup`), `note`, and `followUpOf` (= `parentId`). `chain(id)` lists the attempts; a new attempt's prompt carries `attemptContext` (the newest three attempts' outcomes, blockers, summaries and files). All persist in `agents.json`.
+- **Retry, Follow up and Send back all go through `followUpSpec`.** It refuses while the task is live, while its worktree waits for merge or discard, when the active agent folder isn't the task's folder, or when that folder now fails `allowedAgentFolder`. Network is `parent.network && setting`; a follow-up that asks for network the earlier attempt lacked needs the setting on and is marked risky, so every level asks. **No retry or follow-up gains broader access than the user grants now.**
+- **Buddy's check** (`reviewTask`, pattern-based, no model turn) runs on every done or failed task, using the summary, recorded commands with exit codes, changed files and git's real change count. Verdict `ok`, `check` (a claim without evidence: changes or passing tests claimed but not shown, a failing last command, network needed but off, a named file never touched) or `incomplete` (failed, or the summary admits missing work). A doubtful result is never announced as plain success: Buddy speaks the first gap, the result card reads *Needs a check* / *Not finished*, and "follow up" (voice) or **Send back** (Tasks tab) offers a follow-up whose instructions add the gaps and a demand for verified evidence (`reviewNote`).
+- Panel → Tasks: Blocked / Needs you sorted under running, attempt numbers, "Buddy's check" gap list, and Cancel, Open folder, View summary, Merge, Discard, Retry / Run again, Follow up (note plus opt-in network), Send back.
+
+How the follow-up and review branches were combined (merge commit on `main`): both had built a "follow up" path. The review's follow-up now calls the same `offerFollowUp` → `followUpSpec` path as the user's Follow up, so it gets linked history and the permission rechecks. The panel "busy" check moved from `offerFollowUp` into the panel IPC handlers so the voice "follow up" (which runs inside its own turn) still works.
+
+Remaining gaps: the review reads evidence, not code, so a wrong result that looks complete can pass ("review the changes" is still the deeper model check); a follow-up can't continue inside the parent's unmerged worktree; overlapping edits between parallel tasks are only caught at merge time.
+
+### 3.4 Providers (`src/codex.js`, `src/brains.js`, `src/agents.js`)
+
+- The voice brain is `codex app-server` signed in with ChatGPT. Owner rule (SPEC intro and §3 non-goals): **ChatGPT sign-in only, never an OpenAI API key.**
+- `brains.js` picks talk, think and agent-tier models from the plan's own model list, with fallbacks.
+- Agents go through a `backend` object `{ id, exe(), args(task), env(env), prompt(task), parseEvent(line) }`. Only `codexBackend` exists. `test/agents.test.js` already runs the manager on a fake backend, and each task records `backend`.
+
+### 3.5 Tests
+
+`node --test` on Linux (Node 22, no `npm install`), after each merge into `main` on 2026-12-01:
+
+| State | Tests | Pass | Fail |
+|---|---|---|---|
+| `main` before (`9f68eac`) | 423 | 418 | 5 |
+| + permissions | 430 | 425 | 5 |
+| + follow-ups | 442 | 437 | 5 |
+| + review (with 2 new tests for the combined follow-up path) | 453 | 448 | 5 |
+
+The same five fail every time, all Windows assumptions (**confirm on Windows**):
+
+| Test | Likely cause |
+|---|---|
+| `agents.test.js`: AgentManager passes only an allowlisted environment | Asserts a `SystemRoot` key, which only exists on Windows |
+| `worktree.test.js`: prepareWorktree, 2× mergeWorktree, removeWorktree | `prepareWorktree` runs `path.win32.normalize` on the repo path, which breaks `/tmp/...` on Linux |
+
+Not verified: anything needing Electron, the Windows input helper, a live Codex sign-in or the vault. No interactive desktop check was done on the merged code.
+
+## 4. Next steps, in order
+
+1. **Try the merged build in the Electron app on Windows**: new-install default (Ask once per task), the access help text, adding/switching/removing agent folders, a task that ends blocked or needs-you, Follow up with a note, Retry after removing its folder (should be refused), and a doubtful result being announced as *Needs a check* and sent back.
+2. **Run `npm test` on Windows** and fix or platform-gate the five Linux failures so the suite is green everywhere.
+3. **Recheck queued tasks when a folder is removed** (the known gap in §3.2).
+4. **Earlier conflict warnings**: when parallel tasks share a work folder, compare changed-file lists as they arrive and warn on overlap before merge.
+5. **Deeper review on demand or for risky tasks**: optionally follow `reviewTask` with one model turn over the diff and goal, keeping the pattern check as the always-on floor.
+6. **Claude Code CLI as a second agent backend** (see §5). Optional, off by default; ChatGPT stays the default.
+
+## 5. Claude Code CLI: the simplest second provider
+
+Why this one: `AgentManager` already takes a backend object, so a second provider is one new object and a setting, with no change to the queue, worktrees, board or review. Claude Code (`claude`) has a non-interactive mode with streaming JSON events, much like `codex exec --json`.
+
+What a `claudeBackend` needs (flags checked against `claude --help` for version 2.1.333 on 2026-12-01; **re-check on the user's installed version** and measure the sandbox on Windows before shipping):
+
+- `exe`: find `claude` on PATH, like `findCodex`.
+- `args(task)`: `-p` (print mode) with `--output-format stream-json`, `--model` from the tier, `--permission-mode` and `--allowedTools` / `--disallowedTools` to limit it to file edits and commands in the folder, `--strict-mcp-config` with no MCP config, `--setting-sources` limited so the user's own settings and hooks don't load (the same lesson as Codex's `--ignore-user-config`), `--no-session-persistence`. Run with `cwd` set to the worktree, and don't pass `--add-dir`.
+- `env`: reuse the allowlist idea. Do **not** pass `ANTHROPIC_API_KEY` or other keys; use the user's Claude subscription sign-in, matching the owner's "sign-in, never an API key" rule. Confirm with the owner that the rule extends to this provider.
+- `parseEvent(line)`: map stream-json events to the manager's `progress | message | error | done | failed`, and collect edited file paths from tool-use events for the board.
+- `prompt(task)`: reuse `agentPrompt`.
+
+Open questions for the owner and for measurement:
+
+- Claude Code's sandboxing differs from Codex's `workspace-write`. Folder confinement must be measured on Windows (write outside the folder, delete outside it, network off) before it is offered, the same way SPEC §7.2 measured Codex. If it can't be confined as strictly, say so in the UI and keep it off by default.
+- Where the choice lives: a setting `agentBackend: 'codex' | 'claude'` (default `codex`) shown on each board card, or a per-task choice. Either way the card must show which provider ran.
+- Voice and vision stay on Codex. A second voice brain is a much larger change and isn't proposed here.
+
+## 6. Files
+
+Merged into `main` on 2026-12-01: `README.md`, `docs/SPEC.md`, `docs/HANDOFF.md`, `src/actions.js`, `src/agent-review.js` (new), `src/agents.js`, `src/events.js`, `src/main.js`, `src/overlay/text.js`, `src/panel/panel.css`, `src/panel/panel.html`, `src/panel/panel.js`, `src/panel/view.js`, `src/policy.js` (approval label only), `src/settings.js`, `src/vault.js`, and tests `test/agent-review.test.js` (new), `test/agents.test.js`, `test/followups.test.js` (new), `test/panel.test.js`, `test/settings.test.js`.
+
+Key files for the next agent: `src/policy.js`, `src/settings.js`, `src/agents.js`, `src/agent-review.js`, `src/worktree.js`, `src/main.js` (agent wiring: `startAgent`, `settleAgent`, `showResultCard`, `offerFollowUp`, `offerReviewFollowUp`), `src/panel/panel.js` and `view.js`.
