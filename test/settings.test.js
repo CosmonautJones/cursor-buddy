@@ -3,7 +3,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { createStore, createHistory, snapshotHistory, DEFAULTS } = require('../src/settings');
+const { createStore, createHistory, snapshotHistory, DEFAULTS, MAX_AGENT_FOLDERS } = require('../src/settings');
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'buddy-'));
 const read = (dir, f) => JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
@@ -14,7 +14,7 @@ test('defaults when no file, and new keys are written to disk', () => {
   assert.deepStrictEqual(s.get(), DEFAULTS);
   assert.strictEqual(read(dir, 'settings.json').hotkey, 'ctrl-alt');
   assert.strictEqual(DEFAULTS.onboardingDone, false);
-  assert.strictEqual(DEFAULTS.access, 'auto'); // Buddy just acts; risky steps still ask
+  assert.strictEqual(DEFAULTS.access, 'plan'); // a first run shows the plan before acting; risky steps still ask
   assert.strictEqual(DEFAULTS.mode, 'buddy'); // lessons start only on 'teach me...' unless in learner mode
   assert.ok(!('actions' in DEFAULTS) && !('teachMode' in DEFAULTS));
 });
@@ -23,7 +23,7 @@ test('access and mode are validated', () => {
   const { normalize } = createStore(tmp());
   for (const access of ['look', 'ask', 'plan', 'auto']) assert.strictEqual(normalize({ access }).access, access);
   for (const mode of ['buddy', 'learner', 'dev', 'focus']) assert.strictEqual(normalize({ mode }).mode, mode);
-  assert.strictEqual(normalize({ access: 'root' }).access, 'auto');
+  assert.strictEqual(normalize({ access: 'root' }).access, 'plan'); // unknown falls back to the safe default
   assert.strictEqual(normalize({ mode: 7 }).mode, 'buddy');
 });
 
@@ -36,7 +36,7 @@ test('buddyStyle: cursor by default, ascii allowed, anything else falls back', (
 
 test('v0.3 actions/teachMode migrate to access/mode and are dropped', () => {
   const { normalize } = createStore(tmp());
-  assert.deepStrictEqual([normalize({ actions: false }).access, normalize({ actions: true }).access], ['look', 'auto']);
+  assert.deepStrictEqual([normalize({ actions: false }).access, normalize({ actions: true }).access], ['look', 'plan']);
   assert.deepStrictEqual([normalize({ teachMode: true }).mode, normalize({ teachMode: false }).mode], ['learner', 'buddy']);
   const both = normalize({ actions: false, teachMode: true });
   assert.ok(!('actions' in both) && !('teachMode' in both));
@@ -204,4 +204,48 @@ test('oversized context entries are shortened within budget without changing the
   const [context] = h.recent();
   assert.ok(context.user.length + context.assistant.length <= 32000);
   assert.equal(h.list()[0].assistant.length, 40000);
+});
+
+test('first run starts at Ask once per task; an existing Autopilot choice is kept', () => {
+  const fresh = tmp();
+  assert.strictEqual(createStore(fresh).get().access, 'plan');
+  assert.strictEqual(read(fresh, 'settings.json').access, 'plan');
+  const existing = tmp();
+  fs.writeFileSync(path.join(existing, 'settings.json'), JSON.stringify({ access: 'auto', onboardingDone: true }));
+  assert.strictEqual(createStore(existing).get().access, 'auto');
+  assert.strictEqual(read(existing, 'settings.json').access, 'auto');
+});
+
+test('agentFolders: empty by default; a v0.4 single folder becomes a list of one', () => {
+  const { normalize } = createStore(tmp());
+  assert.deepStrictEqual(DEFAULTS.agentFolders, []);
+  assert.deepStrictEqual(normalize({ agentFolder: 'D:\\work' }).agentFolders, ['D:\\work']);
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ agentFolder: 'D:\\work' }));
+  assert.deepStrictEqual(createStore(dir).get().agentFolders, ['D:\\work']);
+  assert.deepStrictEqual(read(dir, 'settings.json').agentFolders, ['D:\\work']);
+});
+
+test('agentFolders: strings only, trimmed, no duplicates by case or trailing slash, the active one always kept', () => {
+  const { normalize } = createStore(tmp());
+  const n = normalize({ agentFolders: ['D:\\a', ' D:\\b ', 'd:\\A\\', 7, null, '', 'D:\\c'], agentFolder: 'D:\\c' });
+  assert.deepStrictEqual(n.agentFolders, ['D:\\a', 'D:\\b', 'D:\\c']);
+  assert.strictEqual(n.agentFolder, 'D:\\c');
+  assert.deepStrictEqual(normalize({ agentFolders: 'D:\\a' }).agentFolders, []);
+  assert.deepStrictEqual(normalize({ agentFolders: ['D:\\a'], agentFolder: '' }), { ...DEFAULTS, agentFolders: ['D:\\a'] });
+  const many = Array.from({ length: 14 }, (_, i) => `D:\\f${i}`);
+  const capped = normalize({ agentFolders: many, agentFolder: 'D:\\f0' });
+  assert.strictEqual(capped.agentFolders.length, MAX_AGENT_FOLDERS);
+  assert.ok(capped.agentFolders.includes('D:\\f0'), 'the folder in use is never dropped');
+  assert.ok(capped.agentFolders.includes('D:\\f13'), 'the newest folders stay');
+});
+
+test('agentFolders: set emits a change only when the list differs, and get returns a copy', () => {
+  const s = createStore(tmp()), events = [];
+  s.on('change', keys => events.push(keys));
+  s.set({ agentFolders: ['D:\\a'] });
+  s.set({ agentFolders: ['D:\\a'] });
+  assert.deepStrictEqual(events, [['agentFolders']]);
+  s.get().agentFolders.push('C:\\Windows');
+  assert.deepStrictEqual(s.get().agentFolders, ['D:\\a']);
 });

@@ -87,15 +87,13 @@ const TOGGLES = ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'agentNetwor
 function renderSettings() {
   for (const k of TOGGLES) $(k).checked = !!settings[k];
   checkRadio('access', settings.access);
-  $('access-note').textContent = ACCESS_NOTES[settings.access] || '';
+  $('access-note').textContent = PanelView.accessHelp(settings.access);
   checkRadio('mode', settings.mode);
   $('mode-note').textContent = MODE_NOTES[settings.mode] || '';
   checkRadio('buddyStyle', settings.buddyStyle);
   checkRadio('hotkey', settings.hotkey);
   checkRadio('agentMaxRunning', settings.agentMaxRunning || 2);
-  $('agent-folder').textContent = settings.agentFolder ? middleTruncate(settings.agentFolder) : 'No folder yet';
-  $('agent-folder').title = settings.agentFolder || '';
-  $('agent-folder').classList.toggle('unset', !settings.agentFolder);
+  renderFolders();
   $('speed').value = settings.speed;
   showSpeed(settings.speed);
   renderStatus();
@@ -441,12 +439,9 @@ $('export').onclick = async () => {
   $('export-note').classList.toggle('bad', !!r?.error);
 };
 
-const ACCESS_NOTES = {
-  look: 'Points, draws and talks. Never clicks, types or starts agents.',
-  ask: 'Asks before every action. Enter or “yes” approves, Esc stops.',
-  plan: 'Shows the plan first; one OK runs it. Risky steps still ask.',
-  auto: 'Just does it. Asks only before a risky step. Esc stops.',
-};
+// Each level's plain-words description is also its tooltip, so the levels can be compared without switching.
+$('access-always').textContent = PanelView.ACCESS_ALWAYS;
+for (const r of document.querySelectorAll('input[name=access]')) r.closest('label').title = PanelView.accessHelp(r.value);
 const MODE_NOTES = {
   buddy: 'Everyday help: short answers, points and draws.',
   learner: 'How-to questions become lessons. Say “done”, “skip” or “stop teaching”.',
@@ -491,11 +486,30 @@ $('preview').onclick = async () => {
   $('preview').disabled = false; $('preview').textContent = r?.error ? 'Not ready' : 'Preview';
   if (r?.error) setTimeout(() => { $('preview').textContent = 'Preview'; }, 2000);
 };
-$('agent-pick').onclick = async () => {
-  const r = await buddy.invoke('agents:pick-folder').catch(err => ({ error: err.message }));
+// Agent folders: one row per allowed folder; the checked one is where new tasks start. Main checks every folder
+// against the blocklist when it is added or picked, and again when a task starts.
+function renderFolders() {
+  const list = settings.agentFolders || [], add = $('agent-folder').parentElement;
+  for (const r of document.querySelectorAll('#agent > .folder')) r.remove();
+  add.before(...list.map(f => {
+    const inUse = f === settings.agentFolder, row = el('div', 'row folder'), label = el('span', 'label path', middleTruncate(f));
+    label.title = f;
+    const use = inUse ? el('span', 'value', 'In use') : el('button', 'btn plain', 'Use');
+    if (!inUse) { use.setAttribute('aria-label', `Use ${f} for new tasks`); use.onclick = () => folderCall('agents:use-folder', f); }
+    const remove = el('button', 'btn plain', 'Remove'); remove.setAttribute('aria-label', `Remove ${f}`);
+    remove.onclick = () => folderCall('agents:remove-folder', f);
+    row.append(label, use, remove);
+    return row;
+  }));
+  $('agent-folder').textContent = !list.length ? 'No folder yet' : settings.agentFolder ? '' : 'No folder in use';
+}
+async function folderCall(channel, folder) {
+  const r = await buddy.invoke(channel, folder).catch(err => ({ error: err.message }));
   $('agent-error').hidden = !r?.error;
   $('agent-error').textContent = r?.error ? `Can't use that folder: ${r.error}.` : '';
-};
+  settings = await buddy.invoke('settings:get'); renderSettings();
+}
+$('agent-pick').onclick = () => folderCall('agents:pick-folder');
 const vaultResult = r => { $('vault-error').hidden = !r?.error; $('vault-error').textContent = r?.error ? `Can't use that: ${r.error}.` : ''; };
 $('vault-pick').onclick = () => buddy.invoke('vault:pick').catch(err => ({ error: err.message })).then(vaultResult);
 $('vault-profile').onclick = () => buddy.invoke('vault:open-profile').catch(err => ({ error: err.message })).then(vaultResult);

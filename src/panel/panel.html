@@ -33,6 +33,7 @@
       <label><input type="radio" name="access" value="auto"><span>Auto</span></label>
     </div></div>
   <div id="access-note" class="group-footer"></div>
+  <div id="access-always" class="group-footer"></div>
 
   <h2 class="group-header">Mode</h2>
   <div><div class="segmented" role="radiogroup" aria-label="Mode" id="mode">
@@ -63,7 +64,7 @@
 <div class="tab" id="tab-tasks" role="tabpanel" hidden>
   <h2 class="group-header">Work folder</h2>
   <section class="group" id="agent">
-    <div class="row"><span id="agent-folder" class="label path"></span><button id="agent-pick" class="btn plain">Choose…</button></div>
+    <div class="row"><span id="agent-folder" class="label path unset"></span><button id="agent-pick" class="btn plain">Add folder…</button></div>
     <div class="row"><span class="label">Agents at once</span><div class="segmented compact" role="radiogroup" aria-label="Agents at once">
       <label><input type="radio" name="agentMaxRunning" value="1"><span>1</span></label>
       <label><input type="radio" name="agentMaxRunning" value="2"><span>2</span></label>
@@ -72,7 +73,7 @@
     <div class="row" title="Best effort: HTTPS may fail in the sandbox"><label class="label" for="agentNetwork">Allow network</label><input type="checkbox" role="switch" class="toggle" id="agentNetwork"></div>
   </section>
   <div id="agent-error" class="group-footer bad" hidden></div>
-  <div class="group-footer">Agents work only in this folder. In a git repo, each one works on its own branch until you merge it.</div>
+  <div class="group-footer">Agents work only in the folders you add here, and new tasks use the one that's picked. Buddy's own settings, your vault and Windows or Program Files folders are never allowed. In a git repo, each agent works on its own branch until you merge it.</div>
 
   <h2 class="group-header"><span>Board</span><span id="board-sum" class="aside num"></span></h2>
   <div id="agent-tasks"></div>

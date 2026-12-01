@@ -287,6 +287,7 @@ Teach:  [PLAN:Title|step one|step two|...]  [STEP:n/total:title]  [CHECK:pass] [
   - While running, captions show `agent: running npm test` and `agent: edited 3 files` at most every 3 s, and the panel task list updates live.
   - When it finishes, the last `agent_message` is the summary. Buddy speaks "Agent finished <title>: <summary>" as soon as it is idle (it queues while a turn is speaking or listening). On failure it speaks "the agent hit a problem" and the panel shows the error.
   - Cancel runs `taskkill /PID <pid> /T /F`, and so does a 15-minute timeout.
+- **Allowed folders (2026-12).** `agentFolders` (string list, at most 10, deduped case-insensitively) holds every folder the user added; `agentFolder` is the one new tasks use and is always in the list (a v0.4 single folder becomes a list of one). `allowedAgentFolder(path, list, opts)` = in the list *and* `validateAgentFolder`; `startAgent`, `agents:use-folder` and the pending-task check use it, so a retry or an offer awaiting approval cannot start in a removed folder (a task already approved and queued for a free slot is not rechecked), and a blocked folder listed by hand in settings.json stays refused. The panel changes folders only through `agents:pick-folder` (adds and uses), `agents:use-folder` and `agents:remove-folder` (removing the folder in use leaves none in use); `settings:set` drops `agentFolder`/`agentFolders`.
 - **Settings:** `agentFolder` (string, default ''), `agentNetwork` (bool, default false, labelled "best effort: HTTPS can fail inside the Windows sandbox").
 - **Panel "Agent" card:** folder path with a **Choose…** button (`dialog.showOpenDialog({properties:['openDirectory']})`), the network toggle, and a task list (title, status, elapsed time, last progress line, **Cancel**). IPC: `agents:list`, `agents:cancel`, `agents:pick-folder`, and a broadcast `agents`.
 
@@ -542,8 +543,8 @@ Owner request (round 3): a cohesive redesign inspired by the "Windows 11 Cursors
 |---|---|---|
 | `look` "Look only" | never; action tags are dropped and Buddy explains instead | never |
 | `ask` "Ask every action" (the §7.5 flow; the default until 53874fb) | ghost + label, Enter/"yes" runs, Esc/"no" cancels; every step asks again | confirm each start |
-| `plan` "Ask once per task" | Buddy states the plan (`[PLAN:…]` steps in a bubble); one approval runs the whole task with fresh screenshots between steps; pauses and asks again when the plan changes or a step looks different | one approval per task (the task is its own plan) |
-| `auto` "Autopilot" (default) | acts without asking; each action is shown briefly (ghost ~600 ms) as it happens | starts without asking, announced |
+| `plan` "Ask once per task" (default since 2026-12) | Buddy states the plan (`[PLAN:…]` steps in a bubble); one approval runs the whole task with fresh screenshots between steps; pauses and asks again when the plan changes or a step looks different | one approval per task (the task is its own plan) |
+| `auto` "Autopilot" (the default until 2026-12; an existing choice is kept) | acts without asking; each action is shown briefly (ghost ~600 ms) as it happens | starts without asking, announced |
 
 **Hard guardrails (every level, not configurable):**
 - **Kill switch.** Esc is a global shortcut for the whole lifetime of any act loop (already true), and a hotkey utterance classified `reject`/"stop" aborts it. Abort is instant: the helper queue is cleared and the in-flight turn interrupted.

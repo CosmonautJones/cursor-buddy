@@ -13,7 +13,7 @@ const { startUpdater } = require('./updater');
 const { pick, routeTurn } = require('./brains');
 const { HINTS, waitingHint, hintFor, micHint, turnFailureHint, usageLine, panelBounds, trayStatus, windowMaterial } = require('./status');
 const { SYSTEM_PROMPT, buildUserText, StreamParser, cleanSpeech, responseText, numbered, regionMap, recallText, SUMMARIZE_HINT, REPLY_HINT } = require('./prompt');
-const { createStore, createHistory, snapshotHistory } = require('./settings');
+const { createStore, createHistory, snapshotHistory, MAX_AGENT_FOLDERS } = require('./settings');
 const { createHotkey } = require('./hotkey');
 const { pathLength, inkThumbnail } = require('./ink');
 const { busyGrid } = require('./overlay/layout');
@@ -23,7 +23,7 @@ const { holdActionSpeech, actionPoint, actionLabel, pillText, fireAt, classifyRe
 const { executionDecision, LEVELS, LEVEL_NAMES, riskOf, levelCommand, typeRefusal, splitTasks } = require('./policy');
 const { MODES, MODE_IDS, modeFor, modeCommand } = require('./modes');
 const { createInput, pasteText, winText } = require('./input');
-const { AgentManager, validateAgentFolder, firstSentences, reviewIntent, agentIntent, statusSpeech, gitDiff, reviewText } = require('./agents');
+const { AgentManager, validateAgentFolder, allowedAgentFolder, firstSentences, reviewIntent, agentIntent, statusSpeech, gitDiff, reviewText } = require('./agents');
 const { prepareWorktree, worktreeChanges, removeWorktree, mergeWorktree, mergeSpeech } = require('./worktree');
 const { teachIntent, isHowTo, teachCommand, createLesson, frameDiff, grayscale, shouldAutoCheck, AUTO } = require('./teach');
 const vault = require('./vault');
@@ -1502,7 +1502,9 @@ const agentNews = [];
 // Buddy's own state, the vault (even with vault memory off) and Codex's home are never an agent's workspace.
 const agentProtected = () => [app.getPath('userData'), vault.resolveVault(store.get().vaultPath, { home: app.getPath('home') }),
   process.env.CODEX_HOME || path.join(app.getPath('home'), '.codex')];
-const agentFolderProblem = (folder = store.get().agentFolder) => validateAgentFolder(folder, { home: app.getPath('home'), env: process.env, protect: agentProtected() });
+const folderRules = () => ({ home: app.getPath('home'), env: process.env, protect: agentProtected() });
+// A folder may hold agents only while it is in the user's list (settings.agentFolders) and passes the blocklist.
+const agentFolderProblem = (folder = store.get().agentFolder) => allowedAgentFolder(folder, store.get().agentFolders, folderRules());
 
 // Starts in the folder that was shown and approved; network only if it was on then and still is. In a git repo
 // the task gets its own worktree and branch (src/worktree.js), so the user's checkout is untouched until they
@@ -1734,12 +1736,33 @@ ipcMain.handle('agents:pick-folder', async () => {
   try { r = await dialog.showOpenDialog(panel, { title: "Choose the folder Buddy's agent may work in", defaultPath: current || app.getPath('documents'), properties: ['openDirectory'] }); }
   finally { pickingFolder = false; }
   if (r.canceled || !r.filePaths[0]) return { folder: current };
-  const folder = r.filePaths[0], error = agentFolderProblem(folder);
+  const folder = r.filePaths[0], list = store.get().agentFolders;
+  const error = validateAgentFolder(folder, folderRules())
+    || (list.length >= MAX_AGENT_FOLDERS && !list.some(f => f.toLowerCase() === folder.toLowerCase()) ? `you can allow up to ${MAX_AGENT_FOLDERS} folders, remove one first` : null);
   if (error) { log(`agent folder refused: ${folder} (${error})`); return { folder: current, error }; }
-  store.set({ agentFolder: folder });
+  store.set({ agentFolders: [...list, folder], agentFolder: folder }); // added to the list and used for new tasks
   log(`agent folder: ${folder}`);
   reofferTask();
   return { folder };
+});
+// Switch new tasks to another folder from the list (checked again: the blocklist may have changed since).
+ipcMain.handle('agents:use-folder', (_e, folder) => {
+  const error = agentFolderProblem(folder);
+  if (error) { log(`agent folder refused: ${folder} (${error})`); return { folder: store.get().agentFolder, error }; }
+  store.set({ agentFolder: store.get().agentFolders.find(f => f.toLowerCase() === String(folder).toLowerCase()) });
+  log(`agent folder: ${folder}`);
+  reofferTask();
+  return { folder: store.get().agentFolder };
+});
+// Removing a folder takes it away from later starts, retries included (startAgent checks the list); a task already
+// approved and queued in AgentManager for a free slot is not rechecked.
+// Removing the folder in use leaves none chosen rather than moving new tasks somewhere the user didn't pick.
+ipcMain.handle('agents:remove-folder', (_e, folder) => {
+  const s = store.get(), key = String(folder || '').toLowerCase();
+  const agentFolders = s.agentFolders.filter(f => f.toLowerCase() !== key);
+  store.set({ agentFolders, agentFolder: s.agentFolder.toLowerCase() === key ? '' : s.agentFolder });
+  log(`agent folder removed: ${folder}`);
+  return { folder: store.get().agentFolder };
 });
 
 // ---------- vault memory ----------
@@ -1895,7 +1918,7 @@ function diagnosticsEntries() {
   const read = f => { try { return fs.readFileSync(f); } catch { return null; } };
   const entries = [{ name: 'buddy.log', data: redactLog(read(logFile)?.toString('utf8') || '') }];
   const s = store.get();
-  entries.push({ name: 'settings.json', data: JSON.stringify({ ...s, agentFolder: s.agentFolder ? '(set)' : '', vaultPath: s.vaultPath ? '(set)' : '' }, null, 2) });
+  entries.push({ name: 'settings.json', data: JSON.stringify({ ...s, agentFolder: s.agentFolder ? '(set)' : '', agentFolders: s.agentFolders.map(() => '(set)'), vaultPath: s.vaultPath ? '(set)' : '' }, null, 2) });
   let names = []; try { names = fs.readdirSync(eventLog.dir); } catch {}
   for (const n of names.filter(n => /^events-[\d-]+\.jsonl(\.1)?$/.test(n)).sort()) {
     const data = read(path.join(eventLog.dir, n));
@@ -1953,7 +1976,9 @@ function recheckCodex() {
 
 // ---------- ipc for panel / onboarding ----------
 ipcMain.handle('settings:get', () => store.get());
-ipcMain.handle('settings:set', (_e, patch) => store.set(patch));
+// Agent folders change only through agents:pick-folder / use-folder / remove-folder, which check the blocklist.
+const PANEL_UNSETTABLE = ['agentFolder', 'agentFolders'];
+ipcMain.handle('settings:set', (_e, patch) => store.set(Object.fromEntries(Object.entries(patch || {}).filter(([k]) => !PANEL_UNSETTABLE.includes(k)))));
 ipcMain.handle('status:get', () => ({ ...status }));
 ipcMain.handle('history:get', () => history.list());
 ipcMain.handle('history:copy', async (_e, text) => { if (typeof text !== 'string') return false; await clipboard.writeText(text); return true; });
