@@ -46,7 +46,7 @@ Remaining gaps: the risk check is still a keyword heuristic plus the model's fla
 - `agentNetwork` defaults to `false`; a task's network is `task.network && current setting`.
 - Codex flags (`buildExecArgs`), the environment allowlist (`agentEnv`) and per-task git worktrees are unchanged from `9f68eac`.
 
-Known gap: a task already approved and queued in `AgentManager` for a free slot is not rechecked if its folder is removed meanwhile.
+Removing a folder (or a vault change that makes it protected) now also stops what is already there: see §3.6.
 
 ### 3.3 Tasks, queue, follow-ups and review (`AgentManager` in `src/agents.js`, `src/agent-review.js`)
 
@@ -58,7 +58,7 @@ Known gap: a task already approved and queued in `AgentManager` for a free slot 
 
 How the follow-up and review branches were combined (merge commit on `main`): both had built a "follow up" path. The review's follow-up now calls the same `offerFollowUp` → `followUpSpec` path as the user's Follow up, so it gets linked history and the permission rechecks. The panel "busy" check moved from `offerFollowUp` into the panel IPC handlers so the voice "follow up" (which runs inside its own turn) still works.
 
-Remaining gaps: the review reads evidence, not code, so a wrong result that looks complete can pass ("review the changes" is still the deeper model check); a follow-up can't continue inside the parent's unmerged worktree; overlapping edits between parallel tasks are only caught at merge time.
+Remaining gaps: the review reads evidence, not code, so a wrong result that looks complete can pass ("review the changes" is still the deeper model check); a follow-up can't continue inside the parent's unmerged worktree; overlapping edits between parallel worktree tasks are only caught at merge time (tasks without a worktree now take turns per folder, §3.6).
 
 ### 3.4 Providers (`src/codex.js`, `src/brains.js`, `src/agents.js`)
 
@@ -86,11 +86,25 @@ The same five fail every time, all Windows assumptions (**confirm on Windows**):
 
 Not verified: anything needing Electron, the Windows input helper, a live Codex sign-in or the vault. No interactive desktop check was done on the merged code.
 
+### 3.6 Task safety and data reliability (2026-12-01, branch `claude/project-thread-e22bjz`)
+
+Verified by `node --test` on Linux only; **not tried in the Electron app or on Windows.**
+
+- **Removed folders stop their tasks.** `AgentManager` takes `canRun(task)` (main wires `agentFolderProblem`). It is asked before every start, so a task queued for a slot never starts in a folder that has since been removed, and `recheck()` runs when `agentFolders` or `vaultPath` change: queued tasks there are cancelled first, then running ones are killed (`last` says `stopped: <why>`). An agent offer still waiting for approval in that folder is withdrawn (`stopDisallowedAgents` in `main.js`). Merge into a folder that is no longer allowed is refused; Discard still works.
+- **Non-git folders take turns.** A task without a worktree (the folder isn't a git repo, the repo has no commit, or `worktree add` failed) never runs at the same time as another one in the same or a nested folder; the waiting card says `waiting: another task is changing this folder`, and tasks in other folders go ahead. `lock(folder)` holds a folder during a merge; `busy(folder)` refuses Undo or Merge while an in-place task runs there. Worktree tasks still run in parallel.
+- **Undo for in-place tasks** (`src/snapshot.js`). Before such a task starts, Buddy copies the folder to `<userData>/snapshots/<task id>` (agents can't write there) and records sizes and times; when it ends, it records them again. The Tasks tab shows **Undo** and **Keep** ("undo it" / "discard it" by voice; "merge it" keeps). Undo puts back edited and deleted files and removes new files and empty new folders, and **leaves alone any file changed again after the task ended** (reported, never overwritten). It never writes through a symlink or junction or outside the folder. `.git` and `node_modules` are not copied or undone. A task that changed nothing drops its copy. At most 10 copies / 2 GB are kept; older ones are dropped (shown as kept) and logged.
+- **Too big to copy asks instead.** Over 5,000 files or 500 MB, the task ends **blocked** with the reason and two ways forward: put the folder under git, or **Run without undo**, a rerun through `followUpSpec({ noUndo })` that is marked risky so every access level asks, and that a later retry does not inherit.
+- **Crash-safe saves** (`src/jsonfile.js`). `settings.json`, `history.json`, `agents.json`, `reminders.json` and `learned.json` are written to a flushed temp file and renamed into place, with the previous version kept as `.bak`. A file that doesn't parse or has the wrong shape is kept as `<name>.corrupt-<time>` and the `.bak` loads; with no good copy, settings fall back to the safe defaults (Ask once per task, no agent folders, network off). Settings save failures are logged instead of silently swallowed.
+
+Limitations: undo compares size and modified time, not content; a cancelled agent's process tree is killed asynchronously, so a write in its last moment can land after the end record (Undo then reports that file as changed since). Buddy's check (`reviewTask`) still gets no change count for in-place tasks; `snapshot.changes()` could provide one.
+
+Tests: `test/jsonfile.test.js`, `test/snapshot.test.js`, `test/agent-safety.test.js` (new); `test/agents.test.js` and `test/followups.test.js` give parallel in-place tasks separate folders; `test/learned.test.js` expects a corrupt file to recover from `.bak`. Linux `node --test`: **475 tests, 470 pass**, the same five Windows-only failures.
+
 ## 4. Next steps, in order
 
 1. **Try the merged build in the Electron app on Windows**: new-install default (Ask once per task), the access help text, adding/switching/removing agent folders, a task that ends blocked or needs-you, Follow up with a note, Retry after removing its folder (should be refused), and a doubtful result being announced as *Needs a check* and sent back.
 2. **Run `npm test` on Windows** and fix or platform-gate the five Linux failures so the suite is green everywhere.
-3. **Recheck queued tasks when a folder is removed** (the known gap in §3.2).
+3. **Try §3.6 on Windows**: remove a folder while a task runs and while one is queued; run two tasks in one non-git folder (they should take turns); Undo after an agent edits, deletes and creates files, with one file edited by hand afterwards; a folder over 5,000 files ending blocked, then Run without undo; a hand-corrupted `settings.json`.
 4. **Earlier conflict warnings**: when parallel tasks share a work folder, compare changed-file lists as they arrive and warn on overlap before merge.
 5. **Deeper review on demand or for risky tasks**: optionally follow `reviewTask` with one model turn over the diff and goal, keeping the pattern check as the always-on floor.
 6. **Claude Code CLI as a second agent backend** (see §5). Optional, off by default; ChatGPT stays the default.
