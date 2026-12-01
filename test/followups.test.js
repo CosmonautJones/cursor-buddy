@@ -154,11 +154,28 @@ test('followUpSpec refuses a changed or now-invalid folder, a live task, an unde
   assert.match(followUpSpec(parent, [], {}, { ...now, folder: '' }).error, /folder changed/);
   assert.strictEqual(followUpSpec(parent, [], {}, { ...now, folderProblem: () => 'that folder does not exist' }).error, 'agent folder: that folder does not exist');
   for (const status of ['queued', 'running']) assert.match(followUpSpec({ ...parent, status }, [], {}, now).error, /still running/);
-  assert.match(followUpSpec({ ...parent, worktree: { branch: 'b' }, resolved: '' }, [], {}, now).error, /merge or discard/);
+  assert.match(followUpSpec({ ...parent, worktree: { branch: 'b' }, resolved: 'continued' }, [], {}, now).error, /newer attempt/);
   assert.strictEqual(followUpSpec({ ...parent, worktree: { branch: 'b' }, resolved: 'discarded' }, [], {}, now).error, undefined);
   assert.strictEqual(followUpSpec({ ...parent, instructions: '' }, [], {}, now).error, 'nothing to retry');
   assert.strictEqual(followUpSpec(null, [], {}, now).error, 'no such task');
   for (const status of ['done', 'failed', 'needs-you', 'cancelled']) assert.strictEqual(followUpSpec({ ...parent, status }, [], {}, now).error, undefined, status);
+});
+
+test('followUpSpec continues an unmerged worktree instead of demanding merge or discard, with no broader access', () => {
+  const worktree = { repo: 'D:\\work', worktree: 'C:\\wt\\work-a1', workdir: 'C:\\wt\\work-a1', branch: 'buddy/a1-x', base: 'abc' };
+  const open = { ...parent, worktree, resolved: '' };
+  const f = followUpSpec(open, [], { note: '', review: "Buddy's review of the earlier attempt found these gaps:\n- The last test run ran no tests." }, now);
+  assert.strictEqual(f.error, undefined);
+  assert.deepStrictEqual(f.worktree, worktree); // the same worktree and branch: it builds on the unmerged work
+  assert.deepStrictEqual([f.folder, f.network, f.origin, f.parentId], [parent.folder, parent.network && now.network, 'followup', parent.id]);
+  assert.strictEqual(f.risky, undefined);
+  assert.match(actionLabel({ ...f, label: '' }), /^follow up agent: .* · continues buddy\/a1-x · in work$/);
+  // a plain retry continues there too; a merged, discarded or empty one starts fresh
+  assert.deepStrictEqual(followUpSpec(open, [], {}, now).worktree, worktree);
+  for (const resolved of ['merged', 'discarded', 'empty']) assert.strictEqual(followUpSpec({ ...open, resolved }, [], {}, now).worktree, undefined, resolved);
+  // the folder and network are still checked against today's settings
+  assert.match(followUpSpec(open, [], {}, { ...now, folder: 'D:\\other' }).error, /folder changed/);
+  assert.match(followUpSpec(open, [], { network: true }, now).error || '', now.network ? /^$/ : /network access is off/);
 });
 
 test('attemptContext keeps the newest three attempts, clipped', () => {

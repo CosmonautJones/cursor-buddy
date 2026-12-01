@@ -1512,16 +1512,31 @@ const agentFolderProblem = (folder = store.get().agentFolder) => allowedAgentFol
 // merge. Starts run one after another: each worktree is named by the id the task is about to get.
 const worktreeRoot = () => path.join(process.env.LOCALAPPDATA || path.join(app.getPath('home'), 'AppData', 'Local'), 'cursor-buddy', 'worktrees');
 let agentStarts = Promise.resolve();
+// A follow-up of a task whose worktree was never merged or discarded continues in that worktree (continuedWorktree).
 function startAgent(a) {
   const folder = a.folder, network = !!a.network && store.get().agentNetwork, why = agentFolderProblem(folder);
   if (why) return Promise.reject(new Error(`agent folder: ${why}`));
+  const carried = a.worktree ? continuedWorktree(a) : null;
+  if (carried?.error) return Promise.reject(new Error(carried.error));
   const run = agentStarts.then(async () => {
-    const worktree = await prepareWorktree({ folder, id: agents.nextId(), root: worktreeRoot(), git: runGitLong, log });
+    const worktree = carried || await prepareWorktree({ folder, id: agents.nextId(), root: worktreeRoot(), git: runGitLong, log });
+    if (carried) { agents.resolve(a.parentId, 'continued'); log(`agent ${a.parentId} worktree continued by its follow-up`); }
     agents.start({ title: a.title, instructions: a.instructions, folder, network, tier: a.tier, model: a.model, effort: a.effort, worktree, parentId: a.parentId, origin: a.origin, note: a.note, context: a.context });
     track('feature', { name: 'agent' });
   });
   agentStarts = run.catch(() => {});
   return run;
+}
+
+// The worktree a follow-up continues in: only its parent's, only while the parent still waits for merge or
+// discard, only one Buddy made (under worktreeRoot), and only while it is still on disk.
+function continuedWorktree(a) {
+  const parent = a.parentId ? agents.get(a.parentId) : null, wt = a.worktree;
+  const same = parent?.worktree && wt && parent.worktree.worktree === wt.worktree && parent.worktree.branch === wt.branch;
+  if (!same || parent.resolved) return { error: 'its earlier changes were merged or discarded since: follow up again' };
+  const root = path.resolve(worktreeRoot()) + path.sep;
+  if (!path.resolve(wt.worktree).startsWith(root) || !fs.existsSync(wt.workdir)) return { error: 'its worktree is gone: discard it, then follow up again' };
+  return parent.worktree;
 }
 
 function openAgentCard() {
@@ -1591,8 +1606,11 @@ function devHandoffs() {
 const gitRunner = timeout => args => new Promise((resolve, reject) => execFile('git', args, { windowsHide: true, timeout, maxBuffer: 4 << 20 }, (err, out) => (err ? reject(err) : resolve(out))));
 const runGit = gitRunner(10_000), runGitLong = gitRunner(120_000); // long: worktree add, merge
 async function reviewLastAgent(said, turn) {
-  const t = agents.list().filter(x => AGENT_ENDED.includes(x.status) && x.status !== 'cancelled').sort((a, b) => a.endedAt - b.endedAt).pop();
-  if (!t) return say("There's no finished agent task to review yet.");
+  const reviewable = x => x && AGENT_ENDED.includes(x.status) && x.status !== 'cancelled';
+  const focused = agentFocused() ? agents.get(agentFocus.id) : null; // "review the changes" right after its result card
+  const pick = reviewable(focused) ? focused : agents.list().filter(reviewable).sort((a, b) => a.endedAt - b.endedAt).pop();
+  if (!pick) return say("There's no finished agent task to review yet.");
+  const t = agents.get(pick.id); // with its instructions, commands and review: the goal the review judges it by
   const dir = t.worktree && !t.resolved ? t.worktree.workdir : t.folder; // still in its worktree until merged
   const diff = fs.existsSync(dir) ? await gitDiff(dir, runGit) : null;
   focusAgent(t.id);
@@ -1657,7 +1675,7 @@ function showResultCard(id) {
   const meta = [t.filesChanged ? `${t.filesChanged} file${t.filesChanged === 1 ? '' : 's'} changed` : open ? '' : 'No files changed', open ? `branch ${t.worktree.branch}` : ''].filter(Boolean).join(' · ');
   const doubt = t.review && t.review.verdict !== 'ok';
   const lines = [firstSentences(t.summary, 2) || t.last, ...(doubt ? t.review.gaps.slice(0, 2).map(g => `⚠ ${g}`) : []), meta].filter(Boolean);
-  const foot = doubt ? (open ? 'Say "follow up" · "review the changes" · "discard it"' : 'Say "follow up" · details in the Tasks tab')
+  const foot = doubt ? (open ? 'Say "follow up" · "review the changes" · "merge it" · "discard it"' : 'Say "follow up" · details in the Tasks tab')
     : open ? 'Say "merge it" · "discard it" · "review the changes"' : 'Details in the Tasks tab';
   const head = doubt ? (t.review.verdict === 'incomplete' ? 'Not finished' : 'Needs a check') : { done: 'Done', blocked: 'Blocked', 'needs-you': 'Needs you' }[t.status] || 'Stopped';
   const displayId = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id;
@@ -1723,11 +1741,11 @@ function followUpTarget() {
 }
 // "Follow up" / Send back after Buddy's review: a follow-up whose added scope is what the review found missing
 // (reviewNote), offered through offerFollowUp like any other follow-up, so followUpSpec checks the folder and
-// network again and the new attempt never gets broader access than the user grants now.
+// network again and the new attempt never gets broader access than the user grants now. Unmerged work is not in
+// the way: the follow-up continues in the same worktree and branch.
 function offerReviewFollowUp(id, note = '') {
   const t = agents.get(id);
   if (!t || !['done', 'failed'].includes(t.status) || !t.instructions) return { error: 'There is nothing to follow up.' };
-  if (t.worktree && !t.resolved) return { error: `Its changes are still on branch ${t.worktree.branch}. Merge or discard them first, then say follow up.` };
   const review = t.review || reviewTask(t);
   log(`agent ${id} review follow-up (${review.verdict}, ${review.gaps.length} gaps)`);
   return offerFollowUp(id, { note, review: reviewNote(review) });

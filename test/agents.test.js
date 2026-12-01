@@ -363,6 +363,10 @@ test('gitDiff runs only read-only git commands; reviewText truncates to 8 KB or 
   assert.match(long, /^Review what the background agent changed for the task "fix tests" \(done\)\.\nIts summary: Fixed it\.\n\n/);
   assert.match(long, /… \(truncated at 8 KB: review what is shown\)$/);
   assert.ok(long.length < 8300);
+  // The goal, Buddy's check and the commands go in, so the review judges the change against what was asked.
+  const full = reviewText({ ...t, instructions: 'make the sum tests pass', review: { verdict: 'check', gaps: ['The last test run ran no tests (npm test -- --grep x), so it proves nothing.'] },
+    commands: [{ command: 'npm test -- --grep x', exit: 0, tests: { total: 0, failed: 0 } }] }, 'git diff:\n+x');
+  assert.match(full, /^Review what .*\nWhat it was asked to do: make the sum tests pass\nIts summary: Fixed it\.\nBuddy's evidence check found:\n- The last test run ran no tests .*\nCommands it ran \(newest last\):\n- npm test -- --grep x -> exit 0 \(0 tests, 0 failed\)\n\ngit diff:\n\+x$/);
 });
 
 test('buildExecArgs: -m and model_reasoning_effort only with both values, before the stdin dash', () => {
