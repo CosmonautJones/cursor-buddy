@@ -11,6 +11,8 @@ const DEFAULTS = {
   agentFolder: '', agentFolders: [], agentNetwork: false, agentMaxRunning: 2, access: 'plan', mode: 'buddy', buddyStyle: 'cursor',
   // agentProvider: which CLI runs new agent tasks. 'codex' (ChatGPT) is the default; 'claude' (Claude Code) is opt-in.
   agentProvider: 'codex',
+  // The 'local' provider's model server (src/local-model.js): this PC only unless localModelAllowLan is on. No key.
+  localModelUrl: 'http://127.0.0.1:11434/v1', localModel: '', localModelAllowLan: false,
   vaultMemory: true, vaultPath: '',
   // Brains (SPEC §9.3): `model` above is the Talk model. '' = automatic (brains.pick checks the plan's model list).
   thinkModel: '', thinkDeeper: true, agentQuickModel: '', agentStandardModel: '', agentDeepModel: '',
@@ -18,9 +20,9 @@ const DEFAULTS = {
   learning: true, learnShots: true, // Buddy learns you (SPEC §11): capture and injection; self-check screenshots
 };
 const HOTKEYS = ['ctrl-alt', 'right-alt', 'ctrl-space'];
-const PROVIDERS = ['codex', 'claude']; // src/agents.js BACKENDS
+const PROVIDERS = ['codex', 'claude', 'local']; // src/agents.js BACKENDS
 const ACCESS = ['look', 'ask', 'plan', 'auto'], MODES = ['buddy', 'learner', 'dev', 'focus'], STYLES = ['cursor', 'ascii'];
-const BOOLS = ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'onboardingDone', 'agentNetwork', 'vaultMemory', 'thinkDeeper', 'sounds', 'learning', 'learnShots'];
+const BOOLS = ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'onboardingDone', 'agentNetwork', 'vaultMemory', 'thinkDeeper', 'sounds', 'learning', 'learnShots', 'localModelAllowLan'];
 const BRAIN_MODELS = ['thinkModel', 'agentQuickModel', 'agentStandardModel', 'agentDeepModel'];
 const MAX_AGENT_FOLDERS = 10;
 
@@ -60,6 +62,9 @@ function normalize(obj) {
   out.agentMaxRunning = Number.isFinite(running) ? Math.max(1, Math.min(3, running)) : DEFAULTS.agentMaxRunning;
   if (!ACCESS.includes(out.access)) out.access = DEFAULTS.access;
   if (!PROVIDERS.includes(out.agentProvider)) out.agentProvider = DEFAULTS.agentProvider;
+  // Shape only; whether the address and name are allowed is local-model.localTarget's job, at offer and at start.
+  out.localModelUrl = typeof out.localModelUrl === 'string' ? out.localModelUrl.trim().slice(0, 300) : DEFAULTS.localModelUrl;
+  out.localModel = typeof out.localModel === 'string' ? out.localModel.trim().slice(0, 120) : '';
   if (!MODES.includes(out.mode)) out.mode = DEFAULTS.mode;
   if (!STYLES.includes(out.buddyStyle)) out.buddyStyle = DEFAULTS.buddyStyle;
   return out;

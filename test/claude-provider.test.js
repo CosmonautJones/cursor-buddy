@@ -37,7 +37,7 @@ test('ChatGPT stays the default provider; Claude Code is one opt-in choice', () 
   assert.strictEqual(normalize({}).agentProvider, 'codex');
   assert.strictEqual(normalize({ agentProvider: 'claude' }).agentProvider, 'claude');
   for (const bad of ['openai', 'CLAUDE', '', null, 3]) assert.strictEqual(normalize({ agentProvider: bad }).agentProvider, 'codex');
-  assert.deepStrictEqual(PROVIDERS, ['codex', 'claude']);
+  assert.deepStrictEqual(PROVIDERS, ['codex', 'claude', 'local']);
   assert.strictEqual(new AgentManager({ spawnFn: fakeSpawn([]), exe }).backend.id, 'codex');
   assert.deepStrictEqual([providerLabel('codex'), providerLabel('claude')], ['ChatGPT', 'Claude Code']);
   assert.deepStrictEqual([codexBackend.network, codexBackend.commands, claudeBackend.network, claudeBackend.commands], [true, true, false, false]);
@@ -195,7 +195,7 @@ test('panel words: the card names the provider, Settings says what Claude Code c
   assert.match(providerHelp('claude', { found: false }), /isn't installed/);
   assert.doesNotMatch(providerHelp('claude', { found: true }), /isn't installed/);
   const html = fs.readFileSync(path.join(__dirname, '..', 'src', 'panel', 'panel.html'), 'utf8');
-  assert.match(html, /<select class="popup" id="agentProvider"><option value="codex">ChatGPT \(Codex\)<\/option><option value="claude">Claude Code<\/option><\/select>/);
+  assert.match(html, /<select class="popup" id="agentProvider"><option value="codex">ChatGPT \(Codex\)<\/option><option value="claude">Claude Code<\/option><option value="local">Local model<\/option><\/select>/);
 });
 
 test('findClaude: BUDDY_CLAUDE_EXE, then claude.exe on PATH, then the native installer folder; never a .cmd shim', () => {

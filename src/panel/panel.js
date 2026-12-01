@@ -83,7 +83,7 @@ function renderBrains() {
     ? 'Think deeper needs a different model than Talk.' : 'Deeper models use more of your ChatGPT plan.';
 }
 
-const TOGGLES = ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'agentNetwork', 'vaultMemory', 'thinkDeeper', 'sounds', 'learning', 'learnShots'];
+const TOGGLES = ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'agentNetwork', 'vaultMemory', 'thinkDeeper', 'sounds', 'learning', 'learnShots', 'localModelAllowLan'];
 function renderSettings() {
   for (const k of TOGGLES) $(k).checked = !!settings[k];
   checkRadio('access', settings.access);
@@ -545,16 +545,28 @@ for (const name of ['access', 'mode', 'buddyStyle', 'hotkey']) {
   for (const r of document.querySelectorAll(`input[name=${name}]`)) r.onchange = e => save({ [name]: e.target.value });
 }
 for (const r of document.querySelectorAll('input[name=agentMaxRunning]')) r.onchange = e => save({ agentMaxRunning: Number(e.target.value) });
-// Agent provider: ChatGPT (default) or Claude Code. Picking Claude checks the CLI is installed and says what it can't do.
-let claudeCheck = null;
+// Agent provider: ChatGPT (default), Claude Code or a local model. Picking Claude checks the CLI is installed and
+// says what it can't do; picking Local shows its server address and model, and Check asks that server what it has.
+let claudeCheck = null, localCheck = null;
 function renderProvider() {
   const p = settings.agentProvider || 'codex';
   $('agentProvider').value = p;
-  $('agent-provider-note').textContent = PanelView.providerHelp(p, claudeCheck);
-  $('agent-provider-note').classList.toggle('bad', p === 'claude' && claudeCheck?.found === false);
+  for (const row of document.querySelectorAll('[data-local]')) row.hidden = p !== 'local';
+  if (document.activeElement !== $('localModelUrl')) $('localModelUrl').value = settings.localModelUrl || '';
+  if (document.activeElement !== $('localModel')) $('localModel').value = settings.localModel || '';
+  $('agent-provider-note').textContent = PanelView.providerHelp(p, p === 'local' ? localCheck : claudeCheck, settings);
+  $('agent-provider-note').classList.toggle('bad', (p === 'claude' && claudeCheck?.found === false) || (p === 'local' && localCheck?.ok === false));
   if (p === 'claude' && !claudeCheck) buddy.invoke('claude:check').then(r => { claudeCheck = r || { found: false }; renderProvider(); }).catch(() => {});
 }
-$('agentProvider').onchange = e => { claudeCheck = null; save({ agentProvider: e.target.value }); };
+$('agentProvider').onchange = e => { claudeCheck = null; localCheck = null; save({ agentProvider: e.target.value }); };
+for (const k of ['localModelUrl', 'localModel']) $(k).onchange = e => { localCheck = null; save({ [k]: e.target.value.trim() }); };
+$('local-check').onclick = async () => {
+  $('local-check').disabled = true; $('local-check').textContent = 'Checking…';
+  localCheck = await buddy.invoke('local-model:check').catch(err => ({ ok: false, error: err.message }));
+  $('local-check').disabled = false; $('local-check').textContent = 'Check';
+  $('local-models').replaceChildren(...(localCheck?.models || []).map(m => new Option(m, m)));
+  renderProvider();
+};
 $('preview').onclick = async () => {
   $('preview').disabled = true; $('preview').textContent = 'Speaking…';
   const r = await buddy.invoke('voice:preview').catch(err => ({ error: err.message }));

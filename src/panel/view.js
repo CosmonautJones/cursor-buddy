@@ -75,10 +75,18 @@
   const accessHelp = level => (ACCESS_HELP[level] ? `${ACCESS_HELP[level].name}: ${ACCESS_HELP[level].text}` : '');
 
   // Agent providers (src/agents.js BACKENDS): the card's name for each, and what the Settings choice means.
-  const PROVIDER_NAMES = { codex: 'ChatGPT', claude: 'Claude Code' };
+  const PROVIDER_NAMES = { codex: 'ChatGPT', claude: 'Claude Code', local: 'Local model' };
   const providerName = id => PROVIDER_NAMES[id] || String(id || 'ChatGPT');
-  // check: { found, error } from claude:check, or null while unknown.
-  function providerHelp(id, check = null) {
+  // check: { found, error } from claude:check, { ok, models, error } from local-model:check, or null while unknown.
+  // s: settings (the local model's name, so the note can say whether the server has it).
+  function providerHelp(id, check = null, s = {}) {
+    if (id === 'local') {
+      const what = 'Tasks run in the same sandbox as ChatGPT, with the same folder, network and approval rules, but the model runs on your own server (Ollama or LM Studio, Responses API). Nothing is sent to ChatGPT and no key is used. Small local models often miss steps on real coding work, so Buddy reviews their results like any other.';
+      if (!check) return `${what} Press Check to see whether the server answers.`;
+      if (!check.ok) return `The model server didn't answer: ${check.error}. ${what}`;
+      const has = s.localModel && check.models?.includes(s.localModel);
+      return `${check.models?.length ? `The server has ${check.models.length} model${check.models.length === 1 ? '' : 's'}${s.localModel ? has ? `, including ${s.localModel}` : `, but not ${s.localModel}` : ''}.` : 'The server answered but listed no models.'} ${what}`;
+    }
     if (id !== 'claude') return 'New tasks run on ChatGPT through your Codex sign-in, sandboxed to the folder.';
     const what = 'Claude Code only reads and edits files in the folder: no commands, tests or internet, whatever Allow network says. It uses your own claude sign-in and Claude plan; Buddy never sees a key.';
     return check && !check.found ? `Claude Code isn't installed on this PC, so its tasks will fail. ${what}` : what;

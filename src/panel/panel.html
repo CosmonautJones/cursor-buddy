@@ -71,7 +71,10 @@
       <label><input type="radio" name="agentMaxRunning" value="3"><span>3</span></label>
     </div></div>
     <div class="row" title="Best effort: HTTPS may fail in the sandbox"><label class="label" for="agentNetwork">Allow network</label><input type="checkbox" role="switch" class="toggle" id="agentNetwork"></div>
-    <div class="row"><label class="label" for="agentProvider">Agents run on</label><select class="popup" id="agentProvider"><option value="codex">ChatGPT (Codex)</option><option value="claude">Claude Code</option></select></div>
+    <div class="row"><label class="label" for="agentProvider">Agents run on</label><select class="popup" id="agentProvider"><option value="codex">ChatGPT (Codex)</option><option value="claude">Claude Code</option><option value="local">Local model</option></select></div>
+    <div class="row" data-local hidden><label class="label" for="localModelUrl">Model server</label><input class="text-field" id="localModelUrl" type="text" spellcheck="false" placeholder="http://127.0.0.1:11434/v1"></div>
+    <div class="row" data-local hidden><label class="label" for="localModel">Model</label><input class="text-field" id="localModel" type="text" spellcheck="false" list="local-models" placeholder="qwen3-coder:30b"><datalist id="local-models"></datalist><button id="local-check" class="btn plain">Check</button></div>
+    <div class="row" data-local hidden title="Off: only this PC. On: also a private address such as 192.168.x.x, never the internet"><label class="label" for="localModelAllowLan">Allow a model on my home network</label><input type="checkbox" role="switch" class="toggle" id="localModelAllowLan"></div>
   </section>
   <div id="agent-provider-note" class="group-footer"></div>
   <div id="agent-error" class="group-footer bad" hidden></div>
