@@ -24,6 +24,7 @@ const { executionDecision, LEVELS, LEVEL_NAMES, riskOf, levelCommand, typeRefusa
 const { MODES, MODE_IDS, modeFor, modeCommand } = require('./modes');
 const { createInput, pasteText, winText } = require('./input');
 const { AgentManager, ENDED: AGENT_ENDED, WAITING: AGENT_WAITING, followUpSpec, validateAgentFolder, allowedAgentFolder, firstSentences, reviewIntent, agentIntent, statusSpeech, gitDiff, reviewText } = require('./agents');
+const { reviewTask, reviewSpeech, reviewNote } = require('./agent-review');
 const { prepareWorktree, worktreeChanges, removeWorktree, mergeWorktree, mergeSpeech } = require('./worktree');
 const { teachIntent, isHowTo, teachCommand, createLesson, frameDiff, grayscale, shouldAutoCheck, AUTO } = require('./teach');
 const vault = require('./vault');
@@ -1620,13 +1621,22 @@ function onAgentUpdate(u) {
   flushAgentNews();
 }
 
-// A task ended: a worktree it changed nothing in goes at once; a finished or failed task is announced with its
-// result card (once Buddy is free).
+// A task ended: a worktree it changed nothing in goes at once; a finished or failed task is reviewed against
+// its instructions and evidence (src/agent-review.js), then announced with its result card (once Buddy is free).
+// A doubtful result is never announced as plain success: Buddy says what is missing and offers a follow-up.
 async function settleAgent(u) {
-  const changed = u.worktree ? await worktreeChanges(u.worktree, runGit) : 0;
+  const changed = u.worktree ? await worktreeChanges(u.worktree, runGit) : null;
   if (u.worktree && !changed) { await removeWorktree(u.worktree, runGitLong); agents.resolve(u.id, 'empty'); log(`agent ${u.id} worktree removed (no changes)`); }
-  if (u.status === 'done') agentNews.push({ id: u.id, line: `Done with "${u.title}". ${firstSentences(u.summary)}`.trim() });
-  if (u.status === 'failed') agentNews.push({ id: u.id, line: `Couldn't finish "${u.title}".` });
+  let doubt = '';
+  if (u.status === 'done' || u.status === 'failed') {
+    const t = agents.get(u.id), review = reviewTask(t, { changed: u.worktree ? changed || 0 : null });
+    agents.setReview(u.id, review);
+    log(`agent ${u.id} review: ${review.verdict}${review.gaps.length ? ` (${review.gaps.length} gap${review.gaps.length === 1 ? '' : 's'})` : ''}`);
+    audit('agent', { phase: 'review', verdict: review.verdict, gaps: review.gaps.length });
+    doubt = reviewSpeech(t, review);
+  }
+  if (u.status === 'done') agentNews.push({ id: u.id, line: doubt ? `"${u.title}" ended. ${doubt}` : `Done with "${u.title}". ${firstSentences(u.summary)}`.trim() });
+  if (u.status === 'failed') agentNews.push({ id: u.id, line: `Couldn't finish "${u.title}".${doubt ? ` ${doubt}` : ''}` });
   const said = (text, n) => { const t = firstSentences(text, n); return /[.!?]$/.test(t) ? t : `${t}.`; };
   if (u.status === 'blocked') agentNews.push({ id: u.id, line: `"${u.title}" is blocked: ${said(u.blocker, 1)} Once that's sorted, follow up from the Tasks tab.` });
   if (u.status === 'needs-you') agentNews.push({ id: u.id, line: `"${u.title}" needs you: ${said(u.blocker, 2)} Answer it with Follow up in the Tasks tab.` });
@@ -1645,10 +1655,12 @@ function showResultCard(id) {
   if (!t || act.active()) return;
   const open = t.worktree && !t.resolved;
   const meta = [t.filesChanged ? `${t.filesChanged} file${t.filesChanged === 1 ? '' : 's'} changed` : open ? '' : 'No files changed', open ? `branch ${t.worktree.branch}` : ''].filter(Boolean).join(' · ');
-  const lines = [firstSentences(t.summary, 2) || t.last, meta].filter(Boolean);
-  const foot = open ? 'Say "merge it" · "discard it" · "review the changes"' : 'Details in the Tasks tab';
+  const doubt = t.review && t.review.verdict !== 'ok';
+  const lines = [firstSentences(t.summary, 2) || t.last, ...(doubt ? t.review.gaps.slice(0, 2).map(g => `⚠ ${g}`) : []), meta].filter(Boolean);
+  const foot = doubt ? (open ? 'Say "follow up" · "review the changes" · "discard it"' : 'Say "follow up" · details in the Tasks tab')
+    : open ? 'Say "merge it" · "discard it" · "review the changes"' : 'Details in the Tasks tab';
+  const head = doubt ? (t.review.verdict === 'incomplete' ? 'Not finished' : 'Needs a check') : { done: 'Done', blocked: 'Blocked', 'needs-you': 'Needs you' }[t.status] || 'Stopped';
   const displayId = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id;
-  const head = { done: 'Done', blocked: 'Blocked', 'needs-you': 'Needs you' }[t.status] || 'Stopped';
   overlays.get(displayId)?.win.webContents.send('plan-pending', { title: `${head}: ${t.title}`, lines, foot: AGENT_WAITING.includes(t.status) && !open ? 'Follow up in the Tasks tab' : foot, tone: 'tell' });
   resultCardUp = true; focusAgent(id);
   clearTimeout(resultCardTimer); resultCardTimer = setTimeout(clearResultCard, RESULT_CARD_MS);
@@ -1689,11 +1701,36 @@ async function agentCommand(cmd) {
     if (waiting) focusAgent(waiting.id);
     return say(statusSpeech(agents.list()));
   }
+  if (cmd === 'followup') {
+    const t = followUpTarget();
+    if (!t) return say("There's no finished agent task to follow up.");
+    clearResultCard();
+    const r = offerReviewFollowUp(t.id);
+    return r.error ? say(r.error) : null;
+  }
   const t = openAgentTask();
   if (!t) return say(`There's no agent work waiting to ${cmd}.`);
   clearResultCard();
   const r = await (cmd === 'merge' ? mergeTask(t.id) : discardTask(t.id));
   say(r.speech);
+}
+
+// The task "follow up" means: the focused one while it is recent, else the newest ended (done or failed) one.
+function followUpTarget() {
+  const ended = t => t && ['done', 'failed'].includes(t.status);
+  const focused = agentFocused() ? agents.get(agentFocus.id) : null;
+  return ended(focused) ? focused : agents.list().filter(ended).sort((a, b) => a.endedAt - b.endedAt).pop() || null;
+}
+// "Follow up" / Send back after Buddy's review: a follow-up whose added scope is what the review found missing
+// (reviewNote), offered through offerFollowUp like any other follow-up, so followUpSpec checks the folder and
+// network again and the new attempt never gets broader access than the user grants now.
+function offerReviewFollowUp(id, note = '') {
+  const t = agents.get(id);
+  if (!t || !['done', 'failed'].includes(t.status) || !t.instructions) return { error: 'There is nothing to follow up.' };
+  if (t.worktree && !t.resolved) return { error: `Its changes are still on branch ${t.worktree.branch}. Merge or discard them first, then say follow up.` };
+  const review = t.review || reviewTask(t);
+  log(`agent ${id} review follow-up (${review.verdict}, ${review.gaps.length} gaps)`);
+  return offerFollowUp(id, { note, review: reviewNote(review) });
 }
 
 // Each finished task (done, failed, or cancelled after it started) leaves one new handoff note in the vault.
@@ -1730,12 +1767,12 @@ ipcMain.handle('agents:discard', async (_e, id) => { clearResultCard(); const r 
 function offerFollowUp(id, opts = {}) {
   const t = agents.get(id);
   if (store.get().access === 'look') return { error: 'Look only: Buddy never starts agents' };
-  if (act.active() || listening || mode !== 'idle') return { error: 'Buddy is busy, try again in a moment' }; // a turn may still propose its own action
+  if (act.active() || listening) return { error: 'Buddy is busy, try again in a moment' };
   if (t && agents.list().some(x => x.parentId === id && ['queued', 'running'].includes(x.status))) return { error: 'a follow-up of this task is already running' };
   const s = store.get();
   const spec = followUpSpec(t, agents.chain(id), opts,
     { folder: s.agentFolder, network: s.agentNetwork, folderProblem: f => agentFolderProblem(f) });
-  if (spec.error) { log(`agent ${id} ${opts.note ? 'follow-up' : 'retry'} refused: ${spec.error}`); return { error: spec.error }; }
+  if (spec.error) { log(`agent ${id} ${opts.note || opts.review ? 'follow-up' : 'retry'} refused: ${spec.error}`); return { error: spec.error }; }
   log(`agent ${id} ${spec.origin} requested${spec.risky ? ` (asked: ${spec.why})` : ''}`);
   taskQueue = [];
   const a = { ...spec, goal: `${spec.origin === 'followup' ? 'follow up on' : 'retry'} the agent task ${t.title}`, displayId: screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id };
@@ -1743,8 +1780,17 @@ function offerFollowUp(id, opts = {}) {
   offerTask(a, `${verb} ${t.title}? Press Enter to start it.`, `${spec.origin === 'followup' ? 'Following up on' : 'Retrying'} ${t.title}.`);
   return {};
 }
-ipcMain.handle('agents:retry', (_e, id) => offerFollowUp(id));
-ipcMain.handle('agents:follow-up', (_e, req) => offerFollowUp(String(req?.id || ''), { note: String(req?.note || ''), network: req?.network === true }));
+// From the panel only while Buddy is idle: a turn may still propose its own action. (The voice "follow up" runs
+// inside its own turn, which proposes nothing else.)
+const panelIdle = () => (mode === 'idle' ? null : { error: 'Buddy is busy, try again in a moment' });
+ipcMain.handle('agents:retry', (_e, id) => panelIdle() || offerFollowUp(id));
+ipcMain.handle('agents:follow-up', (_e, req) => panelIdle() || offerFollowUp(String(req?.id || ''), { note: String(req?.note || ''), network: req?.network === true }));
+// Send back with Buddy's review: a follow-up whose added scope is the review's gaps (offerReviewFollowUp).
+ipcMain.handle('agents:followup', (_e, id) => {
+  if (panelIdle()) return panelIdle();
+  clearResultCard();
+  return offerReviewFollowUp(String(id || ''));
+});
 ipcMain.handle('agents:pick-folder', async () => {
   const current = store.get().agentFolder;
   pickingFolder = true;

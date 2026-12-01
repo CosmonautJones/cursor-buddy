@@ -10,7 +10,7 @@ const path = require('node:path');
 const FIELDS = {
   turn: { n: ['transcriptMs', 'firstTokenMs', 'firstAudioMs', 'totalMs', 'points', 'marks', 'marksDropped', 'bridgeAudioMs', 'deepFirstAudioMs'], e: ['model', 'mode', 'access', 'category', 'kind', 'brain'], b: ['failed', 'escalated', 'cancelled'] },
   action: { e: ['kind', 'outcome', 'by', 'access', 'reason', 'decision'], b: ['risky'] },
-  agent: { n: ['durationMs', 'filesChanged'], e: ['phase', 'outcome', 'backend', 'tier', 'model'], b: ['cancelled', 'network'] },
+  agent: { n: ['durationMs', 'filesChanged', 'gaps'], e: ['phase', 'outcome', 'backend', 'tier', 'model', 'verdict'], b: ['cancelled', 'network'] },
   teach: { n: ['step', 'total'], e: ['result'] },
   error: { e: ['code', 'where'] },
   codex: { n: ['attempt', 'delayMs'], e: ['state', 'code'], b: ['restart', 'rateLimited'] },

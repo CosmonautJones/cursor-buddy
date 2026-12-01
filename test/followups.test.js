@@ -189,3 +189,42 @@ test('agentNote records a blocked attempt and its place in the chain', () => {
   assert.match(note, /^- Problem: no network$/m);
   assert.doesNotMatch(V.agentNote({ id: 'a1', title: 'x', folder: 'D:\\w', status: 'done', files: [] }), /Attempt:/);
 });
+
+// Merged with Buddy's review (src/agent-review.js): sending a doubtful result back is a follow-up like any other,
+// so it joins the history chain and is held to the same folder and network rechecks.
+test('followUpSpec with a review note: gaps go to the agent, access is rechecked and never widened', () => {
+  const { reviewTask, reviewNote } = require('../src/agent-review');
+  const parent = { id: 'a1', title: 'fix tests', instructions: 'make the tests pass', folder: 'D:\\w', status: 'done', network: false, summary: 'All tests pass.', commands: [], files: [] };
+  const review = reviewTask(parent);
+  assert.notStrictEqual(review.verdict, 'ok');
+  const current = { folder: 'D:\\w', network: true, folderProblem: () => null };
+  const spec = followUpSpec(parent, [parent], { review: reviewNote(review) }, current);
+  assert.strictEqual(spec.origin, 'followup');
+  assert.strictEqual(spec.parentId, 'a1');
+  assert.match(spec.instructions, /^make the tests pass/);
+  assert.match(spec.instructions, /Buddy's review of the earlier attempt found these gaps:\n- It says tests pass, but it never ran a test command\./);
+  assert.doesNotMatch(spec.instructions, /Follow-up from the user/);
+  assert.strictEqual(spec.network, false); // the earlier attempt had no network: a review follow-up does not add it
+  assert.ok(!spec.risky);
+  // The folder was removed from the list since: refused, review or not.
+  assert.match(followUpSpec(parent, [parent], { review: 'x' }, { ...current, folderProblem: () => 'not in your agent folders' }).error, /not in your agent folders/);
+  assert.match(followUpSpec(parent, [parent], { review: 'x' }, { ...current, folder: 'D:\\other' }).error, /agent folder changed/);
+  // A user note and the review travel together.
+  const both = followUpSpec(parent, [parent], { note: 'also update the changelog', review: reviewNote(review) }, current);
+  assert.ok(both.instructions.indexOf('Follow-up from the user: also update the changelog') < both.instructions.indexOf("Buddy's review"));
+  assert.strictEqual(both.note, 'also update the changelog');
+});
+
+test('AgentManager: a follow-up attempt records followUpOf, keeps its own commands and review', async () => {
+  const children = [], m = manager(children);
+  const a = m.start({ title: 'fix', instructions: 'x', folder: 'D:\\w' });
+  children[0].finish(0, [say('Fixed it.'), completed]); await tick();
+  m.setReview(a, { verdict: 'check', gaps: ['no tests ran'], checked: [] });
+  const b = m.start({ title: 'fix', instructions: 'x', folder: 'D:\\w', parentId: a, origin: 'followup' });
+  const t = m.get(b);
+  assert.strictEqual(t.followUpOf, a);
+  assert.strictEqual(t.attempt, 2);
+  assert.strictEqual(t.review, null);
+  assert.deepStrictEqual(m.get(a).review.gaps, ['no tests ran']);
+  children[1].finish(0, [say('Done.'), completed]); await tick();
+});

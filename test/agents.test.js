@@ -37,7 +37,9 @@ test('parseEvent on a recorded codex exec --json run (0.162.1, paths sanitised)'
   assert.strictEqual(evs[3].kind, 'progress');
   assert.match(evs[3].text, /^running New-Item -ItemType File -Path a\.txt,b\.txt/);
   assert.ok(evs[3].text.length <= 'running '.length + 60);
-  assert.strictEqual(evs[4], null); // command finished: nothing new to show
+  assert.strictEqual(evs[4].kind, 'command'); // a finished command: evidence for the review, not a progress line
+  assert.strictEqual(evs[4].exit, 0);
+  assert.match(evs[4].command, /^New-Item -ItemType File/);
   assert.strictEqual(evs[5].kind, 'message');
   assert.match(evs[5].text, /^Created a\.txt and b\.txt/);
   assert.strictEqual(evs[6].kind, 'done');
@@ -312,7 +314,7 @@ test('AgentManager persists tasks; queued and running ones load as cancelled', a
     assert.strictEqual(list[1].last, 'Buddy was closed');
     assert.deepStrictEqual(list[0].files, ['x.txt']);
     assert.strictEqual(list[0].summary, 'All tests pass. Nothing changed. Bye.');
-    assert.deepStrictEqual(m2.get(a), { ...list[0], instructions: 'first', network: true, effort: '' });
+    assert.deepStrictEqual(m2.get(a), { ...list[0], instructions: 'first', network: true, effort: '', commands: [] });
     assert.strictEqual(m2.get('nope'), null);
     assert.strictEqual(m2.start({ title: 'four', instructions: 'x', folder: 'D:\\w' }), 'a4'); // ids keep counting
     m2.cancelAll(); m.cancelAll();
@@ -438,4 +440,34 @@ test('statusSpeech: running tasks with minutes and last line, queued count, one 
   ];
   assert.strictEqual(statusSpeech(list, now), 'Fix tests: 4 minutes in, running npm test. 1 queued. Clean CSVs is done and waiting for you: say merge it or discard it.');
   assert.strictEqual(statusSpeech([], now), 'No agents are running.');
+});
+
+test('AgentManager keeps finished commands with exit codes as evidence, stores a review and persists both', async () => {
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'cb-agents-')), file = path.join(dir, 'agents.json');
+  const children = [];
+  const m = new AgentManager({ exe: () => 'codex.exe', spawnFn: fakeSpawn(children), kill: () => {}, file });
+  const id = m.start({ title: 'fix tests', instructions: 'make the tests pass', folder: 'D:\\w', followUpOf: 'a0' });
+  const cmd = (command, exit) => JSON.stringify({ type: 'item.completed', item: { type: 'command_execution', command, exit_code: exit, status: 'completed' } });
+  children[0].finish(0, [cmd('npm test', 1), cmd('npm test', 0), ...ok]);
+  await tick();
+  const t = m.get(id);
+  assert.deepStrictEqual(t.commands, [{ command: 'npm test', exit: 1 }, { command: 'npm test', exit: 0 }]);
+  assert.strictEqual(t.last, 'All tests pass. Nothing changed. Bye.'); // commands never replace the last line
+  assert.strictEqual(t.followUpOf, 'a0');
+  assert.ok(!('commands' in m.list()[0])); // the board view stays small
+  m.setReview(id, { verdict: 'check', gaps: ['x'], checked: [] });
+  assert.deepStrictEqual(m.list()[0].review.gaps, ['x']);
+  const again = new AgentManager({ exe: () => 'codex.exe', spawnFn: fakeSpawn([]), kill: () => {}, file });
+  assert.strictEqual(again.get(id).review.verdict, 'check');
+  assert.strictEqual(again.get(id).commands.length, 2);
+  assert.strictEqual(again.get(id).followUpOf, 'a0');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('agentIntent: "follow up" only while a result is recent; naming the agent always works', () => {
+  assert.strictEqual(agentIntent('follow up', { recent: true }), 'followup');
+  assert.strictEqual(agentIntent('Okay, send it back.', { recent: true }), 'followup');
+  assert.strictEqual(agentIntent('follow up', { recent: false }), null);
+  assert.strictEqual(agentIntent('have the agent follow up on that'), 'followup');
+  assert.strictEqual(agentIntent('follow up with Sam about the invoice'), null);
 });
