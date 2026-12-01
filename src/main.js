@@ -23,7 +23,8 @@ const { holdActionSpeech, actionPoint, actionLabel, pillText, fireAt, classifyRe
 const { executionDecision, LEVELS, LEVEL_NAMES, riskOf, levelCommand, typeRefusal, splitTasks } = require('./policy');
 const { MODES, MODE_IDS, modeFor, modeCommand } = require('./modes');
 const { createInput, pasteText, winText } = require('./input');
-const { AgentManager, ENDED: AGENT_ENDED, WAITING: AGENT_WAITING, followUpSpec, validateAgentFolder, allowedAgentFolder, firstSentences, reviewIntent, agentIntent, statusSpeech, gitDiff, reviewText } = require('./agents');
+const { findClaude } = require('./claude');
+const { AgentManager, BACKENDS: AGENT_BACKENDS, claudeModel, ENDED: AGENT_ENDED, WAITING: AGENT_WAITING, followUpSpec, validateAgentFolder, allowedAgentFolder, firstSentences, reviewIntent, agentIntent, statusSpeech, gitDiff, reviewText } = require('./agents');
 const { reviewTask, reviewSpeech, reviewNote } = require('./agent-review');
 const { prepareWorktree, worktreeChanges, removeWorktree, mergeWorktree, mergeSpeech } = require('./worktree');
 const { teachIntent, isHowTo, teachCommand, createLesson, frameDiff, grayscale, shouldAutoCheck, AUTO } = require('./teach');
@@ -742,6 +743,17 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
 }
 
 // ---------- brains (SPEC §9.3) ----------
+// A task's provider, tier, model and network as they will be approved: the provider the TASK tag asked for or
+// Settings' agentProvider; the model the tier resolves to now on that provider (none: the plan default); network
+// only when Settings allow it and the provider honours it (Claude Code has no network tools, so never).
+function taskBrain(provider, tier = 'standard', s = store.get()) {
+  provider = AGENT_BACKENDS[provider] ? provider : s.agentProvider;
+  const network = !!s.agentNetwork && AGENT_BACKENDS[provider].network !== false;
+  if (provider === 'claude') return { provider, tier, network, model: claudeModel(tier), effort: '' };
+  const b = brainFor(tier, s);
+  return { provider, tier, network, model: b?.model || '', effort: b?.effort || '' };
+}
+
 // Talk (Luna, fast) answers first; when it says a bridge sentence plus [DEEP], the thinker answers the same question
 // with the same screenshots on the same turn. Agent tiers pick the model codex exec runs. Every pick is checked
 // against the plan's model list (brain.catalog), so fewer models just means a fallback.
@@ -895,10 +907,7 @@ function mapAction(a, screens, goal) {
   const pointed = 'x' in a || 'x1' in a;
   if (pointed && !at) { log(`action ${a.kind} off screen, ignored`); return null; }
   const cursorDisplay = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
-  if (a.kind === 'task') { // what gets approved, including the model its tier resolves to now (none: the plan default)
-    const tier = a.tier || 'standard', b = brainFor(tier);
-    a = { ...a, folder: store.get().agentFolder, network: store.get().agentNetwork, tier, model: b?.model || '', effort: b?.effort || '' };
-  }
+  if (a.kind === 'task') a = { ...a, ...taskBrain(a.provider, a.tier), folder: store.get().agentFolder }; // what gets approved
   return { ...a, label: actionLabel(a), goal, at, displayId: at ? at.local.displayId : cursorDisplay.id, x: at?.local.x, y: at?.local.y, x2: at?.to?.local.x, y2: at?.to?.local.y };
 }
 
@@ -1502,7 +1511,7 @@ let pendingTasks = null, taskQueue = [], agentCaptionAt = 0; // pendingTasks: wa
 const agentNews = [];
 // Buddy's own state, the vault (even with vault memory off) and Codex's home are never an agent's workspace.
 const agentProtected = () => [app.getPath('userData'), vault.resolveVault(store.get().vaultPath, { home: app.getPath('home') }),
-  process.env.CODEX_HOME || path.join(app.getPath('home'), '.codex')];
+  process.env.CODEX_HOME || path.join(app.getPath('home'), '.codex'), process.env.CLAUDE_CONFIG_DIR || path.join(app.getPath('home'), '.claude')];
 const folderRules = () => ({ home: app.getPath('home'), env: process.env, protect: agentProtected() });
 // A folder may hold agents only while it is in the user's list (settings.agentFolders) and passes the blocklist.
 const agentFolderProblem = (folder = store.get().agentFolder) => allowedAgentFolder(folder, store.get().agentFolders, folderRules());
@@ -1517,7 +1526,7 @@ function startAgent(a) {
   if (why) return Promise.reject(new Error(`agent folder: ${why}`));
   const run = agentStarts.then(async () => {
     const worktree = await prepareWorktree({ folder, id: agents.nextId(), root: worktreeRoot(), git: runGitLong, log });
-    agents.start({ title: a.title, instructions: a.instructions, folder, network, tier: a.tier, model: a.model, effort: a.effort, worktree, parentId: a.parentId, origin: a.origin, note: a.note, context: a.context });
+    agents.start({ title: a.title, instructions: a.instructions, folder, network, tier: a.tier, model: a.model, effort: a.effort, worktree, parentId: a.parentId, origin: a.origin, note: a.note, context: a.context, backend: a.provider || 'codex' });
     track('feature', { name: 'agent' });
   });
   agentStarts = run.catch(() => {});
@@ -1558,7 +1567,7 @@ function offerNextTask(before = '') {
 // A folder was just chosen: offer the task(s) that were waiting for one, like any other action.
 function reofferTask() {
   if (!pendingTasks || act.active() || listening) return;
-  const list = pendingTasks.map(t => ({ ...t, folder: store.get().agentFolder, network: store.get().agentNetwork }));
+  const list = pendingTasks.map(t => ({ ...t, folder: store.get().agentFolder, network: store.get().agentNetwork && AGENT_BACKENDS[t.provider || 'codex']?.network !== false }));
   pendingTasks = null;
   const a = taskBatch(list, list[0].goal);
   offerTask(a, a.batch ? `Got it. Shall I start these ${a.batch.length} agents?` : `Got it. Shall I start the agent on ${a.title}?`, `Got it. Starting the agent on ${a.title}.`);
@@ -1773,7 +1782,8 @@ function offerFollowUp(id, opts = {}) {
   const spec = followUpSpec(t, agents.chain(id), opts,
     { folder: s.agentFolder, network: s.agentNetwork, folderProblem: f => agentFolderProblem(f) });
   if (spec.error) { log(`agent ${id} ${opts.note || opts.review ? 'follow-up' : 'retry'} refused: ${spec.error}`); return { error: spec.error }; }
-  log(`agent ${id} ${spec.origin} requested${spec.risky ? ` (asked: ${spec.why})` : ''}`);
+  if (spec.repick) { const b = taskBrain(spec.provider, spec.tier, s); Object.assign(spec, { model: b.model, effort: b.effort }); delete spec.repick; } // another provider: its own model for the tier
+  log(`agent ${id} ${spec.origin} requested on ${spec.provider}${spec.risky ? ` (asked: ${spec.why})` : ''}`);
   taskQueue = [];
   const a = { ...spec, goal: `${spec.origin === 'followup' ? 'follow up on' : 'retry'} the agent task ${t.title}`, displayId: screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id };
   const verb = spec.origin === 'followup' ? 'Follow up on' : 'Retry';
@@ -1784,7 +1794,7 @@ function offerFollowUp(id, opts = {}) {
 // inside its own turn, which proposes nothing else.)
 const panelIdle = () => (mode === 'idle' ? null : { error: 'Buddy is busy, try again in a moment' });
 ipcMain.handle('agents:retry', (_e, id) => panelIdle() || offerFollowUp(id));
-ipcMain.handle('agents:follow-up', (_e, req) => panelIdle() || offerFollowUp(String(req?.id || ''), { note: String(req?.note || ''), network: req?.network === true }));
+ipcMain.handle('agents:follow-up', (_e, req) => panelIdle() || offerFollowUp(String(req?.id || ''), { note: String(req?.note || ''), network: req?.network === true, provider: typeof req?.provider === 'string' ? req.provider : '' }));
 // Send back with Buddy's review: a follow-up whose added scope is the review's gaps (offerReviewFollowUp).
 ipcMain.handle('agents:followup', (_e, id) => {
   if (panelIdle()) return panelIdle();
@@ -2047,6 +2057,9 @@ ipcMain.handle('history:copy', async (_e, text) => { if (typeof text !== 'string
 ipcMain.handle('history:clear', () => { history.clear(); broadcast('history', []); return []; });
 ipcMain.handle('open-log', () => shell.openPath(logFile));
 ipcMain.handle('codex:recheck', () => recheckCodex());
+// Whether the optional Claude Code CLI is installed (Settings shows it next to the provider choice). Sign-in is the
+// user's own `claude` login: Buddy never reads or stores it, so a missing sign-in shows on the task's card.
+ipcMain.handle('claude:check', () => { try { findClaude(); return { found: true }; } catch (err) { return { found: false, error: err.message }; } });
 ipcMain.handle('codex:rate-limits', () => brain.rateLimits());
 ipcMain.handle('voice:preview', () => new Promise(resolve => {
   const done = (_e, d) => { clearTimeout(timer); resolve(d); };
@@ -2298,7 +2311,7 @@ async function preparePanelSnapshot() {
       { id: 's1', title: 'rename trip photos', folder: 'D:\\Photos', status: 'done', startedAt: now - 64_000, endedAt: now - 41_000, last: '', summary: 'Renamed 214 photos with the date first and kept scripts/rename.ps1.', files: ['scripts\\rename.ps1', 'README.md'], filesChanged: 2 },
       { id: 's2', title: 'fix failing tests', folder: 'D:\\code\\app', status: 'running', startedAt: now - 19_000, endedAt: null, last: 'running npm test', summary: '', files: [], filesChanged: 0, tier: 'deep', model: 'gpt-6-astra' },
       { id: 's3', title: 'update the changelog', folder: 'D:\\code\\app', status: 'running', startedAt: now - 7_000, endedAt: null, last: 'edited 1 file', summary: '', files: ['CHANGELOG.md'], filesChanged: 1 },
-      { id: 's4', title: 'clean up csv exports', folder: 'D:\\data', status: 'queued', startedAt: null, endedAt: null, last: 'queued', summary: '', files: [], filesChanged: 0 },
+      { id: 's4', title: 'clean up csv exports', folder: 'D:\\data', status: 'queued', startedAt: null, endedAt: null, last: 'queued', summary: '', files: [], filesChanged: 0, backend: 'claude', model: '' },
       { id: 's5', title: 'download the reports', folder: 'D:\\data', status: 'blocked', startedAt: now - 300_000, endedAt: now - 290_000, last: "Agents can't reach the internet.", blocker: "Agents can't reach the internet.", summary: '', files: [], filesChanged: 0, rootId: 's5', attempt: 1 },
       { id: 's8', title: 'tidy the csv names', folder: 'D:\\data', status: 'needs-you', startedAt: now - 200_000, endedAt: now - 150_000, last: 'Should dates go first or last in the names?', blocker: 'Should dates go first or last in the names?', summary: '', files: [], filesChanged: 0, rootId: 's8', attempt: 1 },
       { id: 's6', title: 'tidy the notes folder', folder: 'D:\\notes', status: 'cancelled', startedAt: now - 900_000, endedAt: now - 880_000, last: 'Buddy was closed', summary: '', files: [], filesChanged: 0 },

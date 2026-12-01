@@ -60,7 +60,9 @@ function actionLabel(a) {
     }
     case 'task': {
       const where = a.folder ? ` · in ${a.folder.replace(/[\\/]+$/, '').split(/[\\/]/).pop()}` : '';
-      return a.batch ? `start ${a.batch.length} agents: ${a.batch.map(t => t.title).join(', ')}${where}` : `${{ followup: 'follow up agent', rerun: 'rerun agent' }[a.origin] || 'start agent'}: ${a.title}${a.tier === 'deep' ? ' · deep' : ''}${a.parentId && a.network ? ' · network on' : ''}${where}`;
+      // The provider shows whenever it isn't the default ChatGPT one, so the approval says who runs it.
+      const who = t => (t.provider === 'claude' ? ' · Claude Code' : '');
+      return a.batch ? `start ${a.batch.length} agents: ${a.batch.map(t => `${t.title}${who(t)}`).join(', ')}${where}` : `${{ followup: 'follow up agent', rerun: 'rerun agent' }[a.origin] || 'start agent'}: ${a.title}${a.tier === 'deep' ? ' · deep' : ''}${who(a)}${a.parentId && a.network ? ' · network on' : ''}${where}`;
     }
     case 'plan': return `run plan: ${a.title || 'this task'} (${a.steps.length} step${a.steps.length === 1 ? '' : 's'})`;
     case 'level': return `switch to ${a.name}`;

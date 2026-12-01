@@ -60,11 +60,16 @@ How the follow-up and review branches were combined (merge commit on `main`): bo
 
 Remaining gaps: the review reads evidence, not code, so a wrong result that looks complete can pass ("review the changes" is still the deeper model check); a follow-up can't continue inside the parent's unmerged worktree; overlapping edits between parallel tasks are only caught at merge time.
 
-### 3.4 Providers (`src/codex.js`, `src/brains.js`, `src/agents.js`)
+### 3.4 Providers (`src/codex.js`, `src/brains.js`, `src/agents.js`, `src/claude.js`)
 
-- The voice brain is `codex app-server` signed in with ChatGPT. Owner rule (SPEC intro and §3 non-goals): **ChatGPT sign-in only, never an OpenAI API key.**
+- The voice brain is `codex app-server` signed in with ChatGPT. Owner rule (SPEC intro and §3 non-goals): **sign-in only, never an API key**, extended on 2026-12-01 to the user's own Claude Code sign-in for agents.
 - `brains.js` picks talk, think and agent-tier models from the plan's own model list, with fallbacks.
-- Agents go through a `backend` object `{ id, exe(), args(task), env(env), prompt(task), parseEvent(line) }`. Only `codexBackend` exists. `test/agents.test.js` already runs the manager on a fake backend, and each task records `backend`.
+- Agents run on one of two backends (`BACKENDS` in `src/agents.js`), each `{ id, label, network, commands, exe(), args(task), env(env), prompt(task), parseEvent(line) }`:
+  - **ChatGPT (`codex`, default, unchanged):** `codex exec` in the measured `workspace-write` sandbox; commands, tests and (if allowed) network.
+  - **Claude Code (`claude`, opt-in):** `claude -p --restricted` with only Read/Edit/Write/Glob/Grep, `--permission-mode dontAsk`, no MCP, no session kept. No commands or web: Claude Code has no command sandbox on Windows, so this is what keeps it in the folder and offline. Network is never on for it. The env allowlist drops every Anthropic key and token, so it uses only the user's own `claude` sign-in.
+- Choice: Settings → Tasks → *Agents run on* (`agentProvider`, default ChatGPT), with a note on what Claude Code can't do and whether it is installed. Per task: a `claude:` TASK tag when the user asks for Claude, the approval label (`· Claude Code`), the provider on every card, and a provider pick in Follow up (Retry keeps the task's own).
+- Same rules and evidence: folder checks, worktrees, approval, BLOCKED / NEEDS YOU, changed files and Buddy's review all run unchanged. Claude tasks record no commands (none can run), so a task that asked for tests gets "You asked for tests, but it never ran any".
+- Measured on Linux with Claude Code 2.1.333: a write outside the folder was refused, Bash didn't exist, a write inside worked (`test/fixtures/claude-stream.jsonl`). Details: SPEC "Claude Code as a second agent provider".
 
 ### 3.5 Tests
 
@@ -76,6 +81,7 @@ Remaining gaps: the review reads evidence, not code, so a wrong result that look
 | + permissions | 430 | 425 | 5 |
 | + follow-ups | 442 | 437 | 5 |
 | + review (with 2 new tests for the combined follow-up path) | 453 | 448 | 5 |
+| + Claude Code provider (`test/claude-provider.test.js`, stubbed CLI) | 465 | 460 | 5 |
 
 The same five fail every time, all Windows assumptions (**confirm on Windows**):
 
@@ -84,7 +90,7 @@ The same five fail every time, all Windows assumptions (**confirm on Windows**):
 | `agents.test.js`: AgentManager passes only an allowlisted environment | Asserts a `SystemRoot` key, which only exists on Windows |
 | `worktree.test.js`: prepareWorktree, 2× mergeWorktree, removeWorktree | `prepareWorktree` runs `path.win32.normalize` on the repo path, which breaks `/tmp/...` on Linux |
 
-Not verified: anything needing Electron, the Windows input helper, a live Codex sign-in or the vault. No interactive desktop check was done on the merged code.
+Not verified: anything needing Electron, the Windows input helper, a live Codex sign-in, a Claude Code run on Windows or the vault. No interactive desktop check was done on the merged code. The Tasks tab with the provider picker was rendered in Chromium with a stubbed `window.buddy` only.
 
 ## 4. Next steps, in order
 
@@ -93,11 +99,11 @@ Not verified: anything needing Electron, the Windows input helper, a live Codex 
 3. **Recheck queued tasks when a folder is removed** (the known gap in §3.2).
 4. **Earlier conflict warnings**: when parallel tasks share a work folder, compare changed-file lists as they arrive and warn on overlap before merge.
 5. **Deeper review on demand or for risky tasks**: optionally follow `reviewTask` with one model turn over the diff and goal, keeping the pattern check as the always-on floor.
-6. **Claude Code CLI as a second agent backend** (see §5). Optional, off by default; ChatGPT stays the default.
+6. **Claude Code on Windows** (built, see §3.4 and §5): run one task with `agentProvider: claude` and check the flags are accepted by the installed CLI, a write outside the folder (also through a junction) is refused, and the card, review and merge work. Optionally let Buddy's check say "Claude Code can't run tests" instead of only "never ran any".
 
-## 5. Claude Code CLI: the simplest second provider
+## 5. Claude Code CLI: the second provider (built 2026-12-01)
 
-Why this one: `AgentManager` already takes a backend object, so a second provider is one new object and a setting, with no change to the queue, worktrees, board or review. Claude Code (`claude`) has a non-interactive mode with streaming JSON events, much like `codex exec --json`.
+Built as planned below, with one decision the plan left open: **file tools only**. Claude Code has no command sandbox on Windows, so instead of trusting `--allowedTools` patterns for shell commands, the backend gets no command or web tools at all. That keeps the "folder only, network off unless allowed" rule without a new sandbox, at the cost of no tests or scripts on Claude tasks. Where the choice lives: both a setting (`agentProvider`) and per task. The original plan, kept for reference:
 
 What a `claudeBackend` needs (flags checked against `claude --help` for version 2.1.333 on 2026-12-01; **re-check on the user's installed version** and measure the sandbox on Windows before shipping):
 
@@ -114,6 +120,8 @@ Open questions for the owner and for measurement:
 - Voice and vision stay on Codex. A second voice brain is a much larger change and isn't proposed here.
 
 ## 6. Files
+
+Claude Code provider (2026-12-01, draft PR): `src/claude.js` (new), `src/agents.js`, `src/settings.js`, `src/prompt.js`, `src/actions.js`, `src/main.js`, `src/panel/panel.html`, `src/panel/panel.js`, `src/panel/view.js`, `docs/SPEC.md`, `docs/HANDOFF.md`, `README.md`, tests `test/claude-provider.test.js` (new), `test/fixtures/claude-stream.jsonl` (new), `test/prompt.test.js` (prompt budget +40 characters for the `claude:` tag).
 
 Merged into `main` on 2026-12-01: `README.md`, `docs/SPEC.md`, `docs/HANDOFF.md`, `src/actions.js`, `src/agent-review.js` (new), `src/agents.js`, `src/events.js`, `src/main.js`, `src/overlay/text.js`, `src/panel/panel.css`, `src/panel/panel.html`, `src/panel/panel.js`, `src/panel/view.js`, `src/policy.js` (approval label only), `src/settings.js`, `src/vault.js`, and tests `test/agent-review.test.js` (new), `test/agents.test.js`, `test/followups.test.js` (new), `test/panel.test.js`, `test/settings.test.js`.
 
