@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { sanitizeText, looksSecret } = require('./vault');
 const { credentialLike } = require('./policy');
+const { writeJsonAtomic, readJson } = require('./jsonfile');
 
 const MAX = { rule: 30, lesson: 100, recipe: 50, app: 40 };
 const BLOCK_MAX = 900;
@@ -194,13 +195,11 @@ function shotsToPrune(files, lessons, now = Date.now()) {
 // onChange: called after every write (main tells the panel).
 function createLearned(file, { now = Date.now, shotsDir = file ? path.join(path.dirname(file), 'learned-shots') : null, onChange = () => {} } = {}) {
   let rows = [];
-  if (file) try { const ids = new Set(); rows = JSON.parse(fs.readFileSync(file, 'utf8')).map(clean).filter(r => r && !ids.has(r.id) && ids.add(r.id)); } catch {}
+  if (file) { const ids = new Set(); rows = (readJson(file, { valid: Array.isArray }).data || []).map(clean).filter(r => r && !ids.has(r.id) && ids.add(r.id)); }
   const save = () => {
     onChange();
     if (!file) return;
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(`${file}.tmp`, JSON.stringify(rows, null, 2));
-    fs.renameSync(`${file}.tmp`, file);
+    writeJsonAtomic(file, rows); // flushed, renamed into place, last good copy kept (src/jsonfile.js)
   };
   const dropShot = r => { if (shotsDir && r?.shot) try { fs.unlinkSync(path.join(shotsDir, r.shot)); } catch {} };
   const copy = r => (r ? JSON.parse(JSON.stringify(r)) : null);

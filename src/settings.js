@@ -1,7 +1,7 @@
 // Persisted settings (settings.json) and conversation history (history.json).
 const path = require('node:path');
-const fs = require('node:fs');
 const { EventEmitter } = require('node:events');
+const { writeJsonAtomic, readJson } = require('./jsonfile');
 
 const DEFAULTS = {
   model: 'gpt-6-luna', fast: true, voice: 'af_heart', speed: 1.05, sttModel: 'onnx-community/whisper-small.en',
@@ -61,20 +61,24 @@ function normalize(obj) {
   return out;
 }
 
-const readJson = file => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
-const writeJson = (file, data) => { try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(data, null, 2)); } catch {} };
+// Saves are atomic with a last good copy, and a file that doesn't parse is set aside and recovered (src/jsonfile.js).
+// A failed save is logged, never thrown: the app keeps running on what it has in memory.
+const writeJson = (file, data, log) => { try { writeJsonAtomic(file, data); } catch (err) { log(`${path.basename(file)}: save failed: ${err.message}`); } };
+const isObject = d => !!d && typeof d === 'object' && !Array.isArray(d);
 
-function createStore(dir) {
+// log: where save failures and recoveries are reported (main's log).
+function createStore(dir, { log = () => {} } = {}) {
   const file = path.join(dir, 'settings.json');
   const store = new EventEmitter();
-  let current = normalize(readJson(file));
-  writeJson(file, current); // fills in new keys on disk
+  // A settings file that is lost or corrupt with no good copy falls back to the safe DEFAULTS (no agent folders).
+  let current = normalize(readJson(file, { log, valid: isObject }).data);
+  writeJson(file, current, log); // fills in new keys on disk
   store.get = () => ({ ...current, agentFolders: [...current.agentFolders] });
   store.set = patch => {
     const next = normalize({ ...current, ...patch });
     const changed = Object.keys(next).filter(k => JSON.stringify(next[k]) !== JSON.stringify(current[k]));
     current = next;
-    writeJson(file, current);
+    writeJson(file, current, log);
     if (changed.length) store.emit('change', changed, store.get());
     return store.get();
   };
@@ -82,11 +86,10 @@ function createStore(dir) {
   return store;
 }
 
-function createHistory(dir, max = Infinity) {
+function createHistory(dir, max = Infinity, { log = () => {} } = {}) {
   const file = path.join(dir, 'history.json');
-  let items = readJson(file);
-  if (!Array.isArray(items)) items = [];
-  const save = () => writeJson(file, items);
+  let items = readJson(file, { log, valid: Array.isArray }).data || [];
+  const save = () => writeJson(file, items, log);
   return {
     list: () => items.slice(),
     add: ({ user, assistant, at = new Date().toISOString(), ...extra }) => { items.push({ user, assistant, at, ...extra }); items = items.slice(-max); save(); },

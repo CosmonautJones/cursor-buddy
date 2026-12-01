@@ -138,15 +138,15 @@ test('AgentManager runs two at a time, queues the rest, strips API keys and repo
   process.env.OPENAI_API_KEY = 'sk-test'; process.env.CODEX_API_KEY = 'x';
   const m = new AgentManager({ exe: () => 'codex.exe', spawnFn: fakeSpawn(children), kill: pid => killed.push(pid) });
   m.on('update', u => updates.push(u));
-  const ids = [1, 2, 3].map(i => m.start({ title: `t${i}`, instructions: 'do it', folder: 'D:\\w' }));
+  const ids = [1, 2, 3].map(i => m.start({ title: `t${i}`, instructions: 'do it', folder: `D:\\w${i}` })); // separate folders: in-place tasks in one folder take turns
   delete process.env.OPENAI_API_KEY; delete process.env.CODEX_API_KEY;
   assert.strictEqual(children.length, 2);
   assert.deepStrictEqual(m.list().map(t => t.status), ['running', 'running', 'queued']);
   const c = children[0];
   assert.ok(!('OPENAI_API_KEY' in c.opts.env) && !('CODEX_API_KEY' in c.opts.env));
   assert.strictEqual(c.opts.windowsHide, true);
-  assert.strictEqual(c.opts.cwd, 'D:\\w');
-  assert.deepStrictEqual(c.args, buildExecArgs({ folder: 'D:\\w', network: false }));
+  assert.strictEqual(c.opts.cwd, 'D:\\w1');
+  assert.deepStrictEqual(c.args, buildExecArgs({ folder: 'D:\\w1', network: false }));
   await tick();
   assert.match(c.stdinText, /Task: t1/);
   const edit = paths => JSON.stringify({ type: 'item.completed', item: { type: 'file_change', changes: paths.map(p => ({ path: p, kind: 'update' })) } });
@@ -240,7 +240,7 @@ test('AgentManager.cancelQueued: Look only stops queued tasks from starting, run
 test('AgentManager.cancelAll never starts a queued task while quitting', () => {
   const children = [], kills = [];
   const m = new AgentManager({ exe: () => 'codex.exe', spawnFn: fakeSpawn(children), kill: pid => kills.push(pid) });
-  for (const i of [1, 2, 3]) m.start({ title: `t${i}`, instructions: 'x', folder: 'D:\\w' });
+  for (const i of [1, 2, 3]) m.start({ title: `t${i}`, instructions: 'x', folder: `D:\\w${i}` });
   assert.strictEqual(children.length, 2);
   m.cancelAll();
   assert.strictEqual(children.length, 2);
@@ -329,7 +329,7 @@ test('AgentManager persists tasks; queued and running ones load as cancelled', a
 test('AgentManager.setMaxRunning applies live', () => {
   const children = [];
   const m = new AgentManager({ exe: () => 'codex.exe', spawnFn: fakeSpawn(children), kill: () => {}, maxRunning: 1 });
-  for (const i of [1, 2, 3]) m.start({ title: `t${i}`, instructions: 'x', folder: 'D:\\w' });
+  for (const i of [1, 2, 3]) m.start({ title: `t${i}`, instructions: 'x', folder: `D:\\w${i}` });
   assert.strictEqual(children.length, 1);
   m.setMaxRunning(3);
   assert.strictEqual(children.length, 3);
@@ -386,7 +386,7 @@ test('AgentManager: the frozen tier, model and effort reach codex exec and persi
   const m = new AgentManager({ exe: () => 'codex.exe', spawnFn: fakeSpawn(children), kill: () => {}, file });
   try {
     const id = m.start({ title: 'Refactor', instructions: 'x', folder: 'D:\\w', tier: 'deep', model: 'gpt-6-astra', effort: 'high' });
-    m.start({ title: 'Plain', instructions: 'y', folder: 'D:\\w' });
+    m.start({ title: 'Plain', instructions: 'y', folder: 'D:\\w2' });
     assert.strictEqual(children[0].args[children[0].args.indexOf('-m') + 1], 'gpt-6-astra');
     assert.ok(children[0].args.includes('model_reasoning_effort="high"'));
     assert.ok(!children[1].args.includes('-m'));

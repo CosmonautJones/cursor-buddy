@@ -75,7 +75,11 @@ test('createLearned: add, list, update re-sanitizes, forget, clear, atomic save 
   // Bad rows on disk are left out; good ones load.
   fs.writeFileSync(file, JSON.stringify([null, { kind: 'rule' }, { id: 'l1', kind: 'rule', text: 'ok', created: 1 }, { id: 'l1', kind: 'rule', text: 'dup', created: 2 }, { id: 'l2', kind: 'recipe', goal: 'g', steps: steps(1), created: 1 }]));
   assert.deepStrictEqual(createLearned(file).list().map(r => r.text), ['ok']);
+  // A file that doesn't parse is set aside and the last good copy loads (src/jsonfile.js); with no copy, nothing loads.
   fs.writeFileSync(file, '{not json');
+  assert.ok(createLearned(file).list().length > 0);
+  assert.ok(fs.readdirSync(dir).some(f => f.startsWith('learned.json.corrupt-')));
+  fs.writeFileSync(file, '{not json'); fs.rmSync(`${file}.bak`);
   assert.deepStrictEqual(createLearned(file).list(), []);
   s.clear(); assert.deepStrictEqual(createLearned(file).list(), []);
 });

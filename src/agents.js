@@ -9,6 +9,7 @@ const { spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
 const { EventEmitter } = require('node:events');
 const { findCodex } = require('./codex');
+const { writeJsonAtomic, readJson } = require('./jsonfile');
 
 // The measured safe flag set (docs/SPEC.md 7.2/7.6). --ignore-user-config is mandatory: with the user's
 // own config loaded the agent escaped the sandbox through an MCP tool. The prompt goes on stdin ('-').
@@ -179,13 +180,13 @@ function folderRule(p, home, env, protect = []) {
   return null;
 }
 
-// Voice commands about agents. "merge it" / "discard it" count only while a finished task's result card is
-// recent (`recent`), so "merge these cells" in a spreadsheet never reaches git; naming the agent always counts.
+// Voice commands about agents. "merge it" / "discard it" (or "undo it": for a task that ran in place, discard
+// undoes and merge keeps) count only while a finished task's result card is recent (`recent`), so "merge these cells" in a spreadsheet never reaches git; naming the agent always counts.
 // -> 'merge' | 'discard' | 'followup' | 'status' | null
 function agentIntent(text, { recent = false } = {}) {
   const t = String(text || '').toLowerCase().replace(/’/g, "'").replace(/[.!?,]/g, ' ').replace(/\s+/g, ' ').trim();
   if (/^(please )?(go ahead and )?(merge|apply|accept) (it|that|them|those|those changes|the changes)( in)?( please)?$/.test(t)) return recent ? 'merge' : null;
-  if (/^(please )?(discard|drop|throw away|scrap) (it|that|them|those|those changes|the changes)( away)?( please)?$/.test(t) || /^throw (it|that) away$/.test(t)) return recent ? 'discard' : null;
+  if (/^(please )?(discard|drop|throw away|scrap|undo|revert) (it|that|them|those|those changes|the changes)( away)?( please)?$/.test(t) || /^throw (it|that) away$/.test(t)) return recent ? 'discard' : null;
   if (/^(ok |okay |yes |yeah )?(please )?(go ahead and )?(follow up|follow it up|send it back|have it fix (it|that|those)|fix the gaps)( on (it|that))?( please)?$/.test(t)) return recent ? 'followup' : null;
   if (/\b(merge|apply|accept)\b/.test(t) && /\bagent/.test(t)) return 'merge';
   if (/\b(follow up|send (it|the task) back)\b/.test(t) && /\bagent/.test(t)) return 'followup';
@@ -200,15 +201,17 @@ function agentIntent(text, { recent = false } = {}) {
 function statusSpeech(list, now = Date.now()) {
   const mins = t => Math.max(1, Math.round((now - (t.startedAt || now)) / 60_000));
   const running = list.filter(t => t.status === 'running'), queued = list.filter(t => t.status === 'queued');
-  const waiting = list.filter(t => ['done', 'failed', ...WAITING].includes(t.status) && t.worktree && !t.resolved);
-  const stuck = list.filter(t => WAITING.includes(t.status) && !(t.worktree && !t.resolved) && !list.some(x => x.parentId === t.id));
+  const open = t => (t.worktree || t.snapshot?.dir) && !t.resolved; // a worktree or an undo copy waiting for a decision
+  const waiting = list.filter(t => ['done', 'failed', ...WAITING].includes(t.status) && open(t));
+  const stuck = list.filter(t => WAITING.includes(t.status) && !open(t) && !list.some(x => x.parentId === t.id));
   const out = running.slice(0, 2).map(t => `${t.title}: ${mins(t)} minute${mins(t) === 1 ? '' : 's'} in${t.last && t.last !== 'starting' ? `, ${clip(t.last, 60)}` : ''}.`);
   if (running.length > 2) out.push(`And ${running.length - 2} more running.`);
   if (queued.length) out.push(`${queued.length} queued.`);
   for (const t of stuck.slice(-2)) out.push(`${t.title} ${t.status === 'blocked' ? 'is blocked' : 'needs you'}: ${clip(t.blocker || t.last, 100)}`);
   if (stuck.length > 2) out.push(`And ${stuck.length - 2} more waiting on you.`);
   if (stuck.length) out.push('Follow up from the Tasks tab when you are ready.');
-  if (waiting.length) out.push(`${waiting[waiting.length - 1].title} is ${waiting[waiting.length - 1].status === 'done' ? 'done' : 'stopped'} and waiting for you: say merge it or discard it.`);
+  const w = waiting[waiting.length - 1];
+  if (w) out.push(`${w.title} is ${w.status === 'done' ? 'done' : 'stopped'} and waiting for you: ${w.worktree ? 'say merge it or discard it' : 'say undo it, or keep it from the Tasks tab'}.`);
   return out.join(' ') || 'No agents are running.';
 }
 
@@ -253,7 +256,9 @@ function attemptContext(chain, max = 3) {
 //   - a task whose worktree still waits for merge or discard is refused: decide that first.
 // note: the user's added scope, the answer to a NEEDS YOU, or how they resolved a blocker. Empty = a plain rerun.
 // review: Buddy's own list of what the earlier attempt left missing (src/agent-review.js reviewNote), sent along.
-function followUpSpec(parent, chain, { note = '', network = false, review = '' } = {}, current = {}) {
+// noUndo: run in place without an undo copy (only after a task was blocked because its folder is too big to copy);
+// always asked, at every access level, and never passed on to a later attempt.
+function followUpSpec(parent, chain, { note = '', network = false, review = '', noUndo = false } = {}, current = {}) {
   if (!parent) return { error: 'no such task' };
   if (!ENDED.includes(parent.status)) return { error: 'that task is still running' };
   if (!parent.instructions) return { error: 'nothing to retry' };
@@ -272,6 +277,7 @@ function followUpSpec(parent, chain, { note = '', network = false, review = '' }
     network: (!!parent.network || widen) && !!current.network, tier: parent.tier, model: parent.model, effort: parent.effort,
     parentId: parent.id, origin: note || review ? 'followup' : 'rerun', note: note || (review ? "fix the gaps in Buddy's review" : ''),
     ...(widen ? { risky: true, why: 'asks for network access the earlier attempt did not have' } : {}),
+    ...(noUndo ? { noUndo: true, risky: true, why: [widen && 'asks for network access the earlier attempt did not have', "runs without an undo copy, so its changes can't be undone"].filter(Boolean).join(' and ') } : {}),
   };
 }
 
@@ -282,9 +288,20 @@ function followUpSpec(parent, chain, { note = '', network = false, review = '' }
 // review: Buddy's own check of the result against the task (src/agent-review.js), set once it ended.
 // followUpOf: the id of the task this one follows up (same as parentId for a follow-up or rerun).
 // commands: [{command, exit}] the run finished, as evidence.
+// snapshot: a task without a worktree runs in the folder itself, one at a time per folder, after Buddy copied it
+// (src/snapshot.js): { dir, files, bytes } or { skipped: why } (then it is blocked unless noUndo). Its resolved is
+// 'undone' | 'kept' (or 'empty' when it changed nothing) once the user decided.
 const PUBLIC = ['id', 'title', 'folder', 'status', 'startedAt', 'endedAt', 'last', 'summary', 'filesChanged', 'files', 'backend', 'tier', 'model', 'worktree', 'resolved',
-  'parentId', 'rootId', 'attempt', 'origin', 'note', 'blocker', 'network', 'review', 'followUpOf'];
+  'parentId', 'rootId', 'attempt', 'origin', 'note', 'blocker', 'network', 'review', 'followUpOf', 'snapshot', 'noUndo'];
 const SAVED = [...PUBLIC, 'instructions', 'effort', 'context', 'commands'];
+
+// Folders compare as Windows paths: case-insensitive, no trailing slash. Two overlap when equal or one holds the other.
+const folderKey = d => path.win32.resolve(String(d || '')).replace(/[\\/]+$/, '').toLowerCase();
+function overlaps(a, b) {
+  const x = folderKey(a), y = folderKey(b);
+  return x === y || x.startsWith(`${y}\\`) || y.startsWith(`${x}\\`);
+}
+const WAIT_FOLDER = 'waiting: another task is changing this folder';
 const MAX_COMMANDS = 30;
 const MAX_FILES = 50;
 
@@ -292,11 +309,17 @@ const MAX_FILES = 50;
 // on every change and 'line' (task, raw stdout line) for logging. Keeps the last `keep` tasks; with `file`
 // they persist there (a task still queued or running when Buddy closed is loaded as cancelled).
 // Everything about the CLI comes from `backend`; `exe` overrides backend.exe() (tests).
+// canRun(task) -> null | why: asked before every task starts and by recheck(), so a task never runs (or keeps
+// running) in a folder the user no longer allows. undo: { take(task) -> Promise<snapshot>, settle(task), drop(snapshot) }
+// (main wires src/snapshot.js): a task without a worktree is copied before it starts and recorded when it ends.
+// Tasks without a worktree never run at the same time in overlapping folders, and never while the folder is
+// locked (lock(): an undo or merge in progress); worktree tasks run in parallel as before.
 class AgentManager extends EventEmitter {
-  constructor({ backend = codexBackend, maxRunning = 2, timeoutMs = 15 * 60_000, keep = 20, file = null, log = () => {}, exe = () => backend.exe(), spawnFn = spawn, kill = killTree } = {}) {
+  constructor({ backend = codexBackend, maxRunning = 2, timeoutMs = 15 * 60_000, keep = 20, file = null, log = () => {}, exe = () => backend.exe(), spawnFn = spawn, kill = killTree, canRun = () => null, undo = null } = {}) {
     super();
-    Object.assign(this, { backend, maxRunning, timeoutMs, keep, file, log, exe, spawnFn, kill });
-    this.tasks = file ? loadTasks(file) : []; this.seq = 0;
+    Object.assign(this, { backend, maxRunning, timeoutMs, keep, file, log, exe, spawnFn, kill, canRun, undo });
+    this.locks = [];
+    this.tasks = file ? loadTasks(file, log) : []; this.seq = 0;
     for (const t of this.tasks) this.seq = Math.max(this.seq, Number(String(t.id).slice(1)) || 0);
     if (this.tasks.length) this._save();
   }
@@ -318,11 +341,11 @@ class AgentManager extends EventEmitter {
   // nextId(): the id start() will give, so the caller can make the task's worktree first.
   nextId() { return `a${this.seq + 1}`; }
   // parentId/origin/note/context: a follow-up or rerun (followUpSpec); it joins the parent's history chain.
-  start({ title, instructions, folder, network = false, tier = 'standard', model = '', effort = '', worktree = null, parentId = '', origin = '', note = '', context = '', followUpOf = '' }) {
+  start({ title, instructions, folder, network = false, tier = 'standard', model = '', effort = '', worktree = null, parentId = '', origin = '', note = '', context = '', followUpOf = '', noUndo = false }) {
     const parent = parentId ? this.tasks.find(x => x.id === parentId) : null;
     const id = `a${++this.seq}`;
     const t = { id, title: clip(title, 80) || 'task', instructions, folder, worktree, workdir: worktree?.workdir || '', resolved: '', review: null, followUpOf: followUpOf || parentId || '', commands: [], network: !!network, tier, model: model || '', effort: effort || '', backend: this.backend.id, status: 'queued', startedAt: null, endedAt: null, last: 'queued', summary: '', child: null, timer: null, completed: false, fileSet: new Set(), files: [], filesChanged: 0,
-      parentId: parentId || '', rootId: parent ? parent.rootId : parentId || id, attempt: parent ? parent.attempt + 1 : parentId ? 2 : 1, origin: parentId ? origin || 'rerun' : 'new', note: note || '', blocker: '', context: context || '' };
+      parentId: parentId || '', rootId: parent ? parent.rootId : parentId || id, attempt: parent ? parent.attempt + 1 : parentId ? 2 : 1, origin: parentId ? origin || 'rerun' : 'new', note: note || '', blocker: '', context: context || '', snapshot: null, noUndo: !!noUndo };
     this.tasks.push(t);
     const done = this.tasks.filter(x => !LIVE.includes(x.status));
     while (this.tasks.length > this.keep && done.length) this.tasks.splice(this.tasks.indexOf(done.shift()), 1);
@@ -351,11 +374,44 @@ class AgentManager extends EventEmitter {
     this._save();
   }
 
-  cancel(id) {
+  cancel(id, why = 'cancelled') {
     const t = this.tasks.find(x => x.id === id);
     if (!t || !LIVE.includes(t.status)) return false;
-    this._finish(t, 'cancelled', 'cancelled');
+    this._finish(t, 'cancelled', why);
     return true;
+  }
+
+  // Asks canRun again for every queued and running task (the user removed a folder, or what is protected changed):
+  // each one no longer allowed is cancelled, a running one stopped. Returns the cancelled tasks.
+  recheck() {
+    const out = [];
+    // Queued first: stopping a running one frees a slot, and nothing that is about to be stopped may take it.
+    for (const t of [...this.tasks.filter(x => x.status === 'queued'), ...this.tasks.filter(x => x.status === 'running')]) {
+      const why = this.canRun(view(t));
+      if (why && this.cancel(t.id, `stopped: ${why}`)) out.push(view(t));
+    }
+    return out;
+  }
+
+  // True while a task without a worktree runs (or an undo or merge holds a lock) in a folder overlapping `folder`.
+  busy(folder) {
+    return this.tasks.some(t => t.status === 'running' && !t.worktree && overlaps(t.folder, folder)) || this.locks.some(l => overlaps(l, folder));
+  }
+
+  // Holds `folder` (no task without a worktree starts in it) until the returned release() is called.
+  lock(folder) {
+    const entry = String(folder); this.locks.push(entry);
+    let done = false;
+    return () => { if (done) return; done = true; this.locks.splice(this.locks.indexOf(entry), 1); this._pump(); };
+  }
+
+  // The user decided about an undo copy, or main dropped an old one: the board no longer offers Undo.
+  setSnapshot(id, snapshot) {
+    const t = this.tasks.find(x => x.id === id);
+    if (!t) return;
+    t.snapshot = snapshot;
+    this._emit(t);
+    this._save();
   }
 
   // Look only: nothing queued may start; running ones carry on. Returns the cancelled tasks.
@@ -371,16 +427,45 @@ class AgentManager extends EventEmitter {
     for (const t of this.tasks) this.cancel(t.id);
   }
 
+  // Starts queued tasks in order while slots are free. A task without a worktree waits (and says why) while its
+  // folder is busy; tasks behind it that don't touch that folder may go first.
   _pump() {
-    while (!this.stopping &&this.tasks.filter(t => t.status === 'running').length < this.maxRunning) {
-      const t = this.tasks.find(x => x.status === 'queued');
-      if (!t) return;
+    while (!this.stopping && this.tasks.filter(t => t.status === 'running').length < this.maxRunning) {
+      const t = this.tasks.find(x => x.status === 'queued' && !(!x.worktree && this.busy(x.folder)));
+      if (!t) break;
       this._run(t);
+    }
+    for (const t of this.tasks) {
+      if (t.status !== 'queued') continue;
+      const last = !t.worktree && this.busy(t.folder) ? WAIT_FOLDER : 'queued';
+      if (t.last !== last) { t.last = last; this._emit(t); }
     }
   }
 
   _run(t) {
+    const why = this.canRun(view(t));
+    if (why) return this._finish(t, 'cancelled', `not started: ${why}`);
     t.status = 'running'; t.startedAt = Date.now(); t.last = 'starting';
+    if (t.worktree || !this.undo || t.noUndo) return this._spawn(t);
+    // In place: copy the folder first. Cancelled meanwhile: the copy is dropped and nothing runs.
+    t.last = 'saving a copy for undo';
+    this._emit(t);
+    const token = t.runToken = {};
+    let taking;
+    try { taking = Promise.resolve(this.undo.take(view(t))); } catch (err) { taking = Promise.reject(err); }
+    taking.catch(err => ({ skipped: `could not copy the folder: ${err.message}` })).then(snap => {
+      if (t.runToken !== token || t.status !== 'running') { if (snap?.dir) this.undo.drop(snap); return; }
+      if (!snap || snap.skipped) {
+        t.snapshot = { skipped: snap?.skipped || 'no copy was made' };
+        t.blocker = `This folder isn't a git repository and Buddy couldn't keep an undo copy (${t.snapshot.skipped}). Choose Run without undo to go ahead anyway, or put the folder under git so each task gets its own worktree.`;
+        return this._finish(t, 'blocked', t.blocker);
+      }
+      t.snapshot = snap;
+      this._spawn(t);
+    });
+  }
+
+  _spawn(t) {
     let exe;
     try { exe = this.exe(); } catch (err) { return this._finish(t, 'failed', err.message); }
     const b = this.backend;
@@ -423,6 +508,8 @@ class AgentManager extends EventEmitter {
     const child = t.child; t.child = null;
     if (child && child.exitCode == null && child.pid) this.kill(child.pid, this.log);
     Object.assign(t, { status, last: last || t.last, endedAt: Date.now() });
+    t.runToken = null;
+    if (t.snapshot?.dir && this.undo) try { this.undo.settle(view(t)); } catch (err) { this.log(`agent ${t.id} undo record failed: ${err.message}`); }
     this.log(`agent ${t.id} ${status}: ${t.title}${t.summary ? ` | ${t.summary}` : ''}${status !== 'done' ? ` | ${t.last}` : ''}`);
     this._emit(t);
     this._save();
@@ -434,7 +521,7 @@ class AgentManager extends EventEmitter {
   _save() {
     if (!this.file) return;
     const data = { version: 1, tasks: this.tasks.map(t => { const o = {}; for (const k of SAVED) o[k] = t[k]; return o; }) };
-    try { fs.mkdirSync(path.dirname(this.file), { recursive: true }); fs.writeFileSync(this.file, JSON.stringify(data, null, 1)); }
+    try { writeJsonAtomic(this.file, data, { space: 1 }); } // crash-safe, with a last good copy (src/jsonfile.js)
     catch (err) { this.log(`agents: save failed: ${err.message}`); }
   }
 }
@@ -442,8 +529,9 @@ class AgentManager extends EventEmitter {
 function view(t) { const v = {}; for (const k of PUBLIC) v[k] = Array.isArray(t[k]) ? t[k].slice() : t[k] && typeof t[k] === 'object' ? JSON.parse(JSON.stringify(t[k])) : t[k]; return v; }
 
 // Tasks saved by an earlier run. Nothing from then is still running, so queued and running become cancelled.
-function loadTasks(file) {
-  let data; try { data = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return []; }
+// A file that doesn't parse is set aside and the last good copy loaded (src/jsonfile.js).
+function loadTasks(file, log = () => {}) {
+  const { data } = readJson(file, { log, valid: d => !!d && Array.isArray(d.tasks) });
   const list = Array.isArray(data?.tasks) ? data.tasks : [];
   return list.filter(t => t && typeof t.id === 'string' && typeof t.title === 'string').map(t => {
     const o = {}; for (const k of SAVED) o[k] = t[k];
@@ -455,6 +543,7 @@ function loadTasks(file) {
     o.backend ||= 'codex'; o.summary ||= ''; o.last ||= ''; o.tier ||= 'standard'; o.model ||= ''; o.effort ||= '';
     // Tasks saved before linked history: each is its own first attempt.
     o.parentId ||= ''; o.rootId ||= o.id; o.attempt = Number(o.attempt) || 1; o.origin ||= 'new'; o.note ||= ''; o.blocker ||= ''; o.context ||= ''; o.network = !!o.network;
+    o.snapshot = o.snapshot && typeof o.snapshot === 'object' && (typeof o.snapshot.dir === 'string' || typeof o.snapshot.skipped === 'string') ? o.snapshot : null; o.noUndo = !!o.noUndo;
     if (!ENDED.includes(o.status) && !LIVE.includes(o.status)) o.status = 'failed';
     if (o.status === 'queued' || o.status === 'running') Object.assign(o, { status: 'cancelled', last: 'Buddy was closed', endedAt: o.endedAt || o.startedAt || null });
     return o;
@@ -466,4 +555,4 @@ function killTree(pid, log) {
   k.on('error', err => log(`taskkill failed: ${err.message}`));
 }
 
-module.exports = { LIVE, ENDED, WAITING, endMarker, attemptContext, followUpSpec, buildExecArgs, agentEnv, agentPrompt, parseEvent, unwrapShell, validateAgentFolder, allowedAgentFolder, firstSentences, relName, reviewIntent, agentIntent, statusSpeech, gitDiff, reviewText, codexBackend, AgentManager };
+module.exports = { overlaps, LIVE, ENDED, WAITING, endMarker, attemptContext, followUpSpec, buildExecArgs, agentEnv, agentPrompt, parseEvent, unwrapShell, validateAgentFolder, allowedAgentFolder, firstSentences, relName, reviewIntent, agentIntent, statusSpeech, gitDiff, reviewText, codexBackend, AgentManager };
