@@ -14,7 +14,7 @@ const fs = require('node:fs');
 async function prepareWorktree({ folder, id, root, git, log = () => {}, now = Date.now() }) {
   const at = (cwd, ...args) => git(['-C', cwd, ...args]);
   let repo;
-  try { repo = path.win32.normalize((await at(folder, 'rev-parse', '--show-toplevel')).trim()); } catch { return null; }
+  try { repo = path.normalize((await at(folder, 'rev-parse', '--show-toplevel')).trim()); } catch { return null; }
   let base;
   try { base = (await at(repo, 'rev-parse', '--verify', 'HEAD')).trim(); } catch { log(`worktree: ${repo} has no commit yet, running in place`); return null; }
   const branch = `buddy/${id}-${now.toString(36)}`;
@@ -23,8 +23,10 @@ async function prepareWorktree({ folder, id, root, git, log = () => {}, now = Da
     fs.mkdirSync(root, { recursive: true });
     await at(repo, 'worktree', 'add', '-b', branch, worktree, base);
   } catch (err) { log(`worktree: add failed: ${String(err.message || err).split('\n')[0]}`); return null; }
-  const rel = path.relative(repo, path.resolve(folder));
-  const workdir = rel && !rel.startsWith('..') ? path.join(worktree, rel) : worktree;
+  // git's own answer for the subfolder: a path.relative of the two would break when they are spelled differently
+  // (an 8.3 short name like RUNNER~1, a symlink, another drive-letter case).
+  const rel = (await at(folder, 'rev-parse', '--show-prefix').catch(() => '')).trim().replace(/\/+$/, '');
+  const workdir = rel && !rel.startsWith('..') ? path.join(worktree, ...rel.split('/')) : worktree;
   await linkNodeModules({ repo, worktree, git, log });
   return { repo, worktree, workdir, branch, base };
 }
@@ -41,9 +43,17 @@ async function linkNodeModules({ repo, worktree, git, log }) {
   } catch { log('worktree: node_modules not linked'); }
 }
 
+// The node_modules link is never the agent's change. A folder rule like 'node_modules/' ignores a Windows
+// junction but never a POSIX symlink (git sees a file), so it is left out of the count by name and unstaged before
+// the commit; it is never committed into the user's repo. (An exclude pathspec can't do this: git add fails when a
+// pathspec names an ignored path, as the junction is on Windows.)
+const LINK = 'node_modules';
+const isLink = p => { try { return fs.lstatSync(p).isSymbolicLink(); } catch { return false; } };
+const isLinkLine = l => /^\?\? "?node_modules\/?"?$/.test(l);
+
 // How many paths the agent changed in its worktree (tracked and new), or 0 when the worktree is gone.
 async function worktreeChanges(wt, git) {
-  try { return (await git(['-C', wt.worktree, 'status', '--porcelain'])).split('\n').filter(Boolean).length; } catch { return 0; }
+  try { return (await git(['-C', wt.worktree, 'status', '--porcelain'])).split('\n').filter(l => l && !isLinkLine(l)).length; } catch { return 0; }
 }
 
 // Removes the worktree and its branch. The node_modules junction goes first (unlinking a junction never follows
@@ -67,6 +77,7 @@ async function mergeWorktree(wt, title, git) {
   try {
     if ((await at(wt.repo, 'status', '--porcelain', '--untracked-files=no')).trim()) return { error: 'dirty' };
     await at(wt.worktree, 'add', '-A');
+    if (isLink(path.join(wt.worktree, LINK))) await at(wt.worktree, 'rm', '-r', '--cached', '-q', '--ignore-unmatch', '--', LINK);
     await at(wt.worktree, 'commit', '-q', '--no-verify', '-m', `Buddy agent: ${title}`);
   } catch (err) { return { error: 'failed', detail: String(err.message || err).split('\n')[0] }; }
   try { await at(wt.repo, 'merge', '--no-ff', '--no-edit', '-m', `Merge Buddy agent: ${title}`, wt.branch); }

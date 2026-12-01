@@ -209,6 +209,8 @@ test('buildExecArgs keeps %TEMP% and /tmp out of the writable roots and skips th
 test('AgentManager passes only an allowlisted environment: no keys, tokens or secrets', () => {
   const children = [];
   const extra = { ANTHROPIC_API_KEY: 'a', OPEN_API_KEY: 'b', AURAFRIDAY_MCP_TOKEN: 'c', CLAUDE_CODE_MESSAGING_TOKEN: 'd', BUDDY_PROBE_PLAIN: 'e', MY_PASSWORD: 'f', OPENAI_BASE_URL: 'g', CODEX_HOME: 'C:\\ch' };
+  // Windows always has SystemRoot; set it elsewhere (Linux/macOS CI) so the allowlist is checked the same way.
+  if (!Object.keys(process.env).some(k => /^systemroot$/i.test(k))) extra.SystemRoot = 'C:\\Windows';
   Object.assign(process.env, extra);
   try {
     const m = new AgentManager({ exe: () => 'codex.exe', spawnFn: fakeSpawn(children), kill: () => {} });

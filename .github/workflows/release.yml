@@ -1,0 +1,132 @@
+# Builds the Windows installer for the version in package.json and keeps it as a workflow artifact.
+# Publishing is a separate, opt-in job: run this workflow by hand with "publish" ticked, approve the `release`
+# environment, and it creates a DRAFT release in cursor-buddy-releases. Nothing reaches users (auto-update reads
+# only published releases) until someone presses Publish on that draft. See docs/RELEASING.md.
+name: Release
+
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Create a draft release in cursor-buddy-releases (needs the release environment's approval)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build Windows installer
+    runs-on: windows-latest
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      signed: ${{ steps.signing.outputs.signed }}
+    env:
+      # Only whether a certificate is configured; the secret itself is never echoed.
+      HAS_CERT: ${{ secrets.WIN_CSC_LINK != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Read the version and check it matches the tag
+        id: version
+        shell: bash
+        run: |
+          version=$(node -p "require('./package.json').version")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF_TYPE" == "tag" && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match package.json version $version"; exit 1
+          fi
+          grep -q "^## \[$version\]" CHANGELOG.md || { echo "::error::CHANGELOG.md has no '## [$version]' section"; exit 1; }
+
+      - run: npm ci --no-audit --no-fund
+      - run: node --test
+
+      - name: Build (signed)
+        if: env.HAS_CERT == 'true'
+        run: npx electron-builder --win nsis --publish never
+        env:
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+
+      - name: Build (unsigned, no certificate configured)
+        if: env.HAS_CERT != 'true'
+        run: |
+          echo "::warning::WIN_CSC_LINK is not set, so the installer is unsigned and Windows SmartScreen will warn. See docs/RELEASING.md."
+          npx electron-builder --win nsis --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+      - name: Check the signature and the update metadata
+        id: signing
+        shell: pwsh
+        run: |
+          $exe = "dist/Cursor-Buddy-Setup-${{ steps.version.outputs.version }}.exe"
+          foreach ($f in @($exe, "$exe.blockmap", 'dist/latest.yml')) { if (-not (Test-Path $f)) { throw "missing $f" } }
+          if (-not (Select-String -Path dist/latest.yml -Pattern "version: ${{ steps.version.outputs.version }}" -Quiet)) { throw 'latest.yml names another version' }
+          $sig = Get-AuthenticodeSignature $exe
+          Write-Host "Signature: $($sig.Status) $($sig.SignerCertificate.Subject)"
+          if ($env:HAS_CERT -eq 'true' -and $sig.Status -ne 'Valid') { throw "a certificate is configured but the installer signature is $($sig.Status)" }
+          "signed=$($sig.Status -eq 'Valid')".ToLower() | Out-File -Append $env:GITHUB_OUTPUT
+          Get-FileHash -Algorithm SHA256 $exe | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Out-File -Encoding ascii dist/SHA256SUMS.txt
+          Get-Content dist/SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cursor-buddy-${{ steps.version.outputs.version }}-win
+          if-no-files-found: error
+          retention-days: 30
+          path: |
+            dist/Cursor-Buddy-Setup-*.exe
+            dist/Cursor-Buddy-Setup-*.exe.blockmap
+            dist/latest.yml
+            dist/SHA256SUMS.txt
+
+      - name: Summary
+        shell: bash
+        run: |
+          echo "### Cursor Buddy ${{ steps.version.outputs.version }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Installer signed: **${{ steps.signing.outputs.signed }}**" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"; cat dist/SHA256SUMS.txt >> "$GITHUB_STEP_SUMMARY"; echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    name: Draft release in cursor-buddy-releases
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Add Travis as a required reviewer on this environment (Settings > Environments) so nothing is drafted
+    # without an explicit yes. RELEASES_TOKEN lives on this environment, not the repository.
+    environment: release
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: cursor-buddy-${{ needs.build.outputs.version }}-win
+          path: dist
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          VERSION: ${{ needs.build.outputs.version }}
+          SIGNED: ${{ needs.build.outputs.signed }}
+        run: |
+          [ -n "$GH_TOKEN" ] || { echo "::error::RELEASES_TOKEN is not set on the release environment"; exit 1; }
+          repo=CosmonautJones/cursor-buddy-releases
+          if gh release view "v$VERSION" --repo "$repo" >/dev/null 2>&1; then echo "::error::v$VERSION already exists in $repo"; exit 1; fi
+          awk -v v="$VERSION" '$0 ~ "^## \\[" v "\\]" {on=1; next} on && /^## \[/ {exit} on' CHANGELOG.md > notes.md
+          if [ "$SIGNED" != "true" ]; then printf '\nThis installer is not code-signed yet: Windows may say "Windows protected your PC". Choose **More info, Run anyway**.\n' >> notes.md; fi
+          printf '\nSHA-256:\n```\n%s\n```\n' "$(cat dist/SHA256SUMS.txt)" >> notes.md
+          gh release create "v$VERSION" --repo "$repo" --draft --title "Cursor Buddy $VERSION" --notes-file notes.md \
+            dist/Cursor-Buddy-Setup-*.exe dist/Cursor-Buddy-Setup-*.exe.blockmap dist/latest.yml dist/SHA256SUMS.txt
+          echo "Draft created. Review it, then press Publish: https://github.com/$repo/releases" >> "$GITHUB_STEP_SUMMARY"
