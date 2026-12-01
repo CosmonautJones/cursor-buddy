@@ -1,8 +1,7 @@
 // Reminders and timers (SPEC §8.8): kept in <userData>/reminders.json, fired by main's 15 s scheduler. A
 // reminder fires once: take() removes the due ones and saves before main shows them. Ones more than MISSED_MS
 // late (Buddy was closed or the PC slept) are marked missed. dueReminders is pure and unit tested.
-const fs = require('node:fs');
-const path = require('node:path');
+const { writeJsonAtomic, readJson } = require('./jsonfile');
 
 const MISSED_MS = 60_000, MAX = 50;
 
@@ -15,12 +14,10 @@ const upcoming = list => list.slice().sort((a, b) => a.at - b.at);
 // file null: in memory only (snapshots).
 function createReminders(file, { now = Date.now } = {}) {
   let list = [];
-  if (file) try { list = JSON.parse(fs.readFileSync(file, 'utf8')).filter(r => r && Number.isFinite(r.at) && typeof r.text === 'string'); } catch {}
+  if (file) list = (readJson(file, { valid: Array.isArray }).data || []).filter(r => r && Number.isFinite(r.at) && typeof r.text === 'string');
   const save = () => {
     if (!file) return;
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(`${file}.tmp`, JSON.stringify(list, null, 2));
-    fs.renameSync(`${file}.tmp`, file);
+    writeJsonAtomic(file, list); // flushed, renamed into place, last good copy kept (src/jsonfile.js)
   };
   let seq = 0;
   return {

@@ -53,8 +53,8 @@ test('endMarker: only an opening BLOCKED: or NEEDS YOU: counts', () => {
 test('AgentManager: a BLOCKED or NEEDS YOU final message ends the task blocked / needs-you, even on a failed exit', async () => {
   const children = [], m = manager(children, { maxRunning: 3 });
   const a = m.start({ title: 'a', instructions: 'x', folder: 'D:\\w' });
-  const b = m.start({ title: 'b', instructions: 'x', folder: 'D:\\w' });
-  const c = m.start({ title: 'c', instructions: 'x', folder: 'D:\\w' });
+  const b = m.start({ title: 'b', instructions: 'x', folder: 'D:\\wb' });
+  const c = m.start({ title: 'c', instructions: 'x', folder: 'D:\\wc' });
   children[0].finish(0, [say('BLOCKED: the download needs network access, which is off.'), completed]);
   children[1].finish(0, [say('NEEDS YOU: Should the dates go first or last?'), completed]);
   children[2].finish(1, [say('BLOCKED: access denied writing outside the folder.')]);

@@ -26,6 +26,7 @@ const { createInput, pasteText, winText } = require('./input');
 const { AgentManager, ENDED: AGENT_ENDED, WAITING: AGENT_WAITING, followUpSpec, validateAgentFolder, allowedAgentFolder, firstSentences, reviewIntent, agentIntent, statusSpeech, gitDiff, reviewText } = require('./agents');
 const { reviewTask, reviewSpeech, reviewNote } = require('./agent-review');
 const { prepareWorktree, worktreeChanges, removeWorktree, mergeWorktree, mergeSpeech } = require('./worktree');
+const snapshots = require('./snapshot');
 const { teachIntent, isHowTo, teachCommand, createLesson, frameDiff, grayscale, shouldAutoCheck, AUTO } = require('./teach');
 const vault = require('./vault');
 const { createEventLog, categorize, redactLog, localDate, diagnosticsAllowed } = require('./events');
@@ -1506,6 +1507,18 @@ const agentProtected = () => [app.getPath('userData'), vault.resolveVault(store.
 const folderRules = () => ({ home: app.getPath('home'), env: process.env, protect: agentProtected() });
 // A folder may hold agents only while it is in the user's list (settings.agentFolders) and passes the blocklist.
 const agentFolderProblem = (folder = store.get().agentFolder) => allowedAgentFolder(folder, store.get().agentFolders, folderRules());
+// A folder was removed (or what agents must not touch changed): queued and running tasks there stop, and an agent
+// offer still waiting for approval there is withdrawn. Nothing keeps working in a folder the user took away.
+function stopDisallowedAgents() {
+  const stopped = agents.recheck();
+  const a = act.action, offered = act.active() && a?.kind === 'task' ? (a.batch || [a]) : [];
+  const withdraw = offered.some(t => agentFolderProblem(t.folder));
+  if (withdraw) abortAct('agent folder removed', '');
+  if (stopped.length || withdraw) {
+    log(`agent folder no longer allowed: ${stopped.length} task${stopped.length === 1 ? '' : 's'} stopped${withdraw ? ', offer withdrawn' : ''}`);
+    showHint(stopped.length ? `Stopped ${stopped.length} agent task${stopped.length === 1 ? '' : 's'} in that folder` : 'Withdrew the agent offer for that folder', 3500);
+  }
+}
 
 // Starts in the folder that was shown and approved; network only if it was on then and still is. In a git repo
 // the task gets its own worktree and branch (src/worktree.js), so the user's checkout is untouched until they
@@ -1517,7 +1530,7 @@ function startAgent(a) {
   if (why) return Promise.reject(new Error(`agent folder: ${why}`));
   const run = agentStarts.then(async () => {
     const worktree = await prepareWorktree({ folder, id: agents.nextId(), root: worktreeRoot(), git: runGitLong, log });
-    agents.start({ title: a.title, instructions: a.instructions, folder, network, tier: a.tier, model: a.model, effort: a.effort, worktree, parentId: a.parentId, origin: a.origin, note: a.note, context: a.context });
+    agents.start({ title: a.title, instructions: a.instructions, folder, network, tier: a.tier, model: a.model, effort: a.effort, worktree, parentId: a.parentId, origin: a.origin, note: a.note, context: a.context, noUndo: !!a.noUndo });
     track('feature', { name: 'agent' });
   });
   agentStarts = run.catch(() => {});
@@ -1627,6 +1640,11 @@ function onAgentUpdate(u) {
 async function settleAgent(u) {
   const changed = u.worktree ? await worktreeChanges(u.worktree, runGit) : null;
   if (u.worktree && !changed) { await removeWorktree(u.worktree, runGitLong); agents.resolve(u.id, 'empty'); log(`agent ${u.id} worktree removed (no changes)`); }
+  if (u.snapshot?.dir && !u.resolved) { // in place: an undo copy it changed nothing against goes at once
+    const n = snapshots.changes(u.snapshot.dir);
+    if (n === 0) { dropUndo(u.id, 'empty'); log(`agent ${u.id} undo copy removed (no changes)`); }
+    pruneUndo();
+  }
   let doubt = '';
   if (u.status === 'done' || u.status === 'failed') {
     const t = agents.get(u.id), review = reviewTask(t, { changed: u.worktree ? changed || 0 : null });
@@ -1653,12 +1671,12 @@ const agentFocused = () => agentFocus && Date.now() - agentFocus.at < AGENT_FOCU
 function showResultCard(id) {
   const t = agents.get(id);
   if (!t || act.active()) return;
-  const open = t.worktree && !t.resolved;
-  const meta = [t.filesChanged ? `${t.filesChanged} file${t.filesChanged === 1 ? '' : 's'} changed` : open ? '' : 'No files changed', open ? `branch ${t.worktree.branch}` : ''].filter(Boolean).join(' · ');
+  const open = t.worktree && !t.resolved, undoable = undoOpen(t) && !t.worktree;
+  const meta = [t.filesChanged ? `${t.filesChanged} file${t.filesChanged === 1 ? '' : 's'} changed` : open ? '' : 'No files changed', open ? `branch ${t.worktree.branch}` : undoable ? 'undo available' : ''].filter(Boolean).join(' · ');
   const doubt = t.review && t.review.verdict !== 'ok';
   const lines = [firstSentences(t.summary, 2) || t.last, ...(doubt ? t.review.gaps.slice(0, 2).map(g => `⚠ ${g}`) : []), meta].filter(Boolean);
-  const foot = doubt ? (open ? 'Say "follow up" · "review the changes" · "discard it"' : 'Say "follow up" · details in the Tasks tab')
-    : open ? 'Say "merge it" · "discard it" · "review the changes"' : 'Details in the Tasks tab';
+  const foot = doubt ? (open ? 'Say "follow up" · "review the changes" · "discard it"' : undoable ? 'Say "follow up" · "undo it"' : 'Say "follow up" · details in the Tasks tab')
+    : open ? 'Say "merge it" · "discard it" · "review the changes"' : undoable ? 'Say "undo it" · "review the changes" · Keep in the Tasks tab' : 'Details in the Tasks tab';
   const head = doubt ? (t.review.verdict === 'incomplete' ? 'Not finished' : 'Needs a check') : { done: 'Done', blocked: 'Blocked', 'needs-you': 'Needs you' }[t.status] || 'Stopped';
   const displayId = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id;
   overlays.get(displayId)?.win.webContents.send('plan-pending', { title: `${head}: ${t.title}`, lines, foot: AGENT_WAITING.includes(t.status) && !open ? 'Follow up in the Tasks tab' : foot, tone: 'tell' });
@@ -1671,17 +1689,65 @@ function clearResultCard() {
   resultCardUp = false;
 }
 
+// ---------- undo for tasks that ran in place (src/snapshot.js) ----------
+// A task without a worktree (the folder isn't a git repo, or has no commit yet) is copied to <userData>/snapshots
+// before it runs; Undo puts back what it changed, Keep drops the copy. At most UNDO_MAX copies and UNDO_BYTES in
+// total are kept: older ones are dropped (the task then shows its changes as kept) and the log says so.
+const UNDO_MAX = 10, UNDO_BYTES = 2 * 1024 ** 3;
+const undoRoot = () => path.join(app.getPath('userData'), 'snapshots');
+const undoOpen = t => !!(t && t.snapshot?.dir && !t.resolved && AGENT_ENDED.includes(t.status));
+function dropUndo(id, how) {
+  const t = agents.get(id);
+  if (t?.snapshot?.dir) snapshots.remove(t.snapshot.dir);
+  if (t?.snapshot) agents.setSnapshot(id, { ...t.snapshot, dir: '' });
+  if (how) agents.resolve(id, how);
+}
+// Keeps the newest open copies within the limits, and deletes copy folders no task points to.
+function pruneUndo() {
+  let n = 0, bytes = 0;
+  for (const t of agents.list().filter(undoOpen).sort((a, b) => b.endedAt - a.endedAt)) {
+    n++; bytes += t.snapshot.bytes || 0;
+    if (n > UNDO_MAX || bytes > UNDO_BYTES) { dropUndo(t.id, 'kept'); log(`agent ${t.id} undo copy dropped (over ${UNDO_MAX} copies or ${UNDO_BYTES / 1024 ** 3} GB)`); }
+  }
+  const live = new Set(agents.list().filter(t => t.snapshot?.dir || !AGENT_ENDED.includes(t.status)).map(t => t.id)); // a copy being taken too
+  snapshots.prune(undoRoot(), live);
+}
+function undoTask(id) {
+  const t = agents.get(id);
+  if (!undoOpen(t)) return { error: 'nothing to undo', speech: "There's no agent work waiting to undo." };
+  if (agents.busy(t.folder)) return { error: 'busy', speech: 'Another task is changing that folder right now. Undo it once that one finishes.' };
+  const r = snapshots.restore(t.folder, t.snapshot.dir);
+  log(`agent ${id} undo: ${r.error || `${r.restored} restored, ${r.removed} removed, ${r.kept.length} changed since (kept), ${r.failed.length} failed${r.unsure ? ', no end record' : ''}`}`);
+  audit('agent', { phase: 'undo', ok: !r.error, restored: r.restored || 0, removed: r.removed || 0, kept: r.kept?.length || 0, failed: r.failed?.length || 0 });
+  if (r.error) return { error: r.error, speech: snapshots.restoreSpeech(r) };
+  dropUndo(id, 'undone');
+  return { ok: true, speech: snapshots.restoreSpeech(r) };
+}
+function keepTask(id) {
+  const t = agents.get(id);
+  if (!undoOpen(t)) return { error: 'nothing to keep', speech: "There's no agent work waiting for you to keep." };
+  dropUndo(id, 'kept');
+  log(`agent ${id} kept (undo copy removed)`);
+  return { ok: true, speech: "Kept. The changes stay in your folder." };
+}
+
 // The task "merge it" / "discard it" means: the focused one while it is recent and still open, else the newest
-// open one.
+// open one. A task that ran in place is open while its undo copy waits: merge keeps it, discard undoes it.
 function openAgentTask() {
-  const open = t => t && t.worktree && !t.resolved && AGENT_ENDED.includes(t.status);
+  const open = t => t && (t.worktree || t.snapshot?.dir) && !t.resolved && AGENT_ENDED.includes(t.status);
   const focused = agentFocused() ? agents.get(agentFocus.id) : null;
   return open(focused) ? focused : agents.list().filter(open).sort((a, b) => a.endedAt - b.endedAt).pop() || null;
 }
 async function mergeTask(id) {
   const t = agents.get(id);
+  if (undoOpen(t) && !t.worktree) return keepTask(id);
+  // Merging writes into the folder: never into one the user has since removed, nor while an in-place task runs there.
+  const why = t?.worktree && !t.resolved ? agentFolderProblem(t.folder) : null;
+  if (why) return { error: 'folder', speech: `I can't merge into that folder: ${why}. Discard it, or add the folder again first.` };
+  if (t?.worktree && agents.busy(t.folder)) return { error: 'busy', speech: 'Another task is changing that folder right now. Merge once that one finishes.' };
   if (!t?.worktree || t.resolved || ['queued', 'running'].includes(t.status)) return { error: 'nothing to merge', speech: "There's no agent work waiting to merge." };
-  const r = await mergeWorktree(t.worktree, t.title, runGitLong);
+  const release = agents.lock(t.folder);
+  let r; try { r = await mergeWorktree(t.worktree, t.title, runGitLong); } finally { release(); }
   log(`agent ${id} merge: ${r.ok ? `ok, ${r.files} files` : `${r.error}${r.detail ? ` (${r.detail})` : ''}`}`);
   if (r.ok) agents.resolve(id, 'merged');
   if (r.error === 'nothing') { await removeWorktree(t.worktree, runGitLong); agents.resolve(id, 'empty'); }
@@ -1689,6 +1755,7 @@ async function mergeTask(id) {
 }
 async function discardTask(id) {
   const t = agents.get(id);
+  if (undoOpen(t) && !t.worktree) return undoTask(id);
   if (!t?.worktree || t.resolved || ['queued', 'running'].includes(t.status)) return { error: 'nothing to discard', speech: "There's no agent work waiting to discard." };
   await removeWorktree(t.worktree, runGitLong);
   agents.resolve(id, 'discarded');
@@ -1760,6 +1827,8 @@ ipcMain.handle('agents:open-folder', async (_e, id) => {
 });
 ipcMain.handle('agents:merge', async (_e, id) => { clearResultCard(); const r = await mergeTask(id); return r.ok ? { said: r.speech } : { error: r.speech }; });
 ipcMain.handle('agents:discard', async (_e, id) => { clearResultCard(); const r = await discardTask(id); return r.ok ? { said: r.speech } : { error: r.speech }; });
+ipcMain.handle('agents:undo', (_e, id) => { clearResultCard(); const r = undoTask(id); return r.ok ? { said: r.speech } : { error: r.speech }; });
+ipcMain.handle('agents:keep', (_e, id) => { clearResultCard(); const r = keepTask(id); return r.ok ? { said: r.speech } : { error: r.speech }; });
 // Retry / Follow up: a new attempt linked to the earlier one, offered through the access level like a new TASK.
 // followUpSpec checks the folder and network again against today's settings, so an attempt never inherits more
 // access than the user grants now; a follow-up that asks for more is marked risky and always asked.
@@ -1784,6 +1853,8 @@ function offerFollowUp(id, opts = {}) {
 // inside its own turn, which proposes nothing else.)
 const panelIdle = () => (mode === 'idle' ? null : { error: 'Buddy is busy, try again in a moment' });
 ipcMain.handle('agents:retry', (_e, id) => panelIdle() || offerFollowUp(id));
+// After a task was blocked because its folder is too big for an undo copy: rerun it without one, always asked.
+ipcMain.handle('agents:run-without-undo', (_e, id) => panelIdle() || (agents.get(id)?.snapshot?.skipped ? offerFollowUp(id, { noUndo: true }) : { error: 'that task has its undo copy' }));
 ipcMain.handle('agents:follow-up', (_e, req) => panelIdle() || offerFollowUp(String(req?.id || ''), { note: String(req?.note || ''), network: req?.network === true }));
 // Send back with Buddy's review: a follow-up whose added scope is the review's gaps (offerReviewFollowUp).
 ipcMain.handle('agents:followup', (_e, id) => {
@@ -1816,8 +1887,8 @@ ipcMain.handle('agents:use-folder', (_e, folder) => {
   reofferTask();
   return { folder: store.get().agentFolder };
 });
-// Removing a folder takes it away from later starts, retries included (startAgent checks the list); a task already
-// approved and queued in AgentManager for a free slot is not rechecked.
+// Removing a folder takes it away from later starts, retries included (startAgent checks the list), and
+// onSettingsChange stops what is queued or running there (AgentManager.recheck) and drops an offer waiting for approval.
 // Removing the folder in use leaves none chosen rather than moving new tasks somewhere the user didn't pick.
 ipcMain.handle('agents:remove-folder', (_e, folder) => {
   const s = store.get(), key = String(folder || '').toLowerCase();
@@ -2112,6 +2183,7 @@ function onSettingsChange(keys, s) {
   if (has('captions') || has('alwaysShow') || has('access') || has('mode') || has('buddyStyle')) toOverlays('settings', overlaySettings(s));
   if (has('vaultMemory') || has('vaultPath')) loadVault();
   if (has('agentMaxRunning')) agents.setMaxRunning(s.agentMaxRunning);
+  if (has('agentFolders') || has('vaultPath')) stopDisallowedAgents();
   if (has('launchAtLogin')) {
     const login = { path: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath, args: app.isPackaged ? [] : [ROOT] }; // portable exe runs from a temp copy
     app.setLoginItemSettings({ ...login, openAtLogin: s.launchAtLogin });
@@ -2363,8 +2435,8 @@ async function maybeSnapshot(force) {
 
 // ---------- boot ----------
 if (primary) app.whenReady().then(async () => {
-  store = createStore(app.getPath('userData'));
-  history = createHistory(snapshotHistoryDir() || app.getPath('userData'));
+  store = createStore(app.getPath('userData'), { log });
+  history = createHistory(snapshotHistoryDir() || app.getPath('userData'), Infinity, { log });
   const settings = store.get();
   eventLog = createEventLog(snapshotEventsDir() || path.join(app.getPath('userData'), 'events'));
   lastAccess = settings.access; lastMode = settings.mode;
@@ -2388,9 +2460,14 @@ if (primary) app.whenReady().then(async () => {
   store.on('change', onSettingsChange);
 
   input = createInput({ log });
-  agents = new AgentManager({ log, keep: 50, maxRunning: settings.agentMaxRunning, file: SNAPSHOT ? null : path.join(app.getPath('userData'), 'agents.json') });
+  // canRun: every start (and every recheck) asks whether the folder is still allowed. undo: in-place tasks are copied
+  // first (src/snapshot.js); never in --snapshot renders.
+  agents = new AgentManager({ log, keep: 50, maxRunning: settings.agentMaxRunning, file: SNAPSHOT ? null : path.join(app.getPath('userData'), 'agents.json'),
+    canRun: t => agentFolderProblem(t.folder),
+    undo: SNAPSHOT ? null : { take: t => snapshots.take(t.folder, path.join(undoRoot(), t.id)), settle: t => snapshots.settle(t.folder, t.snapshot.dir), drop: snap => snapshots.remove(snap.dir) } });
   agents.on('update', onAgentUpdate);
   agents.on('line', (t, line) => log(`agent ${t.id} | ${line.length > 400 ? `${line.slice(0, 400)}…` : line}`));
+  if (!SNAPSHOT) pruneUndo(); // copies left by tasks that are gone
   reminders = createReminders(SNAPSHOT ? null : path.join(app.getPath('userData'), 'reminders.json'));
   learned = createLearned(SNAPSHOT ? null : path.join(app.getPath('userData'), 'learned.json'), { onChange: () => learnedChanged() });
   if (SNAPSHOT) for (const r of snapshotLearned()) learned.add(r); // never the user's

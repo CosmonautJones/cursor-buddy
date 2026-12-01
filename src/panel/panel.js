@@ -180,7 +180,8 @@ function taskItem(t) {
   const ended = !['queued', 'running'].includes(t.status), open = ended && expanded.has(t.id);
   card.append(Object.assign(el('div', 'title', PanelView.sentenceCase(t.title)), { title: t.title }));
   const meta = el('div', 'meta num');
-  const decided = { merged: 'Merged', discarded: 'Discarded' }[t.resolved] || (t.worktree && !t.resolved && ended ? 'Waiting for you' : '');
+  const undoable = ended && !t.worktree && !!t.snapshot?.dir && !t.resolved; // ran in place, its undo copy waits
+  const decided = { merged: 'Merged', discarded: 'Discarded', undone: 'Undone', kept: 'Kept' }[t.resolved] || ((t.worktree && !t.resolved && ended) || undoable ? 'Waiting for you' : '');
   const next = tasks.filter(x => x.parentId === t.id).map(x => x.attempt).sort((a, b) => b - a)[0];
   const lineage = [t.attempt > 1 ? `attempt ${t.attempt}` : '', next ? `followed up (attempt ${next})` : ''].filter(Boolean).join(', ');
   const doubt = ended && t.review && t.review.verdict !== 'ok' ? REVIEW_WORD[t.review.verdict] : '';
@@ -205,6 +206,8 @@ function taskItem(t) {
     if (chain.length) d.append(el('div', 't-caption', `History: ${chain.map(x => `attempt ${x.attempt} ${STATUS_WORD[x.status] || x.status}`.toLowerCase()).join(' · ')}`));
     d.append(el('div', 't-caption', t.files?.length ? `Changed files${t.filesChanged > t.files.length ? ` (first ${t.files.length} of ${t.filesChanged})` : ''}` : 'No changed files reported.'));
     if (t.worktree) d.append(el('div', 't-caption', t.resolved === 'merged' ? `Merged from ${t.worktree.branch}.` : t.resolved ? 'Its worktree was removed.' : `On branch ${t.worktree.branch}, in its own worktree.`));
+    else if (t.snapshot) d.append(el('div', 't-caption', undoable ? 'Ran in your folder. Undo puts back what it changed; files changed again since are left alone.' : t.snapshot.skipped ? `No undo copy: ${t.snapshot.skipped}.` : t.resolved === 'undone' ? 'Its changes were undone.' : 'Ran in your folder. The changes were kept.'));
+    else if (t.noUndo) d.append(el('div', 't-caption', 'Ran in your folder without an undo copy.'));
     if (t.files?.length) { const ul = el('ul', 'files'); for (const f of t.files) ul.append(el('li', '', String(f).replace(/\//g, '\\'))); d.append(ul); } // one separator, as Windows writes it
     card.append(d);
   }
@@ -219,6 +222,10 @@ function taskItem(t) {
     });
     acts.prepend(decide('Merge', 'agents:merge'), decide('Discard', 'agents:discard'));
   }
+  // Ran in the folder itself (no git): Keep drops the undo copy, Undo puts back what the agent changed.
+  const said = async (channel, arg) => { const r = await buddy.invoke(channel, arg).catch(err => ({ error: err.message })); $('board-sum').textContent = r?.error || r?.said || ''; };
+  if (undoable) acts.prepend(taskButton('Keep', () => said('agents:keep', t.id)), taskButton('Undo', () => said('agents:undo', t.id)));
+  if (t.status === 'blocked' && t.snapshot?.skipped) acts.prepend(taskButton('Run without undo', async () => { const r = await buddy.invoke('agents:run-without-undo', t.id).catch(err => ({ error: err.message })); $('board-sum').textContent = r?.error || 'Offered without undo: Buddy asks before it starts'; }));
   if (ended) {
     acts.append(taskButton(open ? 'Hide summary' : 'View summary', () => { open ? expanded.delete(t.id) : expanded.add(t.id); renderTasks(); }));
     if (['done', 'failed'].includes(t.status) && t.review && t.review.verdict !== 'ok') acts.prepend(taskButton('Send back', async () => { const r = await buddy.invoke('agents:followup', t.id).catch(err => ({ error: err.message })); $('board-sum').textContent = r?.error || 'Follow-up offered: press Enter to start'; }));
