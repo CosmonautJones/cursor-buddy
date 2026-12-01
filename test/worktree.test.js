@@ -68,6 +68,7 @@ test('mergeWorktree: the agent\'s edits and new files land in the user\'s branch
     assert.strictEqual(sh(r.repo, 'branch', '--list', 'buddy/*').trim(), '', 'branch deleted');
     assert.ok(fs.existsSync(path.join(r.repo, 'node_modules', 'dep', 'index.js')), "the repo's own node_modules survives");
     assert.strictEqual(sh(r.repo, 'status', '--porcelain'), '');
+    assert.doesNotMatch(sh(r.repo, 'ls-tree', '-r', '--name-only', 'HEAD'), /node_modules/, 'the node_modules link is never committed');
   } finally { r.done(); }
 });
 

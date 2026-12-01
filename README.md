@@ -79,7 +79,7 @@ npm start
 <details>
 <summary>Building and publishing the installer</summary>
 
-`npm run dist` writes `dist\Cursor-Buddy-Setup-<version>.exe` (a per-user NSIS installer) and `latest.yml`. To ship: bump `version` in `package.json`, then `$env:GH_TOKEN = gh auth token; npm run release`, which builds and uploads both plus the blockmap to [CosmonautJones/cursor-buddy-releases](https://github.com/CosmonautJones/cursor-buddy-releases) (public; the source repo stays private). Installed copies pick it up within 6 hours. The dev build and the installed app share settings, history, logs and the model cache in `%APPDATA%\cursor-buddy`. `node scripts/codex-setup-probe.mjs` runs the Codex download for real into a temp folder.
+`npm run dist` writes `dist\Cursor-Buddy-Setup-<version>.exe` (a per-user NSIS installer) and `latest.yml`. Releases are built by the **Release** GitHub workflow and go to [CosmonautJones/cursor-buddy-releases](https://github.com/CosmonautJones/cursor-buddy-releases) (public; the source repo stays private) as a **draft** that ships only when published by hand; installed copies pick it up within 6 hours. See [docs/RELEASING.md](docs/RELEASING.md) for the steps, code signing and the one-time setup, and [CHANGELOG.md](CHANGELOG.md) for what changed. The dev build and the installed app share settings, history, logs and the model cache in `%APPDATA%\cursor-buddy`. `node scripts/codex-setup-probe.mjs` runs the Codex download for real into a temp folder.
 </details>
 
 ## 💳 How it uses your ChatGPT plan

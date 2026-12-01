@@ -77,23 +77,34 @@ Remaining gaps: the review reads evidence, not code, so a wrong result that look
 | + follow-ups | 442 | 437 | 5 |
 | + review (with 2 new tests for the combined follow-up path) | 453 | 448 | 5 |
 
-The same five fail every time, all Windows assumptions (**confirm on Windows**):
+Those five were test and path assumptions, fixed on branch `claude/project-thread-5gb6x7` (CI and 0.8.0 release PR):
 
-| Test | Likely cause |
-|---|---|
-| `agents.test.js`: AgentManager passes only an allowlisted environment | Asserts a `SystemRoot` key, which only exists on Windows |
-| `worktree.test.js`: prepareWorktree, 2× mergeWorktree, removeWorktree | `prepareWorktree` runs `path.win32.normalize` on the repo path, which breaks `/tmp/...` on Linux |
+| Test | Cause | Fix |
+|---|---|---|
+| `agents.test.js`: AgentManager passes only an allowlisted environment | Asserts a `SystemRoot` key, which only exists on Windows | The test sets `SystemRoot` when the OS has none; the allowlist check is unchanged |
+| `worktree.test.js`: prepareWorktree, 2× mergeWorktree, removeWorktree | `prepareWorktree` ran `path.win32.normalize` on the repo path, turning `/tmp/...` into `\\tmp\\...` | `path.normalize` (identical on Windows) |
+| (same tests, then) | Outside Windows the `node_modules` link is a symlink, which the `node_modules/` ignore rule doesn't cover: it counted as a change and `mergeWorktree` committed it into the user's repo | `worktreeChanges` and `mergeWorktree`'s `git add` exclude the top-level `node_modules` by pathspec; a new assertion checks the merge commit holds no `node_modules` |
+
+After the fix, `node --test` on Linux: **453 tests, 453 pass** (2026-12-01). CI runs the same suite on `windows-latest` and `ubuntu-latest`; see the PR's checks for the first Windows result.
 
 Not verified: anything needing Electron, the Windows input helper, a live Codex sign-in or the vault. No interactive desktop check was done on the merged code.
 
 ## 4. Next steps, in order
 
 1. **Try the merged build in the Electron app on Windows**: new-install default (Ask once per task), the access help text, adding/switching/removing agent folders, a task that ends blocked or needs-you, Follow up with a note, Retry after removing its folder (should be refused), and a doubtful result being announced as *Needs a check* and sent back.
-2. **Run `npm test` on Windows** and fix or platform-gate the five Linux failures so the suite is green everywhere.
+2. **Release 0.8.0** once the other open fixes land: follow `docs/RELEASING.md` (draft release, install it on Windows, then Publish). Travis sets up the `release` environment, `RELEASES_TOKEN` and, if available, a signing certificate first.
 3. **Recheck queued tasks when a folder is removed** (the known gap in §3.2).
 4. **Earlier conflict warnings**: when parallel tasks share a work folder, compare changed-file lists as they arrive and warn on overlap before merge.
 5. **Deeper review on demand or for risky tasks**: optionally follow `reviewTask` with one model turn over the diff and goal, keeping the pattern check as the always-on floor.
 6. **Claude Code CLI as a second agent backend** (see §5). Optional, off by default; ChatGPT stays the default.
+
+### 3.6 CI and releases
+
+- **CI** (`.github/workflows/ci.yml`): `node --test` on `windows-latest` and `ubuntu-latest` for every push to `main` and every PR, then a smoke launch on Windows (`npm ci`, `scripts/smoke-launch.mjs`: passes when the main process logs `Cursor Buddy started` and is alive 8 s later; fails on an early exit, an uncaught error or a timeout). Checked locally on Linux under Xvfb: it passes, with the speech models failing to download as expected offline.
+- **Release** (`.github/workflows/release.yml`): on a `v*.*.*` tag or by hand. Checks the tag against `package.json` and that `CHANGELOG.md` has the version, runs the tests, builds the NSIS installer, verifies `latest.yml` and (when a certificate is configured) the Authenticode signature, writes `SHA256SUMS.txt`, and uploads an artifact. Publishing is opt-in (`publish` input) behind the `release` environment's approval and only ever creates a **draft** in `cursor-buddy-releases`; auto-update reads only published releases.
+- **Signing**: `WIN_CSC_LINK` / `WIN_CSC_KEY_PASSWORD` secrets, used by electron-builder. Unset means an unsigned build with a warning. Modern certificates often can't be exported as `.pfx`; Azure Trusted Signing needs a small build-step change (see `docs/RELEASING.md`).
+- `package.json` is at **0.8.0** and `publish.releaseType` is now `draft`, so even a local `npm run release` can't ship without pressing Publish.
+- **Not verified**: the workflows have not run on GitHub yet (actionlint is clean), the installer build was not run (needs Windows), and no installed 0.8.0 has been tried. Only release so far: v0.7.0 (2026-11-06), unsigned.
 
 ## 5. Claude Code CLI: the simplest second provider
 
@@ -116,5 +127,7 @@ Open questions for the owner and for measurement:
 ## 6. Files
 
 Merged into `main` on 2026-12-01: `README.md`, `docs/SPEC.md`, `docs/HANDOFF.md`, `src/actions.js`, `src/agent-review.js` (new), `src/agents.js`, `src/events.js`, `src/main.js`, `src/overlay/text.js`, `src/panel/panel.css`, `src/panel/panel.html`, `src/panel/panel.js`, `src/panel/view.js`, `src/policy.js` (approval label only), `src/settings.js`, `src/vault.js`, and tests `test/agent-review.test.js` (new), `test/agents.test.js`, `test/followups.test.js` (new), `test/panel.test.js`, `test/settings.test.js`.
+
+CI and release (branch `claude/project-thread-5gb6x7`): `.github/workflows/ci.yml`, `.github/workflows/release.yml` (new), `scripts/smoke-launch.mjs` (new), `CHANGELOG.md` (new), `docs/RELEASING.md` (new), `package.json`, `package-lock.json`, `README.md`, `src/worktree.js`, `test/worktree.test.js`, `test/agents.test.js`.
 
 Key files for the next agent: `src/policy.js`, `src/settings.js`, `src/agents.js`, `src/agent-review.js`, `src/worktree.js`, `src/main.js` (agent wiring: `startAgent`, `settleAgent`, `showResultCard`, `offerFollowUp`, `offerReviewFollowUp`), `src/panel/panel.js` and `view.js`.
