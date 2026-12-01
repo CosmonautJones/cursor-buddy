@@ -86,7 +86,7 @@ Those five were test and path assumptions, fixed on branch `claude/project-threa
 | (same tests, then) | Outside Windows the `node_modules` link is a symlink, which the `node_modules/` ignore rule doesn't cover: it counted as a change and `mergeWorktree` committed it into the user's repo | `worktreeChanges` skips the `node_modules` link and `mergeWorktree` unstages it before committing (an exclude pathspec broke `git add` on Windows, where the junction is ignored); a new assertion checks the merge commit holds no `node_modules` |
 | (Windows CI) | When the folder and git's top-level path were spelled differently (8.3 short name like `RUNNER~1`, a symlink), the agent's work subfolder fell back to the worktree root | `prepareWorktree` asks git for the subfolder (`rev-parse --show-prefix`); the test compares real paths |
 
-After the fix, `node --test` on Linux: **453 tests, 453 pass** (2026-12-01). CI runs the same suite on `windows-latest` and `ubuntu-latest`; see the PR's checks for the first Windows result.
+After the fix, `node --test` on Linux: **453 tests, 453 pass** (2026-12-01). CI on PR #5: **453/453 on `windows-latest` and `ubuntu-latest`**, and the Windows smoke launch passes (2026-12-01).
 
 Not verified: anything needing Electron, the Windows input helper, a live Codex sign-in or the vault. No interactive desktop check was done on the merged code.
 
@@ -105,7 +105,7 @@ Not verified: anything needing Electron, the Windows input helper, a live Codex 
 - **Release** (`.github/workflows/release.yml`): on a `v*.*.*` tag or by hand. Checks the tag against `package.json` and that `CHANGELOG.md` has the version, runs the tests, builds the NSIS installer, verifies `latest.yml` and (when a certificate is configured) the Authenticode signature, writes `SHA256SUMS.txt`, and uploads an artifact. Publishing is opt-in (`publish` input) behind the `release` environment's approval and only ever creates a **draft** in `cursor-buddy-releases`; auto-update reads only published releases.
 - **Signing**: `WIN_CSC_LINK` / `WIN_CSC_KEY_PASSWORD` secrets, used by electron-builder. Unset means an unsigned build with a warning. Modern certificates often can't be exported as `.pfx`; Azure Trusted Signing needs a small build-step change (see `docs/RELEASING.md`).
 - `package.json` is at **0.8.0** and `publish.releaseType` is now `draft`, so even a local `npm run release` can't ship without pressing Publish.
-- **Not verified**: the workflows have not run on GitHub yet (actionlint is clean), the installer build was not run (needs Windows), and no installed 0.8.0 has been tried. Only release so far: v0.7.0 (2026-11-06), unsigned.
+- **Not verified**: the Release workflow has not run yet (actionlint is clean; CI has run green), the installer build was not run (needs Windows), and no installed 0.8.0 has been tried. Only release so far: v0.7.0 (2026-11-06), unsigned.
 
 ## 5. Claude Code CLI: the simplest second provider
 
