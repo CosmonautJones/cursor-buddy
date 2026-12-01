@@ -5,6 +5,7 @@ const path = require('node:path');
 const { foldHistory, middleTruncate, modelName, sentenceCase, lessonLine, recipeBadge, appLevelLabel, checkLine } = require('../src/panel/view');
 
 const html = fs.readFileSync(path.join(__dirname, '..', 'src', 'panel', 'panel.html'), 'utf8');
+const panelJs = fs.readFileSync(path.join(__dirname, '..', 'src', 'panel', 'panel.js'), 'utf8');
 
 test('panel: every checkbox is a switch (role=switch, .toggle)', () => {
   const boxes = html.match(/<input[^>]*type="checkbox"[^>]*>/g) || [];
@@ -106,4 +107,32 @@ test("lessonLine, recipeBadge, appLevelLabel, checkLine: the Learned tab's words
   assert.strictEqual(checkLine([checked('pass'), checked('pass'), checked('fail'), checked('unknown'), l, { kind: 'rule', checked: { at: 1, result: 'fail' } }]), '3 of 4 lessons hold');
   assert.strictEqual(checkLine([checked('fail')]), '0 of 1 lesson holds');
   assert.strictEqual(checkLine([l]), '');
+});
+
+test('access levels are explained in plain words, with the guardrail that holds at every level', () => {
+  const { ACCESS_HELP, ACCESS_ALWAYS, accessHelp } = require('../src/panel/view');
+  const { LEVELS, LEVEL_NAMES } = require('../src/policy');
+  assert.deepStrictEqual(Object.keys(ACCESS_HELP), LEVELS);
+  for (const l of LEVELS) {
+    assert.strictEqual(ACCESS_HELP[l].name, LEVEL_NAMES[l], l); // the same names the voice and logs use
+    assert.ok(accessHelp(l).startsWith(`${LEVEL_NAMES[l]}: `), l);
+    assert.ok(ACCESS_HELP[l].text.length < 140, `${l} stays short`);
+  }
+  assert.match(ACCESS_HELP.look.text, /never clicks, types or starts agents/);
+  assert.match(ACCESS_HELP.plan.text, /agent tasks still ask/);
+  assert.match(ACCESS_HELP.auto.text, /starts agents without asking/);
+  for (const w of ['sending', 'deleting', 'paying', 'installing', 'security', 'discarding', 'password']) assert.ok(ACCESS_ALWAYS.includes(w), w);
+  assert.strictEqual(accessHelp('root'), '');
+  assert.match(html, /id="access-always"/);
+  assert.match(panelJs, /PanelView\.accessHelp\(r\.value\)/, 'each level carries its description as a tooltip');
+});
+
+test('panel: agent folders are a list with Add, Use and Remove, changed only through the checked channels', () => {
+  assert.match(panelJs, /function renderFolders\(\)/);
+  assert.match(html, /id="agent-pick"[^>]*>Add folder…</);
+  for (const ch of ['agents:pick-folder', 'agents:use-folder', 'agents:remove-folder']) assert.ok(panelJs.includes(`'${ch}'`), ch);
+  assert.ok(!/save\(\{\s*agentFolder/.test(panelJs), 'the panel never writes folders through settings:set');
+  const main = require('node:fs').readFileSync(require('node:path').join(__dirname, '../src/main.js'), 'utf8');
+  assert.match(main, /PANEL_UNSETTABLE = \['agentFolder', 'agentFolders'\]/);
+  assert.match(main, /const agentFolderProblem = [^\n]*allowedAgentFolder\(folder, store\.get\(\)\.agentFolders/);
 });

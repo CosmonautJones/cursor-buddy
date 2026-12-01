@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
-const { buildExecArgs, agentPrompt, parseEvent, unwrapShell, validateAgentFolder, firstSentences, relName, reviewIntent, agentIntent, statusSpeech, AgentManager } = require('../src/agents');
+const { buildExecArgs, agentPrompt, parseEvent, unwrapShell, validateAgentFolder, allowedAgentFolder, firstSentences, relName, reviewIntent, agentIntent, statusSpeech, AgentManager } = require('../src/agents');
 
 test('buildExecArgs: the measured sandbox flags, folder, prompt on stdin', () => {
   const args = buildExecArgs({ folder: 'D:\\work\\proj', network: false });
@@ -88,6 +88,24 @@ test('validateAgentFolder refuses broad, system and missing folders', () => {
   assert.match(validateAgentFolder('C:\\Program Files (x86)', opts), /Program Files/);
   assert.strictEqual(validateAgentFolder('C:\\Program Filesx', opts), null); // a prefix is not inside
   assert.match(validateAgentFolder('D:\\gone', { ...opts, isDir: () => false }), /does not exist/);
+});
+
+test('allowedAgentFolder: only folders in the user list, and those still pass the blocklist', () => {
+  const env = { WINDIR: 'C:\\Windows', ProgramFiles: 'C:\\Program Files' };
+  const opts = { home: 'C:\\Users\\Ann', env, protect: ['C:\\Users\\Ann\\AppData\\Roaming\\cursor-buddy'], isDir: () => true };
+  const allowed = ['D:\\work', 'C:\\Users\\Ann\\proj\\', 'C:\\Windows\\Temp', 'C:\\Users\\Ann\\AppData\\Roaming'];
+  assert.strictEqual(allowedAgentFolder('D:\\work', allowed, opts), null);
+  assert.strictEqual(allowedAgentFolder('d:\\WORK\\', allowed, opts), null); // case and trailing slash
+  assert.strictEqual(allowedAgentFolder('C:\\Users\\Ann\\proj', allowed, opts), null);
+  assert.match(allowedAgentFolder('D:\\other', allowed, opts), /not one of your agent folders/);
+  assert.match(allowedAgentFolder('D:\\work\\sub', allowed, opts), /not one of your agent folders/); // no subfolder by prefix
+  assert.match(allowedAgentFolder('D:\\work', [], opts), /not one of your agent folders/); // removed: a retry can't start
+  // A blocked folder stays blocked even when a hand-edited settings.json lists it.
+  assert.match(allowedAgentFolder('C:\\Windows\\Temp', allowed, opts), /Windows/);
+  assert.match(allowedAgentFolder('C:\\Users\\Ann\\AppData\\Roaming', allowed, opts), /agents must not change/);
+  assert.match(allowedAgentFolder('D:\\work', allowed, { ...opts, isDir: () => false }), /does not exist/);
+  assert.match(allowedAgentFolder('', allowed, opts), /no folder/);
+  assert.match(allowedAgentFolder('D:\\work', [7, null, ''], opts), /not one of your agent folders/);
 });
 
 test('firstSentences keeps the first two', () => {

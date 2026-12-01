@@ -6,7 +6,9 @@ const { EventEmitter } = require('node:events');
 const DEFAULTS = {
   model: 'gpt-6-luna', fast: true, voice: 'af_heart', speed: 1.05, sttModel: 'onnx-community/whisper-small.en',
   hotkey: 'ctrl-alt', captions: true, alwaysShow: true, launchAtLogin: false, onboardingDone: false,
-  agentFolder: '', agentNetwork: false, agentMaxRunning: 2, access: 'auto', mode: 'buddy', buddyStyle: 'cursor',
+  // agentFolders: the folders the user allowed agents to work in; agentFolder: the one new tasks use (always in the list).
+  // access starts at Ask once per task: a first run shows the plan before Buddy acts (existing choices are kept).
+  agentFolder: '', agentFolders: [], agentNetwork: false, agentMaxRunning: 2, access: 'plan', mode: 'buddy', buddyStyle: 'cursor',
   vaultMemory: true, vaultPath: '',
   // Brains (SPEC §9.3): `model` above is the Talk model. '' = automatic (brains.pick checks the plan's model list).
   thinkModel: '', thinkDeeper: true, agentQuickModel: '', agentStandardModel: '', agentDeepModel: '',
@@ -17,6 +19,22 @@ const HOTKEYS = ['ctrl-alt', 'right-alt', 'ctrl-space'];
 const ACCESS = ['look', 'ask', 'plan', 'auto'], MODES = ['buddy', 'learner', 'dev', 'focus'], STYLES = ['cursor', 'ascii'];
 const BOOLS = ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'onboardingDone', 'agentNetwork', 'vaultMemory', 'thinkDeeper', 'sounds', 'learning', 'learnShots'];
 const BRAIN_MODELS = ['thinkModel', 'agentQuickModel', 'agentStandardModel', 'agentDeepModel'];
+const MAX_AGENT_FOLDERS = 10;
+
+// Strings only, trimmed, no duplicates (Windows paths compare case-insensitively), at most MAX_AGENT_FOLDERS.
+// The active folder joins the list if missing (a v0.4 single-folder setting becomes a list of one).
+// Shape only: whether a folder is allowed (blocklist, exists) is checked by agents.validateAgentFolder.
+function folderList(list, active) {
+  const out = [], seen = new Set(), key = v => v.replace(/[\\/]+$/, '').toLowerCase();
+  for (const f of [...(Array.isArray(list) ? list : []), active]) {
+    const v = typeof f === 'string' ? f.trim() : '';
+    if (!v || seen.has(key(v))) continue;
+    seen.add(key(v)); out.push(v);
+  }
+  const activeKey = typeof active === 'string' ? key(active.trim()) : '';
+  while (out.length > MAX_AGENT_FOLDERS) out.splice(out.findIndex(f => key(f) !== activeKey), 1); // oldest go first
+  return out;
+}
 
 function normalize(obj) {
   let src = obj && typeof obj === 'object' ? obj : {};
@@ -31,6 +49,8 @@ function normalize(obj) {
   out.speed = Number.isFinite(speed) ? Math.max(0.8, Math.min(1.4, speed)) : DEFAULTS.speed;
   if (!HOTKEYS.includes(out.hotkey)) out.hotkey = DEFAULTS.hotkey;
   if (typeof out.agentFolder !== 'string') out.agentFolder = '';
+  out.agentFolder = out.agentFolder.trim();
+  out.agentFolders = folderList(out.agentFolders, out.agentFolder);
   if (typeof out.vaultPath !== 'string') out.vaultPath = '';
   for (const k of BRAIN_MODELS) if (typeof out[k] !== 'string') out[k] = '';
   const running = Math.round(Number(out.agentMaxRunning));
@@ -49,10 +69,10 @@ function createStore(dir) {
   const store = new EventEmitter();
   let current = normalize(readJson(file));
   writeJson(file, current); // fills in new keys on disk
-  store.get = () => ({ ...current });
+  store.get = () => ({ ...current, agentFolders: [...current.agentFolders] });
   store.set = patch => {
     const next = normalize({ ...current, ...patch });
-    const changed = Object.keys(next).filter(k => next[k] !== current[k]);
+    const changed = Object.keys(next).filter(k => JSON.stringify(next[k]) !== JSON.stringify(current[k]));
     current = next;
     writeJson(file, current);
     if (changed.length) store.emit('change', changed, store.get());
@@ -102,4 +122,4 @@ function snapshotHistory(now = Date.now()) {
   ];
 }
 
-module.exports = { createStore, createHistory, snapshotHistory, normalize, DEFAULTS, HOTKEYS };
+module.exports = { createStore, createHistory, snapshotHistory, normalize, DEFAULTS, HOTKEYS, MAX_AGENT_FOLDERS };

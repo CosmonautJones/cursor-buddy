@@ -148,6 +148,15 @@ function validateAgentFolder(p, { home = '', env = {}, protect = [], isDir = d =
   return null;
 }
 
+// A task may start only in a folder the user still allows (settings.agentFolders) and that still passes
+// validateAgentFolder. Checked at every start, so a retry or an offer still waiting for approval never outlives the user
+// removing its folder (a task already approved and queued for a free slot is not rechecked), and a hand-edited settings.json can't add a blocked one. Null when fine, else a short reason.
+function allowedAgentFolder(p, allowed = [], opts = {}) {
+  const key = d => path.win32.resolve(String(d)).replace(/[\\/]+$/, '').toLowerCase();
+  if (p && typeof p === 'string' && p.trim() && !allowed.some(a => typeof a === 'string' && a.trim() && key(a) === key(p))) return 'not one of your agent folders';
+  return validateAgentFolder(p, opts);
+}
+
 function folderRule(p, home, env, protect = []) {
   const w = path.win32;
   if (!w.isAbsolute(p) || !/^([a-z]:|\\\\)/i.test(p)) return 'not a full path';
@@ -352,4 +361,4 @@ function killTree(pid, log) {
   k.on('error', err => log(`taskkill failed: ${err.message}`));
 }
 
-module.exports = { buildExecArgs, agentEnv, agentPrompt, parseEvent, unwrapShell, validateAgentFolder, firstSentences, relName, reviewIntent, agentIntent, statusSpeech, gitDiff, reviewText, codexBackend, AgentManager };
+module.exports = { buildExecArgs, agentEnv, agentPrompt, parseEvent, unwrapShell, validateAgentFolder, allowedAgentFolder, firstSentences, relName, reviewIntent, agentIntent, statusSpeech, gitDiff, reviewText, codexBackend, AgentManager };

@@ -63,7 +63,18 @@
     return `${held} of ${checked.length} lesson${checked.length === 1 ? '' : 's'} hold${checked.length === 1 ? 's' : ''}`;
   }
 
-  const api = { foldHistory, middleTruncate, modelName, sentenceCase, lessonLine, recipeBadge, appLevelLabel, appName, checkLine };
+  // The access levels in plain words: what Buddy may do on its own at each one (src/policy.js decide), and the
+  // guardrail that holds at all of them (policy.riskOf, typeRefusal). Shown under the Access picker.
+  const ACCESS_HELP = {
+    look: { name: 'Look only', text: 'Buddy points, draws and talks. It never clicks, types or starts agents.' },
+    ask: { name: 'Ask every action', text: 'Buddy shows each click, keypress and agent task first and waits for Enter or “yes”. Esc stops.' },
+    plan: { name: 'Ask once per task', text: 'Buddy shows its plan first, and one OK lets it do those steps. Steps off the plan and agent tasks still ask.' },
+    auto: { name: 'Autopilot', text: 'Buddy acts and starts agents without asking, showing each step as it happens. Esc stops.' },
+  };
+  const ACCESS_ALWAYS = 'At every level, sending, deleting, paying, installing, security changes and discarding work ask first, and Buddy never types into password fields.';
+  const accessHelp = level => (ACCESS_HELP[level] ? `${ACCESS_HELP[level].name}: ${ACCESS_HELP[level].text}` : '');
+
+  const api = { ACCESS_HELP, ACCESS_ALWAYS, accessHelp, foldHistory, middleTruncate, modelName, sentenceCase, lessonLine, recipeBadge, appLevelLabel, appName, checkLine };
   globalThis.PanelView = api;
   if (typeof module !== 'undefined') module.exports = api;
 })();
