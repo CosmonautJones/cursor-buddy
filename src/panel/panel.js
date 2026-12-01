@@ -164,9 +164,13 @@ function renderHistory(items) {
 // status, elapsed, tier · model), the last line and plain actions; View summary expands the summary and files.
 const elapsed = t => { const s = Math.max(0, Math.round(((t.endedAt || Date.now()) - (t.startedAt || Date.now())) / 1000)); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`; };
 const folderName = f => String(f || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop();
-const ORDER = { running: 0, queued: 1, done: 2, failed: 2, cancelled: 2 };
-const STATUS_WORD = { running: 'Running', queued: 'Queued', done: 'Done', failed: 'Failed', cancelled: 'Cancelled' };
+// Blocked and needs-you tasks wait on the user, so they sit right under the running ones.
+const ORDER = { running: 0, 'needs-you': 1, blocked: 1, queued: 2, done: 3, failed: 3, cancelled: 3 };
+const STATUS_WORD = { running: 'Running', queued: 'Queued', done: 'Done', failed: 'Failed', blocked: 'Blocked', 'needs-you': 'Needs you', cancelled: 'Cancelled' };
 const expanded = new Set();
+// Follow-up drafts by task id. While one has focus the board doesn't re-render, so typing is never lost.
+const followDrafts = new Map();
+let followRenderDue = false;
 const el = (tag, className, text) => Object.assign(document.createElement(tag), className ? { className } : {}, text != null ? { textContent: text } : {});
 function taskButton(label, fn) { const b = el('button', 'btn plain', label); b.onclick = fn; return b; }
 function taskItem(t) {
@@ -175,16 +179,21 @@ function taskItem(t) {
   card.append(Object.assign(el('div', 'title', PanelView.sentenceCase(t.title)), { title: t.title }));
   const meta = el('div', 'meta num');
   const decided = { merged: 'Merged', discarded: 'Discarded' }[t.resolved] || (t.worktree && !t.resolved && ended ? 'Waiting for you' : '');
-  const words = [STATUS_WORD[t.status] || t.status, t.startedAt ? elapsed(t) : '', folderName(t.folder), t.filesChanged ? `${t.filesChanged} file${t.filesChanged === 1 ? '' : 's'}` : '', decided].filter(Boolean);
+  const next = tasks.filter(x => x.parentId === t.id).map(x => x.attempt).sort((a, b) => b - a)[0];
+  const lineage = [t.attempt > 1 ? `attempt ${t.attempt}` : '', next ? `followed up (attempt ${next})` : ''].filter(Boolean).join(', ');
+  const words = [STATUS_WORD[t.status] || t.status, t.startedAt ? elapsed(t) : '', folderName(t.folder), t.filesChanged ? `${t.filesChanged} file${t.filesChanged === 1 ? '' : 's'}` : '', decided, lineage].filter(Boolean);
   meta.append(el('span', 'dot'), el('span', '', words.join(' · ')));
   const brainTag = t.model ? `${t.tier || 'standard'} · ${PanelView.modelName(t.model)}` : t.tier && t.tier !== 'standard' ? t.tier : '';
   if (brainTag) meta.append(Object.assign(el('span', 'brain', brainTag), { title: t.model ? `${t.tier || 'standard'} tier, runs on ${t.model}` : `${t.tier} tier` }));
   card.append(meta);
-  const last = t.status === 'done' && t.summary ? t.summary : t.last;
+  const last = t.status === 'done' && t.summary ? t.summary : t.blocker || t.last;
   if (!open && last && last !== 'queued') card.append(Object.assign(el('div', 'last', last), { title: t.folder }));
   if (open) {
     const d = el('div', 'detail');
-    d.append(el('p', '', t.summary || (t.status === 'done' ? 'No summary.' : t.last)));
+    if (t.note) d.append(el('div', 't-caption', `Follow-up: ${t.note}`));
+    d.append(el('p', '', t.summary || t.blocker || (t.status === 'done' ? 'No summary.' : t.last)));
+    const chain = tasks.filter(x => x.rootId && x.rootId === t.rootId && x.id !== t.id).sort((a, b) => a.attempt - b.attempt);
+    if (chain.length) d.append(el('div', 't-caption', `History: ${chain.map(x => `attempt ${x.attempt} ${STATUS_WORD[x.status] || x.status}`.toLowerCase()).join(' · ')}`));
     d.append(el('div', 't-caption', t.files?.length ? `Changed files${t.filesChanged > t.files.length ? ` (first ${t.files.length} of ${t.filesChanged})` : ''}` : 'No changed files reported.'));
     if (t.worktree) d.append(el('div', 't-caption', t.resolved === 'merged' ? `Merged from ${t.worktree.branch}.` : t.resolved ? 'Its worktree was removed.' : `On branch ${t.worktree.branch}, in its own worktree.`));
     if (t.files?.length) { const ul = el('ul', 'files'); for (const f of t.files) ul.append(el('li', '', String(f).replace(/\//g, '\\'))); d.append(ul); } // one separator, as Windows writes it
@@ -203,14 +212,44 @@ function taskItem(t) {
   }
   if (ended) {
     acts.append(taskButton(open ? 'Hide summary' : 'View summary', () => { open ? expanded.delete(t.id) : expanded.add(t.id); renderTasks(); }));
-    if (!(t.worktree && !t.resolved)) acts.append(taskButton(t.status === 'done' ? 'Run again' : 'Retry', async () => { const r = await buddy.invoke('agents:retry', t.id).catch(err => ({ error: err.message })); $('board-sum').textContent = r?.error || 'Offered again: press Enter to start'; }));
+    if (!(t.worktree && !t.resolved)) {
+      acts.append(taskButton(t.status === 'done' ? 'Run again' : 'Retry', async () => { const r = await buddy.invoke('agents:retry', t.id).catch(err => ({ error: err.message })); $('board-sum').textContent = r?.error || 'Offered again: press Enter to start'; }));
+      acts.append(taskButton(followDrafts.has(t.id) ? 'Close follow-up' : 'Follow up', () => { followDrafts.has(t.id) ? followDrafts.delete(t.id) : followDrafts.set(t.id, { note: '', network: false }); renderTasks(); }));
+    }
   }
   card.append(acts);
+  if (ended && followDrafts.has(t.id) && !(t.worktree && !t.resolved)) card.append(followUpForm(t));
   return card;
 }
+// Follow up: added scope, an answer to its question, or what was fixed. The new attempt is offered for approval like
+// any task, in today's folder and network settings; asking for network it didn't have is opt-in and always asked.
+function followUpForm(t) {
+  const draft = followDrafts.get(t.id), form = el('div', 'followup');
+  const hint = { 'needs-you': 'Answer its question', blocked: 'What you fixed, or how to get past it', failed: 'What to change this time' }[t.status] || 'What else to do';
+  const input = Object.assign(el('textarea', 'edit'), { value: draft.note, placeholder: hint, maxLength: 2000, rows: 2, spellcheck: true });
+  input.oninput = () => { draft.note = input.value; };
+  input.onblur = () => setTimeout(() => { if (followRenderDue && !document.activeElement?.closest?.('.followup')) { followRenderDue = false; renderTasks(); } }, 0);
+  form.append(input);
+  if (!t.network) {
+    const label = el('label', 't-caption'), box = Object.assign(el('input'), { type: 'checkbox', checked: draft.network });
+    box.onchange = () => { draft.network = box.checked; };
+    label.append(box, document.createTextNode(' Allow internet for this attempt (Buddy will ask first)'));
+    form.append(label);
+  }
+  const send = taskButton('Start follow-up', async () => {
+    if (!draft.note.trim()) { $('board-sum').textContent = 'Write what the follow-up should do, or use Retry.'; return; }
+    const r = await buddy.invoke('agents:follow-up', { id: t.id, note: draft.note, network: !!draft.network }).catch(err => ({ error: err.message }));
+    if (!r?.error) followDrafts.delete(t.id);
+    $('board-sum').textContent = r?.error || 'Follow-up offered: press Enter to start';
+    renderTasks();
+  });
+  form.append(send);
+  return form;
+}
 function renderTasks() {
+  if (document.activeElement?.closest?.('.followup')) { followRenderDue = true; return; } // typing a follow-up
   const list = tasks.slice().reverse().sort((a, b) => (ORDER[a.status] ?? 3) - (ORDER[b.status] ?? 3));
-  $('board-sum').textContent = ['running', 'queued', 'done', 'failed', 'cancelled'].map(s => [s, tasks.filter(t => t.status === s).length]).filter(([, n]) => n).map(([s, n]) => `${n} ${s}`).join(' · ');
+  $('board-sum').textContent = ['running', 'needs-you', 'blocked', 'queued', 'done', 'failed', 'cancelled'].map(s => [s, tasks.filter(t => t.status === s).length]).filter(([, n]) => n).map(([s, n]) => `${n} ${s.replace('-', ' ')}`).join(' · ');
   if (!list.length) {
     const empty = el('div', 'empty');
     empty.append(el('div', 'mascot', '(•‿•)⚙'), el('div', '', 'Ask Buddy for code, file or script work in your folder.'));

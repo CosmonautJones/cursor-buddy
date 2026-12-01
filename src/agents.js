@@ -42,16 +42,20 @@ function agentEnv(env) {
   return out;
 }
 
-function agentPrompt(title, instructions, folder) {
+// context: what earlier attempts of the same task did (followUpSpec), so a follow-up or rerun picks up from there.
+function agentPrompt(title, instructions, folder, context = '') {
   return [
     `Task: ${title}`,
     '',
     instructions,
     '',
+    ...(context ? ['Earlier attempts of this task (for context; the folder may already hold their changes):', context, ''] : []),
     'Rules:',
     `- Work only inside this folder: ${folder}. Never read, write or delete anything outside it.`,
     '- When the job is batch work, cleanup or automation, write a script file under the folder (for example scripts/<name>.ps1), run it, and keep it.',
     '- If something is blocked or fails, say so plainly instead of working around the sandbox.',
+    '- If a permission, the sandbox or something outside the folder stopped you, start your final message with "BLOCKED:" and the reason.',
+    '- If you need a decision or information only the user can give, start your final message with "NEEDS YOU:" and the question.',
     '- Finish with one or two plain sentences summarising what changed. They are read aloud, so no markdown, lists or code.',
   ].join('\n');
 }
@@ -93,7 +97,7 @@ const codexBackend = {
   exe: () => findCodex(),
   args: task => buildExecArgs({ folder: task.workdir || task.folder, network: task.network, model: task.model, effort: task.effort }),
   env: agentEnv,
-  prompt: task => agentPrompt(task.title, task.instructions, task.workdir || task.folder),
+  prompt: task => agentPrompt(task.title, task.instructions, task.workdir || task.folder, task.context),
   parseEvent,
 };
 
@@ -191,10 +195,14 @@ function agentIntent(text, { recent = false } = {}) {
 function statusSpeech(list, now = Date.now()) {
   const mins = t => Math.max(1, Math.round((now - (t.startedAt || now)) / 60_000));
   const running = list.filter(t => t.status === 'running'), queued = list.filter(t => t.status === 'queued');
-  const waiting = list.filter(t => ['done', 'failed'].includes(t.status) && t.worktree && !t.resolved);
+  const waiting = list.filter(t => ['done', 'failed', ...WAITING].includes(t.status) && t.worktree && !t.resolved);
+  const stuck = list.filter(t => WAITING.includes(t.status) && !(t.worktree && !t.resolved) && !list.some(x => x.parentId === t.id));
   const out = running.slice(0, 2).map(t => `${t.title}: ${mins(t)} minute${mins(t) === 1 ? '' : 's'} in${t.last && t.last !== 'starting' ? `, ${clip(t.last, 60)}` : ''}.`);
   if (running.length > 2) out.push(`And ${running.length - 2} more running.`);
   if (queued.length) out.push(`${queued.length} queued.`);
+  for (const t of stuck.slice(-2)) out.push(`${t.title} ${t.status === 'blocked' ? 'is blocked' : 'needs you'}: ${clip(t.blocker || t.last, 100)}`);
+  if (stuck.length > 2) out.push(`And ${stuck.length - 2} more waiting on you.`);
+  if (stuck.length) out.push('Follow up from the Tasks tab when you are ready.');
   if (waiting.length) out.push(`${waiting[waiting.length - 1].title} is ${waiting[waiting.length - 1].status === 'done' ? 'done' : 'stopped'} and waiting for you: say merge it or discard it.`);
   return out.join(' ') || 'No agents are running.';
 }
@@ -204,10 +212,69 @@ function firstSentences(text, n = 2) {
   return String(text || '').replace(/\s+/g, ' ').trim().split(/(?<=[.!?])\s/).slice(0, n).join(' ');
 }
 
+// Task statuses. queued and running are live; the rest are ended. blocked: the agent said a permission, the sandbox
+// or something outside its folder stopped it; needs-you: it needs a decision or information from the user. Both
+// wait for a follow-up (followUpSpec), which is offered and approved like a new task.
+const LIVE = ['queued', 'running'];
+const ENDED = ['done', 'failed', 'blocked', 'needs-you', 'cancelled'];
+const WAITING = ['blocked', 'needs-you'];
+
+// The agent's final message -> { status: 'blocked' | 'needs-you', reason } when it opens with the marker the prompt
+// asks for (agentPrompt), else null. Only the opening counts, so a summary that merely mentions the word doesn't.
+function endMarker(summary) {
+  const m = /^\s*(?:\*\*)?(BLOCKED|NEEDS[ _-]?(?:YOU|INPUT))(?:\*\*)?\s*[:\-–—]\s*([\s\S]*)$/i.exec(String(summary || ''));
+  if (!m) return null;
+  return { status: /^blocked$/i.test(m[1]) ? 'blocked' : 'needs-you', reason: clip(m[2], 300) || (/^blocked$/i.test(m[1]) ? 'blocked' : 'needs your input') };
+}
+
+// What the next attempt of a task should know: each earlier attempt's outcome, its blocker or summary, and the
+// files it changed. chain: the attempts oldest first (AgentManager.chain); the newest few are kept, clipped.
+function attemptContext(chain, max = 3) {
+  return chain.slice(-max).map(t => {
+    const head = `Attempt ${t.attempt || 1}${t.note ? ` (follow-up: ${clip(t.note, 200)})` : ''}: ${t.status}.`;
+    const what = t.blocker ? `Stopped because: ${clip(t.blocker, 300)}` : clip(t.summary || t.last, 400);
+    const files = (t.files || []).length ? `Files changed: ${t.files.slice(0, 15).join(', ')}` : '';
+    return [head, what, files].filter(Boolean).join(' ');
+  }).join('\n');
+}
+
+// A follow-up or rerun of an ended task -> the 'task' action to offer (through the access level, like any TASK),
+// or { error }. Permissions are checked again now and never inherited broader:
+//   - the folder must still be Buddy's agent folder (current.folder) and still pass validateAgentFolder
+//     (current.folderProblem); a task from a folder the user has since moved away from is refused;
+//   - network is on only when the earlier attempt had it AND it is still allowed (current.network). A follow-up
+//     that asks for network the earlier attempt did not have (opts.network) needs it allowed in Settings, and is
+//     marked risky so every access level asks before it starts;
+//   - a task whose worktree still waits for merge or discard is refused: decide that first.
+// note: the user's added scope, the answer to a NEEDS YOU, or how they resolved a blocker. Empty = a plain rerun.
+function followUpSpec(parent, chain, { note = '', network = false } = {}, current = {}) {
+  if (!parent) return { error: 'no such task' };
+  if (!ENDED.includes(parent.status)) return { error: 'that task is still running' };
+  if (!parent.instructions) return { error: 'nothing to retry' };
+  if (parent.worktree && !parent.resolved) return { error: 'merge or discard its changes first' };
+  const norm = f => path.win32.resolve(String(f || '')).replace(/[\\/]+$/, '').toLowerCase();
+  if (!current.folder || norm(current.folder) !== norm(parent.folder)) return { error: "Buddy's agent folder changed since this task ran: choose that folder again to follow up" };
+  const why = current.folderProblem ? current.folderProblem(parent.folder) : null;
+  if (why) return { error: `agent folder: ${why}` };
+  const widen = !!network && !parent.network;
+  if (widen && !current.network) return { error: 'network access is off in Settings' };
+  note = clip(note, 2000);
+  const instructions = note ? `${parent.instructions}\n\nFollow-up from the user: ${note}` : parent.instructions;
+  return {
+    kind: 'task', title: parent.title, instructions, context: attemptContext(chain), folder: parent.folder,
+    network: (!!parent.network || widen) && !!current.network, tier: parent.tier, model: parent.model, effort: parent.effort,
+    parentId: parent.id, origin: note ? 'followup' : 'rerun', note,
+    ...(widen ? { risky: true, why: 'asks for network access the earlier attempt did not have' } : {}),
+  };
+}
+
 // worktree: { repo, worktree, workdir, branch, base } when the task runs in its own git worktree (src/worktree.js);
 // resolved: 'merged' | 'discarded' once the user decided (or 'empty' when it changed nothing).
-const PUBLIC = ['id', 'title', 'folder', 'status', 'startedAt', 'endedAt', 'last', 'summary', 'filesChanged', 'files', 'backend', 'tier', 'model', 'worktree', 'resolved'];
-const SAVED = [...PUBLIC, 'instructions', 'network', 'effort'];
+// Linked history: parentId (the attempt it follows), rootId (the first attempt), attempt (1, 2, ...), origin
+// ('new' | 'rerun' | 'followup'), note (the follow-up's added scope) and blocker (the BLOCKED / NEEDS YOU reason).
+const PUBLIC = ['id', 'title', 'folder', 'status', 'startedAt', 'endedAt', 'last', 'summary', 'filesChanged', 'files', 'backend', 'tier', 'model', 'worktree', 'resolved',
+  'parentId', 'rootId', 'attempt', 'origin', 'note', 'blocker', 'network'];
+const SAVED = [...PUBLIC, 'instructions', 'effort', 'context'];
 const MAX_FILES = 50;
 
 // Runs at most maxRunning agents at once and queues the rest. Emits 'update' with a task's public view
@@ -225,7 +292,13 @@ class AgentManager extends EventEmitter {
 
   list() { return this.tasks.map(view); }
   // A task with its instructions (for Retry), or null.
-  get(id) { const t = this.tasks.find(x => x.id === id); return t ? { ...view(t), instructions: t.instructions, network: t.network, effort: t.effort } : null; }
+  get(id) { const t = this.tasks.find(x => x.id === id); return t ? { ...view(t), instructions: t.instructions, effort: t.effort } : null; }
+  // Every kept attempt of the task id belongs to, oldest first (attempts trimmed by `keep` are gone).
+  chain(id) {
+    const t = this.tasks.find(x => x.id === id);
+    if (!t) return [];
+    return this.tasks.filter(x => x.rootId === t.rootId).sort((a, b) => a.attempt - b.attempt).map(view);
+  }
 
   setMaxRunning(n) { this.maxRunning = n; this._pump(); }
 
@@ -233,12 +306,16 @@ class AgentManager extends EventEmitter {
   // Returns the task id.
   // nextId(): the id start() will give, so the caller can make the task's worktree first.
   nextId() { return `a${this.seq + 1}`; }
-  start({ title, instructions, folder, network = false, tier = 'standard', model = '', effort = '', worktree = null }) {
-    const t = { id: `a${++this.seq}`, title: clip(title, 80) || 'task', instructions, folder, worktree, workdir: worktree?.workdir || '', resolved: '', network, tier, model: model || '', effort: effort || '', backend: this.backend.id, status: 'queued', startedAt: null, endedAt: null, last: 'queued', summary: '', child: null, timer: null, completed: false, fileSet: new Set(), files: [], filesChanged: 0 };
+  // parentId/origin/note/context: a follow-up or rerun (followUpSpec); it joins the parent's history chain.
+  start({ title, instructions, folder, network = false, tier = 'standard', model = '', effort = '', worktree = null, parentId = '', origin = '', note = '', context = '' }) {
+    const parent = parentId ? this.tasks.find(x => x.id === parentId) : null;
+    const id = `a${++this.seq}`;
+    const t = { id, title: clip(title, 80) || 'task', instructions, folder, worktree, workdir: worktree?.workdir || '', resolved: '', network: !!network, tier, model: model || '', effort: effort || '', backend: this.backend.id, status: 'queued', startedAt: null, endedAt: null, last: 'queued', summary: '', child: null, timer: null, completed: false, fileSet: new Set(), files: [], filesChanged: 0,
+      parentId: parentId || '', rootId: parent ? parent.rootId : parentId || id, attempt: parent ? parent.attempt + 1 : parentId ? 2 : 1, origin: parentId ? origin || 'rerun' : 'new', note: note || '', blocker: '', context: context || '' };
     this.tasks.push(t);
-    const done = this.tasks.filter(x => !['queued', 'running'].includes(x.status));
+    const done = this.tasks.filter(x => !LIVE.includes(x.status));
     while (this.tasks.length > this.keep && done.length) this.tasks.splice(this.tasks.indexOf(done.shift()), 1);
-    this.log(`agent ${t.id} queued: ${t.title} in ${folder}${worktree ? ` (worktree ${worktree.branch})` : ''}${network ? ' (network on)' : ''} [${tier}${model ? ` ${model} ${effort}` : ', plan default model'}]`);
+    this.log(`agent ${t.id} queued: ${t.title}${parentId ? ` (${t.origin} of ${parentId}, attempt ${t.attempt})` : ''} in ${folder}${worktree ? ` (worktree ${worktree.branch})` : ''}${network ? ' (network on)' : ''} [${tier}${model ? ` ${model} ${effort}` : ', plan default model'}]`);
     this._emit(t);
     this._save();
     this._pump();
@@ -256,7 +333,7 @@ class AgentManager extends EventEmitter {
 
   cancel(id) {
     const t = this.tasks.find(x => x.id === id);
-    if (!t || !['queued', 'running'].includes(t.status)) return false;
+    if (!t || !LIVE.includes(t.status)) return false;
     this._finish(t, 'cancelled', 'cancelled');
     return true;
   }
@@ -311,14 +388,16 @@ class AgentManager extends EventEmitter {
     child.on('exit', code => {
       if (t.child !== child) return;
       if (code !== 0 && errTail.trim()) this.log(`agent ${t.id} stderr: ${errTail.trim().slice(-500)}`);
-      if (t.completed && !t.failed && code === 0) this._finish(t, 'done', t.last);
+      const marker = endMarker(t.summary); // BLOCKED: / NEEDS YOU: wins over done and failed alike
+      if (marker) { t.blocker = marker.reason; this._finish(t, marker.status, marker.reason); }
+      else if (t.completed && !t.failed && code === 0) this._finish(t, 'done', t.last);
       else this._finish(t, 'failed', t.failed || (code !== 0 ? `exited with code ${code}` : 'stopped before finishing'));
     });
     t.timer = setTimeout(() => this._finish(t, 'failed', 'timed out after 15 minutes'), this.timeoutMs);
   }
 
   _finish(t, status, last) {
-    if (!['queued', 'running'].includes(t.status)) return;
+    if (!LIVE.includes(t.status)) return;
     clearTimeout(t.timer);
     const child = t.child; t.child = null;
     if (child && child.exitCode == null && child.pid) this.kill(child.pid, this.log);
@@ -351,6 +430,9 @@ function loadTasks(file) {
     o.filesChanged = Number(o.filesChanged) || o.files.length;
     o.worktree = o.worktree && typeof o.worktree === 'object' && o.worktree.worktree ? o.worktree : null; o.workdir = o.worktree?.workdir || ''; o.resolved ||= '';
     o.backend ||= 'codex'; o.summary ||= ''; o.last ||= ''; o.tier ||= 'standard'; o.model ||= ''; o.effort ||= '';
+    // Tasks saved before linked history: each is its own first attempt.
+    o.parentId ||= ''; o.rootId ||= o.id; o.attempt = Number(o.attempt) || 1; o.origin ||= 'new'; o.note ||= ''; o.blocker ||= ''; o.context ||= ''; o.network = !!o.network;
+    if (!ENDED.includes(o.status) && !LIVE.includes(o.status)) o.status = 'failed';
     if (o.status === 'queued' || o.status === 'running') Object.assign(o, { status: 'cancelled', last: 'Buddy was closed', endedAt: o.endedAt || o.startedAt || null });
     return o;
   });
@@ -361,4 +443,4 @@ function killTree(pid, log) {
   k.on('error', err => log(`taskkill failed: ${err.message}`));
 }
 
-module.exports = { buildExecArgs, agentEnv, agentPrompt, parseEvent, unwrapShell, validateAgentFolder, allowedAgentFolder, firstSentences, relName, reviewIntent, agentIntent, statusSpeech, gitDiff, reviewText, codexBackend, AgentManager };
+module.exports = { LIVE, ENDED, WAITING, endMarker, attemptContext, followUpSpec, buildExecArgs, agentEnv, agentPrompt, parseEvent, unwrapShell, validateAgentFolder, allowedAgentFolder, firstSentences, relName, reviewIntent, agentIntent, statusSpeech, gitDiff, reviewText, codexBackend, AgentManager };
