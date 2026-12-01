@@ -9,6 +9,8 @@ const DEFAULTS = {
   // agentFolders: the folders the user allowed agents to work in; agentFolder: the one new tasks use (always in the list).
   // access starts at Ask once per task: a first run shows the plan before Buddy acts (existing choices are kept).
   agentFolder: '', agentFolders: [], agentNetwork: false, agentMaxRunning: 2, access: 'plan', mode: 'buddy', buddyStyle: 'cursor',
+  // agentProvider: which CLI runs new agent tasks. 'codex' (ChatGPT) is the default; 'claude' (Claude Code) is opt-in.
+  agentProvider: 'codex',
   vaultMemory: true, vaultPath: '',
   // Brains (SPEC §9.3): `model` above is the Talk model. '' = automatic (brains.pick checks the plan's model list).
   thinkModel: '', thinkDeeper: true, agentQuickModel: '', agentStandardModel: '', agentDeepModel: '',
@@ -16,6 +18,7 @@ const DEFAULTS = {
   learning: true, learnShots: true, // Buddy learns you (SPEC §11): capture and injection; self-check screenshots
 };
 const HOTKEYS = ['ctrl-alt', 'right-alt', 'ctrl-space'];
+const PROVIDERS = ['codex', 'claude']; // src/agents.js BACKENDS
 const ACCESS = ['look', 'ask', 'plan', 'auto'], MODES = ['buddy', 'learner', 'dev', 'focus'], STYLES = ['cursor', 'ascii'];
 const BOOLS = ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'onboardingDone', 'agentNetwork', 'vaultMemory', 'thinkDeeper', 'sounds', 'learning', 'learnShots'];
 const BRAIN_MODELS = ['thinkModel', 'agentQuickModel', 'agentStandardModel', 'agentDeepModel'];
@@ -56,6 +59,7 @@ function normalize(obj) {
   const running = Math.round(Number(out.agentMaxRunning));
   out.agentMaxRunning = Number.isFinite(running) ? Math.max(1, Math.min(3, running)) : DEFAULTS.agentMaxRunning;
   if (!ACCESS.includes(out.access)) out.access = DEFAULTS.access;
+  if (!PROVIDERS.includes(out.agentProvider)) out.agentProvider = DEFAULTS.agentProvider;
   if (!MODES.includes(out.mode)) out.mode = DEFAULTS.mode;
   if (!STYLES.includes(out.buddyStyle)) out.buddyStyle = DEFAULTS.buddyStyle;
   return out;
@@ -125,4 +129,4 @@ function snapshotHistory(now = Date.now()) {
   ];
 }
 
-module.exports = { createStore, createHistory, snapshotHistory, normalize, DEFAULTS, HOTKEYS, MAX_AGENT_FOLDERS };
+module.exports = { createStore, createHistory, snapshotHistory, normalize, DEFAULTS, HOTKEYS, MAX_AGENT_FOLDERS, PROVIDERS };

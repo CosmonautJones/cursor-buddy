@@ -74,7 +74,16 @@
   const ACCESS_ALWAYS = 'At every level, sending, deleting, paying, installing, security changes and discarding work ask first, and Buddy never types into password fields.';
   const accessHelp = level => (ACCESS_HELP[level] ? `${ACCESS_HELP[level].name}: ${ACCESS_HELP[level].text}` : '');
 
-  const api = { ACCESS_HELP, ACCESS_ALWAYS, accessHelp, foldHistory, middleTruncate, modelName, sentenceCase, lessonLine, recipeBadge, appLevelLabel, appName, checkLine };
+  // Agent providers (src/agents.js BACKENDS): the card's name for each, and what the Settings choice means.
+  const PROVIDER_NAMES = { codex: 'ChatGPT', claude: 'Claude Code' };
+  const providerName = id => PROVIDER_NAMES[id] || String(id || 'ChatGPT');
+  // check: { found, error } from claude:check, or null while unknown.
+  function providerHelp(id, check = null) {
+    if (id !== 'claude') return 'New tasks run on ChatGPT through your Codex sign-in, sandboxed to the folder.';
+    const what = 'Claude Code only reads and edits files in the folder: no commands, tests or internet, whatever Allow network says. It uses your own claude sign-in and Claude plan; Buddy never sees a key.';
+    return check && !check.found ? `Claude Code isn't installed on this PC, so its tasks will fail. ${what}` : what;
+  }
+  const api = { PROVIDER_NAMES, providerName, providerHelp, ACCESS_HELP, ACCESS_ALWAYS, accessHelp, foldHistory, middleTruncate, modelName, sentenceCase, lessonLine, recipeBadge, appLevelLabel, appName, checkLine };
   globalThis.PanelView = api;
   if (typeof module !== 'undefined') module.exports = api;
 })();

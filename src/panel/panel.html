@@ -71,7 +71,9 @@
       <label><input type="radio" name="agentMaxRunning" value="3"><span>3</span></label>
     </div></div>
     <div class="row" title="Best effort: HTTPS may fail in the sandbox"><label class="label" for="agentNetwork">Allow network</label><input type="checkbox" role="switch" class="toggle" id="agentNetwork"></div>
+    <div class="row"><label class="label" for="agentProvider">Agents run on</label><select class="popup" id="agentProvider"><option value="codex">ChatGPT (Codex)</option><option value="claude">Claude Code</option></select></div>
   </section>
+  <div id="agent-provider-note" class="group-footer"></div>
   <div id="agent-error" class="group-footer bad" hidden></div>
   <div class="group-footer">Agents work only in the folders you add here, and new tasks use the one that's picked. Buddy's own settings, your vault and Windows or Program Files folders are never allowed. In a git repo, each agent works on its own branch until you merge it.</div>
 
