@@ -81,6 +81,8 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; margin-rig
 .task .detail p { margin: 0 0 var(--space-1); user-select: text; }
 .task .detail .t-caption { color: var(--muted); }
 .task .files { margin: var(--space-1) 0 0; padding-left: 16px; font: 11px/16px var(--font-mono); color: var(--muted); user-select: text; overflow-wrap: anywhere; }
+.task .review { margin-top: var(--space-2); padding-left: var(--space-2); border-left: 2px solid var(--warn); }
+.task .gaps { margin: var(--space-1) 0 0; padding-left: 16px; color: var(--text); user-select: text; }
 @keyframes pulse { 50% { opacity: .35; } }
 
 /* Insights: cards on the same grid and type scale. */

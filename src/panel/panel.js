@@ -168,6 +168,8 @@ const elapsed = t => { const s = Math.max(0, Math.round(((t.endedAt || Date.now(
 const folderName = f => String(f || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop();
 const ORDER = { running: 0, queued: 1, done: 2, failed: 2, cancelled: 2 };
 const STATUS_WORD = { running: 'Running', queued: 'Queued', done: 'Done', failed: 'Failed', cancelled: 'Cancelled' };
+// Buddy's own review of a finished task (src/agent-review.js): shown beside the status, never hidden in a fold.
+const REVIEW_WORD = { check: 'Needs a check', incomplete: 'Not finished' };
 const expanded = new Set();
 const el = (tag, className, text) => Object.assign(document.createElement(tag), className ? { className } : {}, text != null ? { textContent: text } : {});
 function taskButton(label, fn) { const b = el('button', 'btn plain', label); b.onclick = fn; return b; }
@@ -177,13 +179,20 @@ function taskItem(t) {
   card.append(Object.assign(el('div', 'title', PanelView.sentenceCase(t.title)), { title: t.title }));
   const meta = el('div', 'meta num');
   const decided = { merged: 'Merged', discarded: 'Discarded' }[t.resolved] || (t.worktree && !t.resolved && ended ? 'Waiting for you' : '');
-  const words = [STATUS_WORD[t.status] || t.status, t.startedAt ? elapsed(t) : '', folderName(t.folder), t.filesChanged ? `${t.filesChanged} file${t.filesChanged === 1 ? '' : 's'}` : '', decided].filter(Boolean);
+  const doubt = ended && t.review && t.review.verdict !== 'ok' ? REVIEW_WORD[t.review.verdict] : '';
+  const words = [STATUS_WORD[t.status] || t.status, doubt, t.startedAt ? elapsed(t) : '', folderName(t.folder), t.filesChanged ? `${t.filesChanged} file${t.filesChanged === 1 ? '' : 's'}` : '', decided, t.followUpOf ? 'follow-up' : ''].filter(Boolean);
   meta.append(el('span', 'dot'), el('span', '', words.join(' · ')));
   const brainTag = t.model ? `${t.tier || 'standard'} · ${PanelView.modelName(t.model)}` : t.tier && t.tier !== 'standard' ? t.tier : '';
   if (brainTag) meta.append(Object.assign(el('span', 'brain', brainTag), { title: t.model ? `${t.tier || 'standard'} tier, runs on ${t.model}` : `${t.tier} tier` }));
   card.append(meta);
   const last = t.status === 'done' && t.summary ? t.summary : t.last;
   if (!open && last && last !== 'queued') card.append(Object.assign(el('div', 'last', last), { title: t.folder }));
+  if (ended && t.review?.gaps?.length) {
+    const r = el('div', 'review');
+    r.append(el('div', 't-caption', "Buddy's check"));
+    const ul = el('ul', 'gaps'); for (const g of t.review.gaps) ul.append(el('li', '', g)); r.append(ul);
+    card.append(r);
+  }
   if (open) {
     const d = el('div', 'detail');
     d.append(el('p', '', t.summary || (t.status === 'done' ? 'No summary.' : t.last)));
@@ -205,6 +214,7 @@ function taskItem(t) {
   }
   if (ended) {
     acts.append(taskButton(open ? 'Hide summary' : 'View summary', () => { open ? expanded.delete(t.id) : expanded.add(t.id); renderTasks(); }));
+    if (['done', 'failed'].includes(t.status) && t.review && t.review.verdict !== 'ok') acts.prepend(taskButton('Follow up', async () => { const r = await buddy.invoke('agents:followup', t.id).catch(err => ({ error: err.message })); $('board-sum').textContent = r?.error || 'Follow-up offered: press Enter to start'; }));
     if (!(t.worktree && !t.resolved)) acts.append(taskButton(t.status === 'done' ? 'Run again' : 'Retry', async () => { const r = await buddy.invoke('agents:retry', t.id).catch(err => ({ error: err.message })); $('board-sum').textContent = r?.error || 'Offered again: press Enter to start'; }));
   }
   card.append(acts);

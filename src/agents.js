@@ -59,7 +59,8 @@ function agentPrompt(title, instructions, folder) {
 const clip = (s, n) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? `${s.slice(0, n - 1)}…` : s; };
 
 // One JSONL line of `codex exec --json` (0.162) -> { kind, text?, usage? } or null.
-// kinds: progress (a status line), message (agent text, kept as the summary), error, done, failed.
+// kinds: progress (a status line), message (agent text, kept as the summary), command (a finished command and its
+// exit code, kept as evidence), error, done, failed.
 function parseEvent(line) {
   let ev; try { ev = JSON.parse(line); } catch { return null; }
   if (!ev || typeof ev !== 'object') return null;
@@ -75,6 +76,8 @@ function parseEvent(line) {
     case 'item.completed':
       if (item.type === 'file_change') { const n = (item.changes || []).length; return { kind: 'progress', text: `edited ${n} file${n === 1 ? '' : 's'}`, files: (item.changes || []).map(c => c.path).filter(Boolean) }; }
       if (item.type === 'agent_message' && item.text) return { kind: 'message', text: item.text.trim() };
+      // A finished command is evidence for Buddy's review (src/agent-review.js), not a progress line.
+      if (item.type === 'command_execution') return { kind: 'command', command: clip(unwrapShell(item.command), 200), exit: typeof item.exit_code === 'number' ? item.exit_code : null };
       return null;
     default: return null;
   }
@@ -165,12 +168,14 @@ function folderRule(p, home, env, protect = []) {
 
 // Voice commands about agents. "merge it" / "discard it" count only while a finished task's result card is
 // recent (`recent`), so "merge these cells" in a spreadsheet never reaches git; naming the agent always counts.
-// -> 'merge' | 'discard' | 'status' | null
+// -> 'merge' | 'discard' | 'followup' | 'status' | null
 function agentIntent(text, { recent = false } = {}) {
   const t = String(text || '').toLowerCase().replace(/’/g, "'").replace(/[.!?,]/g, ' ').replace(/\s+/g, ' ').trim();
   if (/^(please )?(go ahead and )?(merge|apply|accept) (it|that|them|those|those changes|the changes)( in)?( please)?$/.test(t)) return recent ? 'merge' : null;
   if (/^(please )?(discard|drop|throw away|scrap) (it|that|them|those|those changes|the changes)( away)?( please)?$/.test(t) || /^throw (it|that) away$/.test(t)) return recent ? 'discard' : null;
+  if (/^(ok |okay |yes |yeah )?(please )?(go ahead and )?(follow up|follow it up|send it back|have it fix (it|that|those)|fix the gaps)( on (it|that))?( please)?$/.test(t)) return recent ? 'followup' : null;
   if (/\b(merge|apply|accept)\b/.test(t) && /\bagent/.test(t)) return 'merge';
+  if (/\b(follow up|send (it|the task) back)\b/.test(t) && /\bagent/.test(t)) return 'followup';
   if (/\b(discard|drop|throw away|scrap)\b/.test(t) && /\bagent/.test(t)) return 'discard';
   if (/\bhow('s| is| are)( the| my| that)? (agents?|tasks?|background (task|job)s?)( (is |are )?(going|doing|coming along))?\b/.test(t)
     || /\bwhat (is|are|'s) (the |my )?agents? (doing|up to|working on)\b/.test(t) || /\b(agent|task) (status|progress)\b/.test(t)
@@ -197,8 +202,11 @@ function firstSentences(text, n = 2) {
 
 // worktree: { repo, worktree, workdir, branch, base } when the task runs in its own git worktree (src/worktree.js);
 // resolved: 'merged' | 'discarded' once the user decided (or 'empty' when it changed nothing).
-const PUBLIC = ['id', 'title', 'folder', 'status', 'startedAt', 'endedAt', 'last', 'summary', 'filesChanged', 'files', 'backend', 'tier', 'model', 'worktree', 'resolved'];
-const SAVED = [...PUBLIC, 'instructions', 'network', 'effort'];
+// review: Buddy's own check of the result against the task (src/agent-review.js), set once it ended.
+// followUpOf: the id of the task this one follows up. commands: [{command, exit}] the run finished, as evidence.
+const PUBLIC = ['id', 'title', 'folder', 'status', 'startedAt', 'endedAt', 'last', 'summary', 'filesChanged', 'files', 'backend', 'tier', 'model', 'worktree', 'resolved', 'review', 'followUpOf'];
+const SAVED = [...PUBLIC, 'instructions', 'network', 'effort', 'commands'];
+const MAX_COMMANDS = 30;
 const MAX_FILES = 50;
 
 // Runs at most maxRunning agents at once and queues the rest. Emits 'update' with a task's public view
@@ -216,7 +224,7 @@ class AgentManager extends EventEmitter {
 
   list() { return this.tasks.map(view); }
   // A task with its instructions (for Retry), or null.
-  get(id) { const t = this.tasks.find(x => x.id === id); return t ? { ...view(t), instructions: t.instructions, network: t.network, effort: t.effort } : null; }
+  get(id) { const t = this.tasks.find(x => x.id === id); return t ? { ...view(t), instructions: t.instructions, network: t.network, effort: t.effort, commands: (t.commands || []).map(c => ({ ...c })) } : null; }
 
   setMaxRunning(n) { this.maxRunning = n; this._pump(); }
 
@@ -224,8 +232,8 @@ class AgentManager extends EventEmitter {
   // Returns the task id.
   // nextId(): the id start() will give, so the caller can make the task's worktree first.
   nextId() { return `a${this.seq + 1}`; }
-  start({ title, instructions, folder, network = false, tier = 'standard', model = '', effort = '', worktree = null }) {
-    const t = { id: `a${++this.seq}`, title: clip(title, 80) || 'task', instructions, folder, worktree, workdir: worktree?.workdir || '', resolved: '', network, tier, model: model || '', effort: effort || '', backend: this.backend.id, status: 'queued', startedAt: null, endedAt: null, last: 'queued', summary: '', child: null, timer: null, completed: false, fileSet: new Set(), files: [], filesChanged: 0 };
+  start({ title, instructions, folder, network = false, tier = 'standard', model = '', effort = '', worktree = null, followUpOf = '' }) {
+    const t = { id: `a${++this.seq}`, title: clip(title, 80) || 'task', instructions, folder, worktree, workdir: worktree?.workdir || '', resolved: '', review: null, followUpOf: followUpOf || '', commands: [], network, tier, model: model || '', effort: effort || '', backend: this.backend.id, status: 'queued', startedAt: null, endedAt: null, last: 'queued', summary: '', child: null, timer: null, completed: false, fileSet: new Set(), files: [], filesChanged: 0 };
     this.tasks.push(t);
     const done = this.tasks.filter(x => !['queued', 'running'].includes(x.status));
     while (this.tasks.length > this.keep && done.length) this.tasks.splice(this.tasks.indexOf(done.shift()), 1);
@@ -241,6 +249,15 @@ class AgentManager extends EventEmitter {
     const t = this.tasks.find(x => x.id === id);
     if (!t) return;
     t.resolved = how;
+    this._emit(t);
+    this._save();
+  }
+
+  // Buddy reviewed a finished task (main runs reviewTask once git has counted the worktree's changes).
+  setReview(id, review) {
+    const t = this.tasks.find(x => x.id === id);
+    if (!t) return;
+    t.review = review;
     this._emit(t);
     this._save();
   }
@@ -292,6 +309,7 @@ class AgentManager extends EventEmitter {
       const ev = b.parseEvent(line);
       if (!ev) return;
       if (ev.files) { for (const f of ev.files) t.fileSet.add(relName(t.workdir || t.folder, f)); t.filesChanged = t.fileSet.size; t.files = [...t.fileSet].slice(0, MAX_FILES); }
+      if (ev.kind === 'command') { t.commands.push({ command: ev.command, exit: ev.exit }); if (t.commands.length > MAX_COMMANDS) t.commands.shift(); return; }
       if (ev.kind === 'message') { t.summary = ev.text; t.last = clip(ev.text, 120); }
       else if (ev.kind === 'progress' || ev.kind === 'error') t.last = ev.kind === 'error' ? `error: ${ev.text}` : ev.text;
       else if (ev.kind === 'done') { t.completed = true; if (ev.usage) this.log(`agent ${t.id} usage: ${JSON.stringify(ev.usage)}`); }
@@ -330,7 +348,7 @@ class AgentManager extends EventEmitter {
   }
 }
 
-function view(t) { const v = {}; for (const k of PUBLIC) v[k] = Array.isArray(t[k]) ? t[k].slice() : t[k] && typeof t[k] === 'object' ? { ...t[k] } : t[k]; return v; }
+function view(t) { const v = {}; for (const k of PUBLIC) v[k] = Array.isArray(t[k]) ? t[k].slice() : t[k] && typeof t[k] === 'object' ? JSON.parse(JSON.stringify(t[k])) : t[k]; return v; }
 
 // Tasks saved by an earlier run. Nothing from then is still running, so queued and running become cancelled.
 function loadTasks(file) {
@@ -341,6 +359,8 @@ function loadTasks(file) {
     o.files = Array.isArray(o.files) ? o.files.filter(f => typeof f === 'string').slice(0, MAX_FILES) : [];
     o.filesChanged = Number(o.filesChanged) || o.files.length;
     o.worktree = o.worktree && typeof o.worktree === 'object' && o.worktree.worktree ? o.worktree : null; o.workdir = o.worktree?.workdir || ''; o.resolved ||= '';
+    o.commands = Array.isArray(o.commands) ? o.commands.filter(c => c && typeof c.command === 'string').slice(-MAX_COMMANDS) : [];
+    o.review = o.review && typeof o.review === 'object' && Array.isArray(o.review.gaps) ? o.review : null; o.followUpOf ||= '';
     o.backend ||= 'codex'; o.summary ||= ''; o.last ||= ''; o.tier ||= 'standard'; o.model ||= ''; o.effort ||= '';
     if (o.status === 'queued' || o.status === 'running') Object.assign(o, { status: 'cancelled', last: 'Buddy was closed', endedAt: o.endedAt || o.startedAt || null });
     return o;

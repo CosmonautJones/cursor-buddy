@@ -24,6 +24,7 @@ const { executionDecision, LEVELS, LEVEL_NAMES, riskOf, levelCommand, typeRefusa
 const { MODES, MODE_IDS, modeFor, modeCommand } = require('./modes');
 const { createInput, pasteText, winText } = require('./input');
 const { AgentManager, validateAgentFolder, firstSentences, reviewIntent, agentIntent, statusSpeech, gitDiff, reviewText } = require('./agents');
+const { reviewTask, reviewSpeech, followUpTask } = require('./agent-review');
 const { prepareWorktree, worktreeChanges, removeWorktree, mergeWorktree, mergeSpeech } = require('./worktree');
 const { teachIntent, isHowTo, teachCommand, createLesson, frameDiff, grayscale, shouldAutoCheck, AUTO } = require('./teach');
 const vault = require('./vault');
@@ -1514,7 +1515,7 @@ function startAgent(a) {
   if (why) return Promise.reject(new Error(`agent folder: ${why}`));
   const run = agentStarts.then(async () => {
     const worktree = await prepareWorktree({ folder, id: agents.nextId(), root: worktreeRoot(), git: runGitLong, log });
-    agents.start({ title: a.title, instructions: a.instructions, folder, network, tier: a.tier, model: a.model, effort: a.effort, worktree });
+    agents.start({ title: a.title, instructions: a.instructions, folder, network, tier: a.tier, model: a.model, effort: a.effort, worktree, followUpOf: a.followUpOf });
     track('feature', { name: 'agent' });
   });
   agentStarts = run.catch(() => {});
@@ -1616,13 +1617,22 @@ function onAgentUpdate(u) {
   flushAgentNews();
 }
 
-// A task ended: a worktree it changed nothing in goes at once; a finished or failed task is announced with its
-// result card (once Buddy is free).
+// A task ended: a worktree it changed nothing in goes at once; a finished or failed task is reviewed against
+// its instructions and evidence (src/agent-review.js), then announced with its result card (once Buddy is free).
+// A doubtful result is never announced as plain success: Buddy says what is missing and offers a follow-up.
 async function settleAgent(u) {
-  const changed = u.worktree ? await worktreeChanges(u.worktree, runGit) : 0;
+  const changed = u.worktree ? await worktreeChanges(u.worktree, runGit) : null;
   if (u.worktree && !changed) { await removeWorktree(u.worktree, runGitLong); agents.resolve(u.id, 'empty'); log(`agent ${u.id} worktree removed (no changes)`); }
-  if (u.status === 'done') agentNews.push({ id: u.id, line: `Done with "${u.title}". ${firstSentences(u.summary)}`.trim() });
-  if (u.status === 'failed') agentNews.push({ id: u.id, line: `Couldn't finish "${u.title}".` });
+  let doubt = '';
+  if (u.status === 'done' || u.status === 'failed') {
+    const t = agents.get(u.id), review = reviewTask(t, { changed: u.worktree ? changed || 0 : null });
+    agents.setReview(u.id, review);
+    log(`agent ${u.id} review: ${review.verdict}${review.gaps.length ? ` (${review.gaps.length} gap${review.gaps.length === 1 ? '' : 's'})` : ''}`);
+    audit('agent', { phase: 'review', verdict: review.verdict, gaps: review.gaps.length });
+    doubt = reviewSpeech(t, review);
+  }
+  if (u.status === 'done') agentNews.push({ id: u.id, line: doubt ? `"${u.title}" ended. ${doubt}` : `Done with "${u.title}". ${firstSentences(u.summary)}`.trim() });
+  if (u.status === 'failed') agentNews.push({ id: u.id, line: `Couldn't finish "${u.title}".${doubt ? ` ${doubt}` : ''}` });
   flushAgentNews();
 }
 
@@ -1638,10 +1648,13 @@ function showResultCard(id) {
   if (!t || act.active()) return;
   const open = t.worktree && !t.resolved;
   const meta = [t.filesChanged ? `${t.filesChanged} file${t.filesChanged === 1 ? '' : 's'} changed` : open ? '' : 'No files changed', open ? `branch ${t.worktree.branch}` : ''].filter(Boolean).join(' · ');
-  const lines = [firstSentences(t.summary, 2) || t.last, meta].filter(Boolean);
-  const foot = open ? 'Say "merge it" · "discard it" · "review the changes"' : 'Details in the Tasks tab';
+  const doubt = t.review && t.review.verdict !== 'ok';
+  const lines = [firstSentences(t.summary, 2) || t.last, ...(doubt ? t.review.gaps.slice(0, 2).map(g => `⚠ ${g}`) : []), meta].filter(Boolean);
+  const foot = doubt ? (open ? 'Say "follow up" · "review the changes" · "discard it"' : 'Say "follow up" · details in the Tasks tab')
+    : open ? 'Say "merge it" · "discard it" · "review the changes"' : 'Details in the Tasks tab';
+  const head = doubt ? (t.review.verdict === 'incomplete' ? 'Not finished' : 'Needs a check') : t.status === 'done' ? 'Done' : 'Stopped';
   const displayId = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id;
-  overlays.get(displayId)?.win.webContents.send('plan-pending', { title: `${t.status === 'done' ? 'Done' : 'Stopped'}: ${t.title}`, lines, foot, tone: 'tell' });
+  overlays.get(displayId)?.win.webContents.send('plan-pending', { title: `${head}: ${t.title}`, lines, foot, tone: 'tell' });
   resultCardUp = true; focusAgent(id);
   clearTimeout(resultCardTimer); resultCardTimer = setTimeout(clearResultCard, RESULT_CARD_MS);
 }
@@ -1681,11 +1694,42 @@ async function agentCommand(cmd) {
     if (waiting) focusAgent(waiting.id);
     return say(statusSpeech(agents.list()));
   }
+  if (cmd === 'followup') {
+    const t = followUpTarget();
+    if (!t) return say("There's no finished agent task to follow up.");
+    clearResultCard();
+    const r = offerFollowUp(t.id);
+    return r.error ? say(r.error) : null;
+  }
   const t = openAgentTask();
   if (!t) return say(`There's no agent work waiting to ${cmd}.`);
   clearResultCard();
   const r = await (cmd === 'merge' ? mergeTask(t.id) : discardTask(t.id));
   say(r.speech);
+}
+
+// The task "follow up" means: the focused one while it is recent, else the newest ended (done or failed) one.
+function followUpTarget() {
+  const ended = t => t && ['done', 'failed'].includes(t.status);
+  const focused = agentFocused() ? agents.get(agentFocus.id) : null;
+  return ended(focused) ? focused : agents.list().filter(ended).sort((a, b) => a.endedAt - b.endedAt).pop() || null;
+}
+// A follow-up: the original goal plus the review's gaps, offered through the access level like any TASK. It keeps
+// the original folder, tier and network setting (startAgent still requires the network setting to be on now), so
+// it never asks for more access than the task had. Unmerged work must be merged or discarded first: a new
+// worktree starts from the folder and would not see it.
+function offerFollowUp(id, note = '') {
+  const t = agents.get(id);
+  if (!t || !['done', 'failed'].includes(t.status) || !t.instructions) return { error: 'There is nothing to follow up.' };
+  if (store.get().access === 'look') return { error: 'Look only: Buddy never starts agents.' };
+  if (t.worktree && !t.resolved) return { error: `Its changes are still on branch ${t.worktree.branch}. Merge or discard them first, then say follow up.` };
+  if (act.active() || listening) return { error: 'Buddy is busy, try again in a moment.' };
+  const f = followUpTask(t, t.review || reviewTask(t), note);
+  log(`agent ${id} follow-up offered${t.review ? ` (${t.review.verdict}, ${t.review.gaps.length} gaps)` : ''}`);
+  taskQueue = [];
+  const a = { kind: 'task', ...f, folder: t.folder, network: t.network, tier: t.tier, model: t.model, effort: t.effort, goal: `follow up the agent task ${t.title}`, displayId: screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id };
+  offerTask(a, `Send ${t.title} back with what's missing? Press Enter to start it.`, `Sending ${t.title} back to finish what's missing.`);
+  return {};
 }
 
 // Each finished task (done, failed, or cancelled after it started) leaves one new handoff note in the vault.
@@ -1726,6 +1770,11 @@ ipcMain.handle('agents:retry', (_e, id) => {
   const a = { kind: 'task', title: t.title, instructions: t.instructions, folder: t.folder, network: t.network, tier: t.tier, model: t.model, effort: t.effort, goal: `retry the agent task ${t.title}`, displayId: screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).id };
   offerTask(a, `Retry ${t.title}? Press Enter to start it.`, `Retrying ${t.title}.`);
   return {};
+});
+ipcMain.handle('agents:followup', (_e, id) => {
+  if (mode !== 'idle') return { error: 'Buddy is busy, try again in a moment' };
+  clearResultCard();
+  return offerFollowUp(id);
 });
 ipcMain.handle('agents:pick-folder', async () => {
   const current = store.get().agentFolder;
