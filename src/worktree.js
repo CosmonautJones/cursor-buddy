@@ -23,8 +23,10 @@ async function prepareWorktree({ folder, id, root, git, log = () => {}, now = Da
     fs.mkdirSync(root, { recursive: true });
     await at(repo, 'worktree', 'add', '-b', branch, worktree, base);
   } catch (err) { log(`worktree: add failed: ${String(err.message || err).split('\n')[0]}`); return null; }
-  const rel = path.relative(repo, path.resolve(folder));
-  const workdir = rel && !rel.startsWith('..') ? path.join(worktree, rel) : worktree;
+  // git's own answer for the subfolder: a path.relative of the two would break when they are spelled differently
+  // (an 8.3 short name like RUNNER~1, a symlink, another drive-letter case).
+  const rel = (await at(folder, 'rev-parse', '--show-prefix').catch(() => '')).trim().replace(/\/+$/, '');
+  const workdir = rel && !rel.startsWith('..') ? path.join(worktree, ...rel.split('/')) : worktree;
   await linkNodeModules({ repo, worktree, git, log });
   return { repo, worktree, workdir, branch, base };
 }
