@@ -81,7 +81,7 @@
   // s: settings (the local model's name, so the note can say whether the server has it).
   function providerHelp(id, check = null, s = {}) {
     if (id === 'local') {
-      const what = 'Tasks run in the same sandbox as ChatGPT, with the same folder, network and approval rules, but the model runs on your own server (Ollama or LM Studio, Responses API). Nothing is sent to ChatGPT and no key is used. Small local models often miss steps on real coding work, so Buddy reviews their results like any other.';
+      const what = 'Tasks run in the same sandbox as ChatGPT, with the same folder, network and approval rules, but the model runs on your own server (Ollama or LM Studio, Responses API). Nothing is sent to ChatGPT and no key is used. Small local models often miss steps on real coding work, so Buddy reviews their results like any other. It needs the Codex CLI, but no ChatGPT sign-in.';
       if (!check) return `${what} Press Check to see whether the server answers.`;
       if (!check.ok) return `The model server didn't answer: ${check.error}. ${what}`;
       const has = s.localModel && check.models?.includes(s.localModel);
