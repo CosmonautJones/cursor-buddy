@@ -69,9 +69,13 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; margin-rig
 #agent-tasks { display: flex; flex-direction: column; gap: var(--space-2); }
 .task { background: var(--surface); border-radius: var(--r-m); box-shadow: inset 0 0 0 1px var(--hairline); padding: var(--space-3) var(--space-4) var(--space-2); min-width: 0; }
 .task .title { font: var(--type-headline); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.task .meta { display: flex; align-items: center; gap: 6px; margin-top: 2px; font: var(--type-caption); color: var(--muted); min-width: 0; white-space: nowrap; }
-.task .meta .dot { width: 6px; height: 6px; }
-.task .meta .brain { margin-left: auto; overflow: hidden; text-overflow: ellipsis; min-width: 0; color: var(--faint); }
+.task .meta { display: flex; flex-wrap: wrap; align-items: flex-start; column-gap: 6px; margin-top: 2px; font: var(--type-caption); color: var(--muted); min-width: 0; }
+.task .meta > span:nth-child(2) { flex: 1 1 10em; min-width: 0; } /* the status words wrap rather than hide the attempt or provider */
+.task .meta .dot { width: 6px; height: 6px; flex: none; margin-top: 5px; }
+.task .meta .brain { margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; color: var(--faint); }
+.task .acts .superseded { align-self: center; padding: 0 var(--space-2); }
+#board-sum { white-space: normal; text-align: right; }
+.board-note { margin-top: calc(-1 * var(--space-1)); color: var(--text); }
 .task.running .meta .dot { background: var(--accent); animation: pulse 1.6s var(--ease) infinite; }
 .task.done .meta .dot { background: var(--success); }
 .task.failed .meta .dot { background: var(--danger); }

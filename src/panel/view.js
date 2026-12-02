@@ -79,19 +79,37 @@
   const providerName = id => PROVIDER_NAMES[id] || String(id || 'ChatGPT');
   // check: { found, error } from claude:check, { ok, models, error } from local-model:check, or null while unknown.
   // s: settings (the local model's name, so the note can say whether the server has it).
+  // Task board order and folding: running, then what waits on the user (blocked, needs you, unless already followed
+  // up: then its newer attempt is what matters), queued, then ended tasks newest first. Past `limit` ended tasks the rest fold behind "Show older", except one still waiting on the
+  // user (a worktree to merge or discard, an undo copy to keep or undo) or one `keep(t)` says is open.
+  const BOARD_ORDER = { running: 0, 'needs-you': 1, blocked: 1, queued: 2, done: 3, failed: 3, cancelled: 3 };
+  function boardList(tasks, limit = Infinity, keep = () => false) {
+    const followed = new Set(tasks.map(t => t.parentId).filter(Boolean));
+    const rank = t => (followed.has(t.id) ? 3 : BOARD_ORDER[t.status] ?? 3);
+    const sorted = tasks.slice().reverse().sort((a, b) => rank(a) - rank(b));
+    let ended = 0;
+    const shown = sorted.filter(t => rank(t) < 3 || keep(t) || ((t.worktree || t.snapshot?.dir) && !t.resolved) || ++ended <= limit);
+    return { shown, older: sorted.length - shown.length };
+  }
+  // The part of providerHelp that is a problem (shown in red), or ''.
+  function providerProblem(id, check = null) {
+    if (id === 'local' && check && !check.ok) return `The model server didn't answer: ${check.error}.`;
+    if (id === 'claude' && check && !check.found) return "Claude Code isn't installed on this PC, so its tasks will fail.";
+    return '';
+  }
   function providerHelp(id, check = null, s = {}) {
     if (id === 'local') {
       const what = 'Tasks run in the same sandbox as ChatGPT, with the same folder, network and approval rules, but the model runs on your own server (Ollama or LM Studio, Responses API). Nothing is sent to ChatGPT and no key is used. Small local models often miss steps on real coding work, so Buddy reviews their results like any other. It needs the Codex CLI, but no ChatGPT sign-in.';
       if (!check) return `${what} Press Check to see whether the server answers.`;
-      if (!check.ok) return `The model server didn't answer: ${check.error}. ${what}`;
+      if (!check.ok) return `${providerProblem(id, check)} ${what}`;
       const has = s.localModel && check.models?.includes(s.localModel);
       return `${check.models?.length ? `The server has ${check.models.length} model${check.models.length === 1 ? '' : 's'}${s.localModel ? has ? `, including ${s.localModel}` : `, but not ${s.localModel}` : ''}.` : 'The server answered but listed no models.'} ${what}`;
     }
     if (id !== 'claude') return 'New tasks run on ChatGPT through your Codex sign-in, sandboxed to the folder.';
     const what = 'Claude Code only reads and edits files in the folder: no commands, tests or internet, whatever Allow network says. It uses your own claude sign-in and Claude plan; Buddy never sees a key.';
-    return check && !check.found ? `Claude Code isn't installed on this PC, so its tasks will fail. ${what}` : what;
+    return check && !check.found ? `${providerProblem(id, check)} ${what}` : what;
   }
-  const api = { PROVIDER_NAMES, providerName, providerHelp, ACCESS_HELP, ACCESS_ALWAYS, accessHelp, foldHistory, middleTruncate, modelName, sentenceCase, lessonLine, recipeBadge, appLevelLabel, appName, checkLine };
+  const api = { PROVIDER_NAMES, providerName, providerHelp, providerProblem, boardList, ACCESS_HELP, ACCESS_ALWAYS, accessHelp, foldHistory, middleTruncate, modelName, sentenceCase, lessonLine, recipeBadge, appLevelLabel, appName, checkLine };
   globalThis.PanelView = api;
   if (typeof module !== 'undefined') module.exports = api;
 })();

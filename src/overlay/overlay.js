@@ -767,4 +767,21 @@ buddyGhost.init(g, {
   pill, forget, reserve, box: () => buddyBox, arrived, calm, captioned: () => !!caption && !caption.leaveAt && caption.role === 'buddy', anchor: () => (body.visible ? { x: body.x, y: body.y } : cursor),
   fly: p => pointAt({ ...p, action: true }), demoing, release: () => { if (target?.action) releaseAt = performance.now() + RELEASE_MS; },
 });
-(function loop(now) { draw(now); requestAnimationFrame(loop); })(performance.now());
+// Frame pacing. The overlay is a full-screen transparent window, and every redraw makes the compositor blend all of
+// it again, so 60 fps of nothing costs real GPU and CPU on an idle desktop. Anything from main (a cursor move, a new
+// state, a caption, a mark…) or anything still animating draws at full rate; one second after the last of those the
+// buddy only breathes, which IDLE_MS (15 fps) keeps smooth, and a hidden buddy with nothing on screen stops drawing.
+const IDLE_MS = 1000 / 15, WAKE_MS = 1000;
+let lastSeen = [], wokeAt = 0, drawnAt = -Infinity, blank = false;
+function frameWanted(now) {
+  const seen = [cursor, mode, hint, target, flight, caption, lesson, plan, steps, levelAt, flags, settings, dpr];
+  if (seen.some((v, i) => v !== lastSeen[i])) { lastSeen = seen; wokeAt = now; }
+  const lively = now - wokeAt < WAKE_MS || mode !== 'idle' || target || flight || caption || hint || lesson || plan || steps || demoing()
+    || ripples.length || fading.length || buddyInk.active() || buddyTracer.active() || buddyGhost.active()
+    || flags.acting || flags.awaiting || flags.teaching || flags.agents; // running agents spin a motif; the task strip alone is still text
+  if (lively) { blank = false; return true; }
+  const hidden = !body.visible || (bodyAlpha <= 0 && !settings.alwaysShow); // no cursor on this screen, or faded out
+  if (hidden) { const first = !blank; blank = true; return first; } // one clear frame, then nothing
+  return now - drawnAt >= IDLE_MS - 1;
+}
+(function loop(now) { if (frameWanted(now)) { draw(now); drawnAt = now; } requestAnimationFrame(loop); })(performance.now());

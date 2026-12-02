@@ -52,6 +52,22 @@ function log(msg) {
   try { fs.appendFileSync(logFile, line + '\n'); } catch {}
 }
 
+// Startup timings, in ms since the process started: one log line once the engine, the overlays and the panel have
+// each loaded, so a slow start shows in buddy.log (scripts/perf-probe.mjs reads it). BUDDY_PERF=1 also logs
+// Electron's memory and CPU every 10 s.
+const startupAt = {}, STARTUP_PARTS = ['ready', 'started', 'engine', 'overlay', 'panel'];
+function startupMark(name) {
+  if (startupAt[name] != null) return;
+  startupAt[name] = Math.round(process.uptime() * 1000);
+  const parts = STARTUP_PARTS.filter(k => startupAt[k] != null);
+  if (parts.length === STARTUP_PARTS.length || (SELFTEST || SNAPSHOT) && name === 'panel') log(`startup: ${parts.map(k => `${k} ${startupAt[k]} ms`).join(', ')}`);
+}
+function logMetrics() {
+  const m = app.getAppMetrics();
+  const mb = Math.round(m.reduce((n, p) => n + (p.memory?.workingSetSize || 0), 0) / 1024), cpu = m.reduce((n, p) => n + (p.cpu?.percentCPUUsage || 0), 0);
+  log(`perf: ${m.length} processes, ${mb} MB working set, ${cpu.toFixed(1)}% CPU`);
+}
+
 // A second instance quits before booting anything; the first one hears about it.
 const primary = SELFTEST || SNAPSHOT || app.requestSingleInstanceLock();
 if (!primary) app.quit();
@@ -89,6 +105,7 @@ function createEngine() {
     show: false, width: 400, height: 300,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), backgroundThrottling: false },
   });
+  engine.webContents.once('did-finish-load', () => startupMark('engine'));
   engine.loadURL('app://buddy/src/engine/engine.html');
   logConsole(engine, 'engine');
 }
@@ -108,7 +125,7 @@ function createOverlays() {
     win.setContentProtection(true); // keep the buddy out of its own screenshots
     win.loadURL('app://buddy/src/overlay/overlay.html');
     logConsole(win, 'overlay');
-    win.webContents.on('did-finish-load', () => { win.webContents.send('settings', overlaySettings(store.get())); win.webContents.send('state', buddyState()); win.webContents.send('lesson', lessonInfo()); });
+    win.webContents.on('did-finish-load', () => { startupMark('overlay'); win.webContents.send('settings', overlaySettings(store.get())); win.webContents.send('state', buddyState()); win.webContents.send('lesson', lessonInfo()); });
     win.once('ready-to-show', () => { win.setBounds(display.bounds); win.showInactive(); });
     overlays.set(display.id, { win, display });
   }
@@ -158,7 +175,7 @@ function createPanel() {
   });
   log(`panel material: ${MATERIAL} (${os.release()})`);
   sendMaterial(panel);
-  panelLoaded = new Promise(r => panel.webContents.once('did-finish-load', r));
+  panelLoaded = new Promise(r => panel.webContents.once('did-finish-load', r)).then(() => startupMark('panel'));
   panel.loadURL('app://buddy/src/panel/panel.html');
   logConsole(panel, 'panel');
   panel.on('blur', () => { if (!SNAPSHOT && !pickingFolder) { panel.hide(); panelHiddenAt = Date.now(); } });
@@ -244,16 +261,17 @@ let turnApp = { key: '', name: '' };
 let mode = 'idle', turnSeq = 0, currentScreens = [], clearPointTimer = null, modeHint = '', hintBlocked = false;
 function setMode(m, hint = '', blocked = false) { mode = m; modeHint = hint; hintBlocked = blocked && !!hint; pushState(); if (m === 'idle' && agentNews.length) setTimeout(flushAgentNews, 1500); }
 // What the overlay needs to pick the buddy's face: the turn's mode plus what Buddy is doing besides.
-function buddyState() {
+function buddyState(list) {
+  const board = boardCounts(list);
   return {
     mode, hint: modeHint, blocked: hintBlocked,
     acting: ['executing', 'settling', 'observing'].includes(act.state) || (act.state === 'awaiting' && act.action?.decision !== 'ask'),
     awaiting: act.state === 'awaiting' && act.action?.decision === 'ask',
     teaching: lesson.state !== 'off',
-    agents: boardCounts().running, board: boardCounts(),
+    agents: board.running, board,
   };
 }
-function pushState() { toOverlays('state', buddyState()); }
+function pushState(list) { toOverlays('state', buddyState(list)); }
 function caption(role, text, append = false, hold = 0) { if (text && overlaySettings(store.get()).captions) toOverlays('caption', { role, text, append, ...(hold && { hold }) }); }
 // What the overlays draw from the settings: Focus mode forces captions on (it has no voice).
 const overlaySettings = s => ({ captions: s.captions || s.mode === 'focus', alwaysShow: s.alwaysShow, access: s.access, mode: s.mode, badge: modeFor(s.mode).badge, motion: modeFor(s.mode).motion, buddyStyle: s.buddyStyle, boardVisible: modeFor(s.mode).boardVisible });
@@ -884,7 +902,18 @@ ipcMain.on('engine-ready', (_e, { name, device }) => {
   statusChanged(); maybeSelftest();
 });
 ipcMain.on('engine-voices', (_e, voices) => { status.voices = voices; statusChanged(); });
-ipcMain.on('engine-error', (_e, { name, message }) => { status[name] = 'error'; log(`${name} failed: ${message}`); statusChanged(); });
+ipcMain.on('engine-error', (_e, { name, message }) => { status[name] = 'error'; status[`${name}Error`] = String(message || ''); log(`${name} failed: ${message}`); statusChanged(); });
+// Setup's Try again for the speech models (a first download that failed, e.g. offline): reload the engine window,
+// which loads both models again (from the cache when they are already there). Only while one of them has failed.
+ipcMain.handle('engine:reload', () => {
+  if (!engine || engine.isDestroyed() || (status.stt !== 'error' && status.tts !== 'error')) return { ...status };
+  for (const n of ['stt', 'tts']) Object.assign(status, { [n]: 'loading', [`${n}Pct`]: 0, [`${n}Error`]: '' });
+  for (const k of Object.keys(progress)) delete progress[k];
+  log('engine: reloading the speech models');
+  engine.webContents.reload();
+  statusChanged();
+  return { ...status };
+});
 
 // ---------- computer use ----------
 // One action per answer, said and done as one gesture (SPEC §9.6): as its phrase starts the buddy glides to the
@@ -1612,9 +1641,8 @@ function reofferTask() {
 }
 
 // The board strip and the panel: running and queued now, done and failed since midnight.
-function boardCounts() {
+function boardCounts(list = agents ? agents.list() : []) {
   const c = { running: 0, queued: 0, done: 0, failed: 0, needs: 0 }, today = new Date().setHours(0, 0, 0, 0);
-  const list = agents ? agents.list() : [];
   for (const t of list) {
     if (t.status === 'running' || t.status === 'queued') c[t.status]++;
     else if (AGENT_WAITING.includes(t.status) && !list.some(x => x.parentId === t.id)) c.needs++; // blocked or needs you, not yet followed up
@@ -1661,9 +1689,11 @@ function onAgentUpdate(u) {
     if (u.status !== 'cancelled' || u.startedAt) agentHandoff(u);
     settleAgent(u);
   }
-  broadcast('agents', agents.list());
-  if (agents.list().filter(t => t.status === 'running').length !== trayRunning) refreshTray(); // the header counts them
-  pushState();
+  // One copy of the list per update (agents stream several a second): only the panel shows it.
+  const list = agents.list();
+  if (panel && !panel.isDestroyed()) panel.webContents.send('agents', list);
+  if (list.filter(t => t.status === 'running').length !== trayRunning) refreshTray(); // the header counts them
+  pushState(list);
   if (u.status === 'running' && mode === 'idle' && !listening && Date.now() - agentCaptionAt >= AGENT_CAPTION_MS) {
     agentCaptionAt = Date.now();
     caption('buddy', `agent: ${u.last}`);
@@ -2483,6 +2513,8 @@ async function maybeSnapshot(force) {
 
 // ---------- boot ----------
 if (primary) app.whenReady().then(async () => {
+  startupMark('ready');
+  if (process.env.BUDDY_PERF) setInterval(logMetrics, 10_000);
   store = createStore(app.getPath('userData'), { log });
   history = createHistory(snapshotHistoryDir() || app.getPath('userData'), Infinity, { log });
   const settings = store.get();
@@ -2547,6 +2579,7 @@ if (primary) app.whenReady().then(async () => {
     for (const ev of ['lock-screen', 'unlock-screen', 'resume']) powerMonitor.on(ev, () => { if (ptt.listening) { cancelled = true; endListening(); } ptt.reset(); setInk(false); abortAct(ev); });
   }
   log('Cursor Buddy started');
+  startupMark('started');
 });
 
 app.on('window-all-closed', e => e.preventDefault());

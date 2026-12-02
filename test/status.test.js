@@ -22,8 +22,8 @@ test('hintFor: speech models', () => {
   assert.strictEqual(hint({ stt: 'downloading', sttPct: 42 }), 'Still waking up… 42%');
   assert.strictEqual(hint({ tts: 'downloading', ttsPct: 42 }), 'Still waking up… 42%');
   assert.strictEqual(hint({ stt: 'loading', sttPct: 0 }), 'Still waking up… 0%');
-  assert.strictEqual(hint({ tts: 'error' }), 'My speech model failed. See the log.');
-  assert.strictEqual(hint({ stt: 'error', tts: 'downloading' }), 'My speech model failed. See the log.');
+  assert.strictEqual(hint({ tts: 'error' }), "My speech model didn't load. Retry in Setup.");
+  assert.strictEqual(hint({ stt: 'error', tts: 'downloading' }), "My speech model didn't load. Retry in Setup.");
 });
 
 test('micHint tells blocked and missing mics apart', () => {

@@ -34,7 +34,9 @@ function renderStatus() {
     $(`track-${n}`).classList.toggle('ok', status[n] === 'ready');
     $(`pct-${n}`).textContent = status[n] === 'error' ? 'Failed' : `${pct}%`;
   }
-  $('models-detail').textContent = status.stt === 'ready' && status.tts === 'ready' && status.device ? `Running on ${status.device === 'webgpu' ? 'the GPU' : status.device === 'wasm' ? 'the CPU' : status.device}.` : '';
+  const modelsBad = OnboardingSteps.modelsProblem(status);
+  $('models-detail').textContent = modelsBad || (status.stt === 'ready' && status.tts === 'ready' && status.device ? `Running on ${status.device === 'webgpu' ? 'the GPU' : status.device === 'wasm' ? 'the CPU' : status.device}.` : '');
+  $('models-retry').hidden = !modelsBad;
   $('cpu-warn').hidden = status.device !== 'wasm';
 }
 
@@ -48,6 +50,7 @@ const busy = (btn, text, p) => { const old = btn.textContent; btn.disabled = tru
 $('login').onclick = () => busy($('login'), 'Waiting for sign-in…', buddy.invoke('codex:login'));
 let installError = '';
 $('install').onclick = () => { installError = ''; busy($('install'), 'Downloading…', buddy.invoke('codex:install').then(r => { installError = r?.error || ''; renderStatus(); })); };
+$('models-retry').onclick = () => busy($('models-retry'), 'Loading…', buddy.invoke('engine:reload').then(s => { status = s; renderStatus(); }));
 $('recheck').onclick = () => busy($('recheck'), 'Checking…', buddy.invoke('codex:recheck').then(s => { status = s; renderStatus(); }));
 
 // ---------- microphone ----------
