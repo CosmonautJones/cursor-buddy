@@ -1,0 +1,9 @@
+{"type":"thread.started","thread_id":"01a233b0-2ff5-7bf3-90fb-40ebd10bb5ec"}
+{"type":"item.completed","item":{"id":"item_0","type":"error","message":"Model metadata for `qwen3-coder:30b` not found. Defaulting to fallback metadata; this can degrade performance and cause issues."}}
+{"type":"turn.started"}
+{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"/bin/bash -lc \"printf \\\"hello\\\\n\\\" > notes.txt && cat notes.txt\"","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"/bin/bash -lc \"printf \\\"hello\\\\n\\\" > notes.txt && cat notes.txt\"","aggregated_output":"hello\n","exit_code":0,"status":"completed"}}
+{"type":"item.started","item":{"id":"item_2","type":"command_execution","command":"/bin/bash -lc 'ls missing-dir'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_2","type":"command_execution","command":"/bin/bash -lc 'ls missing-dir'","aggregated_output":"ls: cannot access 'missing-dir': No such file or directory\n","exit_code":2,"status":"failed"}}
+{"type":"item.completed","item":{"id":"item_3","type":"agent_message","text":"Done: hello from the local model."}}
+{"type":"turn.completed","usage":{"input_tokens":30,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":15,"reasoning_output_tokens":0}}

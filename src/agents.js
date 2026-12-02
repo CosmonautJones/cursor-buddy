@@ -1,7 +1,8 @@
 // Background agents: real work (code edits, commands, folder research, scripts) runs in a background CLI,
 // confined to the folder the user picked. Two providers, each through the user's own CLI sign-in, never an API key:
 // - codex (default): `codex exec`, sandboxed to the folder, ChatGPT sign-in;
-// - claude (optional): Claude Code `claude -p --restricted`, file tools only, confined to the folder, Claude sign-in.
+// - claude (optional): Claude Code `claude -p --restricted`, file tools only, confined to the folder, Claude sign-in;
+// - local (optional): `codex exec` in the same sandbox, its model calls sent to a model server on this PC.
 // buildExecArgs, buildClaudeArgs, agentPrompt, parseEvent, parseClaudeEvent and validateAgentFolder are pure and unit
 // tested. The manager talks to backend objects only (BACKENDS below); each task records which one ran it.
 const path = require('node:path');
@@ -13,23 +14,34 @@ const { findCodex } = require('./codex');
 const { writeJsonAtomic, readJson } = require('./jsonfile');
 const { isTestCommand, testCounts } = require('./agent-review');
 const { findClaude } = require('./claude');
+const { localTarget } = require('./local-model');
 
 // The measured safe flag set (docs/SPEC.md 7.2/7.6). --ignore-user-config is mandatory: with the user's
 // own config loaded the agent escaped the sandbox through an MCP tool. The prompt goes on stdin ('-').
 // model + effort (both or neither, from brains.pick): -m and the model_reasoning_effort config key; without them
 // the plan's default model runs. Never a service tier: agents are background work.
-function buildExecArgs({ folder, network = false, model = '', effort = '' }) {
+// local: { url, model } runs the same sandbox against a local model server instead of ChatGPT (src/local-model.js):
+// a custom Responses API provider with no key, no ChatGPT sign-in and no analytics upload. The url is checked again
+// here (localTarget did it at approval), so nothing but this PC or, when allowed, the home network is ever used.
+function buildExecArgs({ folder, network = false, model = '', effort = '', local = null }) {
+  let provider = ['-c', 'forced_login_method="chatgpt"'];
+  if (local) {
+    const t = localTarget({ localModelUrl: local.url, localModel: local.model, localModelAllowLan: local.allowLan });
+    if (t.error) throw new Error(t.error);
+    provider = ['-c', `model_providers.buddy_local={ name = "Local model", base_url = ${JSON.stringify(t.url)}, wire_api = "responses" }`,
+      '-c', 'model_provider="buddy_local"', '-c', 'analytics.enabled=false', '-c', 'feedback.enabled=false', '-m', t.model];
+  }
   return [
     'exec', '--json', '--skip-git-repo-check', '--ephemeral', '--ignore-user-config', '--ignore-rules',
     '-s', 'workspace-write', '-C', folder,
-    '-c', 'forced_login_method="chatgpt"', '-c', 'windows.sandbox="unelevated"',
+    ...provider, '-c', 'windows.sandbox="unelevated"',
     '-c', `sandbox_workspace_write.network_access=${network ? 'true' : 'false'}`, '-c', 'approval_policy="never"',
     '-c', 'mcp_servers={}', '-c', 'features.apps=false', '-c', 'features.hooks=false', '-c', 'features.multi_agent=false',
     '-c', 'web_search="disabled"', '-c', 'history.persistence="none"',
     // workspace-write also opens %TEMP% and /tmp by default; keep the agent to the chosen folder only.
     '-c', 'sandbox_workspace_write.exclude_tmpdir_env_var=true', '-c', 'sandbox_workspace_write.exclude_slash_tmp=true',
     '-c', 'allow_login_shell=false', // no login shell: the agent's PowerShell skips the user's profile
-    ...(model && effort ? ['-m', model, '-c', `model_reasoning_effort=${JSON.stringify(effort)}`] : []),
+    ...(!local && model && effort ? ['-m', model, '-c', `model_reasoning_effort=${JSON.stringify(effort)}`] : []),
     '-',
   ];
 }
@@ -77,7 +89,8 @@ function parseEvent(line) {
   if (!ev || typeof ev !== 'object') return null;
   const item = ev.item || {};
   const errorText = ev.type === 'error' ? ev.message : item.type === 'error' ? item.message : null;
-  if (errorText != null) return /^Codex is ignoring/.test(errorText) ? null : { kind: 'error', text: clip(errorText, 200) };
+  // Not errors: codex's notice about ignored config, and its warning that a local model has no metadata it knows.
+  if (errorText != null) return /^Codex is ignoring|^Model metadata for .* not found/.test(errorText) ? null : { kind: 'error', text: clip(errorText, 200) };
   switch (ev.type) {
     case 'thread.started': return { kind: 'progress', text: 'started' };
     case 'turn.completed': return { kind: 'done', usage: ev.usage || null };
@@ -231,8 +244,36 @@ const claudeBackend = {
   parser: claudeEdits,
 };
 
+// ---- Local open model (optional third provider) ----
+// Codex CLI itself, with the same sandbox, flags, prompt and JSONL events as ChatGPT, so commands, tests, the
+// network setting and Buddy's evidence review all work the same; only the model calls go to a server on this PC
+// (Ollama, LM Studio, or anything with an OpenAI Responses endpoint). Measured with Codex CLI 0.172 on Linux on
+// 2026-12-01 against a stub server: the run, a command's exit code, and a refused write outside the folder.
+// The task carries the url and model it was approved with (task.endpoint, task.model).
+// The model server is reached directly: localhost and 127.0.0.1 are added to NO_PROXY, so a proxy set for the
+// agent's commands never sees the task text.
+function localEnv(env) {
+  const out = agentEnv(env);
+  const key = Object.keys(out).find(k => k.toLowerCase() === 'no_proxy');
+  const have = key ? String(out[key]) : '';
+  if (key && key !== 'NO_PROXY') delete out[key];
+  out.NO_PROXY = [have, 'localhost', '127.0.0.1', '::1'].filter(Boolean).join(',');
+  return out;
+}
+const localBackend = {
+  id: 'local',
+  label: 'Local model',
+  network: true, // the sandbox honours the network setting for the agent's commands, as with ChatGPT
+  commands: true,
+  exe: () => findCodex(),
+  args: task => buildExecArgs({ folder: task.workdir || task.folder, network: task.network, local: { url: task.endpoint, model: task.model, allowLan: task.endpointLan } }),
+  env: localEnv,
+  prompt: task => agentPrompt(task.title, task.instructions, task.workdir || task.folder, task.context),
+  parseEvent,
+};
+
 // The providers a task may run on, by id. ChatGPT (codex) is the default everywhere.
-const BACKENDS = { codex: codexBackend, claude: claudeBackend };
+const BACKENDS = { codex: codexBackend, claude: claudeBackend, local: localBackend };
 const PROVIDERS = Object.keys(BACKENDS);
 const providerLabel = id => BACKENDS[id]?.label || String(id || '');
 
@@ -424,7 +465,8 @@ function followUpSpec(parent, chain, { note = '', network = false, review = '', 
     kind: 'task', title: parent.title, instructions, context: attemptContext(chain), folder: parent.folder,
     network: canNet && (!!parent.network || widen) && !!current.network, tier: parent.tier, provider: backend,
     // A new provider can't run the old one's model name: the tier picks again (main.js mapAction).
-    ...(backend === (parent.backend || 'codex') ? { model: parent.model, effort: parent.effort } : { model: '', effort: '', repick: true }),
+    // A local task always takes today's local model and address from Settings (checked again), never the old ones.
+    ...(backend === (parent.backend || 'codex') && backend !== 'local' ? { model: parent.model, effort: parent.effort } : { model: '', effort: '', repick: true }),
     parentId: parent.id, origin: note || review ? 'followup' : 'rerun', note: note || (review ? "fix the gaps in Buddy's review" : ''),
     ...carry,
     ...(widen ? { risky: true, why: 'asks for network access the earlier attempt did not have' } : {}),
@@ -440,12 +482,13 @@ function followUpSpec(parent, chain, { note = '', network = false, review = '', 
 // review: Buddy's own check of the result against the task (src/agent-review.js), set once it ended.
 // followUpOf: the id of the task this one follows up (same as parentId for a follow-up or rerun).
 // commands: [{command, exit}] the run finished, as evidence.
+// endpoint / endpointLan: a local-model task's server address and whether a home-network one was allowed then.
 // snapshot: a task without a worktree runs in the folder itself, one at a time per folder, after Buddy copied it
 // (src/snapshot.js): { dir, files, bytes } or { skipped: why } (then it is blocked unless noUndo). Its resolved is
 // 'undone' | 'kept' (or 'empty' when it changed nothing) once the user decided.
 const PUBLIC = ['id', 'title', 'folder', 'status', 'startedAt', 'endedAt', 'last', 'summary', 'filesChanged', 'files', 'backend', 'tier', 'model', 'worktree', 'resolved',
-  'parentId', 'rootId', 'attempt', 'origin', 'note', 'blocker', 'network', 'review', 'followUpOf', 'snapshot', 'noUndo'];
-const SAVED = [...PUBLIC, 'instructions', 'effort', 'context', 'commands'];
+  'parentId', 'rootId', 'attempt', 'origin', 'note', 'blocker', 'network', 'review', 'followUpOf', 'snapshot', 'noUndo', 'endpoint'];
+const SAVED = [...PUBLIC, 'instructions', 'effort', 'context', 'commands', 'endpointLan'];
 
 // Folders compare as Windows paths: case-insensitive, no trailing slash. Two overlap when equal or one holds the other.
 const folderKey = d => path.win32.resolve(String(d || '')).replace(/[\\/]+$/, '').toLowerCase();
@@ -495,13 +538,13 @@ class AgentManager extends EventEmitter {
   nextId() { return `a${this.seq + 1}`; }
   // parentId/origin/note/context: a follow-up or rerun (followUpSpec); it joins the parent's history chain.
   // backend: the provider id ('' = the default). A provider without network (backend.network false) never gets it.
-  start({ title, instructions, folder, network = false, tier = 'standard', model = '', effort = '', worktree = null, parentId = '', origin = '', note = '', context = '', followUpOf = '', backend = '', noUndo = false }) {
+  start({ title, instructions, folder, network = false, tier = 'standard', model = '', effort = '', worktree = null, parentId = '', origin = '', note = '', context = '', followUpOf = '', backend = '', noUndo = false, endpoint = '', endpointLan = false }) {
     const b = backend ? this.backends[backend] : this.backend;
     if (!b) throw new Error(`unknown agent provider: ${backend}`);
     network = !!network && b.network !== false;
     const parent = parentId ? this.tasks.find(x => x.id === parentId) : null;
     const id = `a${++this.seq}`;
-    const t = { id, title: clip(title, 80) || 'task', instructions, folder, worktree, workdir: worktree?.workdir || '', resolved: '', review: null, followUpOf: followUpOf || parentId || '', commands: [], network: !!network, tier, model: model || '', effort: effort || '', backend: b.id, status: 'queued', startedAt: null, endedAt: null, last: 'queued', summary: '', child: null, timer: null, completed: false, fileSet: new Set(), files: [], filesChanged: 0,
+    const t = { id, title: clip(title, 80) || 'task', instructions, folder, worktree, workdir: worktree?.workdir || '', resolved: '', review: null, followUpOf: followUpOf || parentId || '', commands: [], endpoint: b.id === 'local' ? String(endpoint || '') : '', endpointLan: b.id === 'local' && !!endpointLan, network: !!network, tier, model: model || '', effort: effort || '', backend: b.id, status: 'queued', startedAt: null, endedAt: null, last: 'queued', summary: '', child: null, timer: null, completed: false, fileSet: new Set(), files: [], filesChanged: 0,
       parentId: parentId || '', rootId: parent ? parent.rootId : parentId || id, attempt: parent ? parent.attempt + 1 : parentId ? 2 : 1, origin: parentId ? origin || 'rerun' : 'new', note: note || '', blocker: '', context: context || '', snapshot: null, noUndo: !!noUndo };
     this.tasks.push(t);
     const done = this.tasks.filter(x => !LIVE.includes(x.status));
@@ -624,10 +667,10 @@ class AgentManager extends EventEmitter {
 
   _spawn(t) {
     const b = this.backends[t.backend] || this.backend;
-    let exe;
-    try { exe = this.exe(b); } catch (err) { return this._finish(t, 'failed', err.message); }
+    let exe, args;
+    try { exe = this.exe(b); args = b.args(t); } catch (err) { return this._finish(t, 'failed', err.message); }
     const parse = b.parser ? b.parser() : b.parseEvent;
-    const child = t.child = this.spawnFn(exe, b.args(t), { cwd: t.workdir || t.folder, env: b.env(process.env), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = t.child = this.spawnFn(exe, args, { cwd: t.workdir || t.folder, env: b.env(process.env), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     this.log(`agent ${t.id} running pid=${child.pid}`);
     this._emit(t);
     this._save();
@@ -716,4 +759,4 @@ function killTree(pid, log) {
 }
 
 module.exports = { overlaps, LIVE, ENDED, WAITING, endMarker, attemptContext, followUpSpec, buildExecArgs, agentEnv, agentPrompt, parseEvent, unwrapShell, validateAgentFolder, allowedAgentFolder, firstSentences, relName, reviewIntent, agentIntent, statusSpeech, gitDiff, reviewText, codexBackend,
-  buildClaudeArgs, claudeEnv, parseClaudeEvent, claudeEdits, claudeModel, claudeBackend, BACKENDS, PROVIDERS, providerLabel, AgentManager };
+  buildClaudeArgs, claudeEnv, parseClaudeEvent, claudeEdits, claudeModel, claudeBackend, localEnv, localBackend, BACKENDS, PROVIDERS, providerLabel, AgentManager };

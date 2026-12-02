@@ -24,6 +24,7 @@ const { executionDecision, LEVELS, LEVEL_NAMES, riskOf, levelCommand, typeRefusa
 const { MODES, MODE_IDS, modeFor, modeCommand } = require('./modes');
 const { createInput, pasteText, winText } = require('./input');
 const { findClaude } = require('./claude');
+const { localTarget, validateLocalEndpoint, probeLocalModel } = require('./local-model');
 const { AgentManager, BACKENDS: AGENT_BACKENDS, claudeModel, ENDED: AGENT_ENDED, WAITING: AGENT_WAITING, followUpSpec, validateAgentFolder, allowedAgentFolder, firstSentences, reviewIntent, agentIntent, statusSpeech, gitDiff, reviewText } = require('./agents');
 const { reviewTask, reviewSpeech, reviewNote } = require('./agent-review');
 const { prepareWorktree, worktreeChanges, removeWorktree, mergeWorktree, mergeSpeech } = require('./worktree');
@@ -746,11 +747,14 @@ async function runTurn(text, screens, turn, mode = 'answer', opts = {}) {
 // ---------- brains (SPEC §9.3) ----------
 // A task's provider, tier, model and network as they will be approved: the provider the TASK tag asked for or
 // Settings' agentProvider; the model the tier resolves to now on that provider (none: the plan default); network
-// only when Settings allow it and the provider honours it (Claude Code has no network tools, so never).
+// only when Settings allow it and the provider honours it (Claude Code has no network tools, so never). The local
+// provider's model and address come from Settings (localModel, localModelUrl), never from the model's TASK tag.
 function taskBrain(provider, tier = 'standard', s = store.get()) {
   provider = AGENT_BACKENDS[provider] ? provider : s.agentProvider;
   const network = !!s.agentNetwork && AGENT_BACKENDS[provider].network !== false;
   if (provider === 'claude') return { provider, tier, network, model: claudeModel(tier), effort: '' };
+  // A local model is one model for every tier; its address is shown and approved with the task (startAgent rechecks).
+  if (provider === 'local') { const t = localTarget(s); return { provider, tier, network, model: t.model || '', effort: '', endpoint: t.url || '', endpointLan: !!s.localModelAllowLan }; }
   const b = brainFor(tier, s);
   return { provider, tier, network, model: b?.model || '', effort: b?.effort || '' };
 }
@@ -1538,12 +1542,18 @@ let agentStarts = Promise.resolve();
 function startAgent(a) {
   const folder = a.folder, network = !!a.network && store.get().agentNetwork, why = agentFolderProblem(folder);
   if (why) return Promise.reject(new Error(`agent folder: ${why}`));
+  // A local task starts only on the address and model it was approved with, and only if Settings still allow them.
+  if (a.provider === 'local') {
+    const now = localTarget(store.get());
+    if (now.error) return Promise.reject(new Error(now.error));
+    if (now.url !== a.endpoint || now.model !== a.model) return Promise.reject(new Error('the local model settings changed since you approved this task: ask again'));
+  }
   const carried = a.worktree ? continuedWorktree(a) : null;
   if (carried?.error) return Promise.reject(new Error(carried.error));
   const run = agentStarts.then(async () => {
     const worktree = carried || await prepareWorktree({ folder, id: agents.nextId(), root: worktreeRoot(), git: runGitLong, log });
     if (carried) { agents.resolve(a.parentId, 'continued'); log(`agent ${a.parentId} worktree continued by its follow-up`); }
-    agents.start({ title: a.title, instructions: a.instructions, folder, network, tier: a.tier, model: a.model, effort: a.effort, worktree, parentId: a.parentId, origin: a.origin, note: a.note, context: a.context, noUndo: !!a.noUndo, backend: a.provider || 'codex' });
+    agents.start({ title: a.title, instructions: a.instructions, folder, network, tier: a.tier, model: a.model, effort: a.effort, worktree, parentId: a.parentId, origin: a.origin, note: a.note, context: a.context, noUndo: !!a.noUndo, backend: a.provider || 'codex', endpoint: a.endpoint, endpointLan: a.endpointLan });
     track('feature', { name: 'agent' });
   });
   agentStarts = run.catch(() => {});
@@ -2149,6 +2159,13 @@ ipcMain.handle('codex:recheck', () => recheckCodex());
 // Whether the optional Claude Code CLI is installed (Settings shows it next to the provider choice). Sign-in is the
 // user's own `claude` login: Buddy never reads or stores it, so a missing sign-in shows on the task's card.
 ipcMain.handle('claude:check', () => { try { findClaude(); return { found: true }; } catch (err) { return { found: false, error: err.message }; } });
+// Settings' "Check" for the local model: asks only an address the rules allow (this PC, or the home network when
+// that is on) which models it has. Nothing else is sent: no task text, no key.
+ipcMain.handle('local-model:check', async () => {
+  const s = store.get(), ep = validateLocalEndpoint(s.localModelUrl, { allowLan: !!s.localModelAllowLan });
+  if (ep.error) return { ok: false, error: ep.error };
+  return probeLocalModel(ep.url);
+});
 ipcMain.handle('codex:rate-limits', () => brain.rateLimits());
 ipcMain.handle('voice:preview', () => new Promise(resolve => {
   const done = (_e, d) => { clearTimeout(timer); resolve(d); };
