@@ -82,7 +82,7 @@ test('modelsProblem: plain words and a way forward when the speech models fail',
   assert.match(html, /id="models-retry"/);
   assert.match(js, /invoke\('engine:reload'\)/);
   // Reloading is only offered, and only done, after a failure.
-  assert.match(main, /ipcMain\.handle\('engine:reload', \(\) => \{\n\s+if \(!engine \|\| engine\.isDestroyed\(\) \|\| \(status\.stt !== 'error' && status\.tts !== 'error'\)\) return/);
+  assert.match(main, /ipcMain\.handle\('engine:reload', \(\) => \{\r?\n\s+if \(!engine \|\| engine\.isDestroyed\(\) \|\| \(status\.stt !== 'error' && status\.tts !== 'error'\)\) return/);
 });
 
 test('overlay: idle frames are paced, anything from main or still animating draws at full rate', () => {
