@@ -14,6 +14,15 @@
     return 'working';
   }
 
+  // Why the speech models failed, in plain words ('' while nothing failed). A download that never reached the
+  // network (offline, a proxy) says so; anything else shows its message.
+  function modelsProblem(status) {
+    const msg = [status.stt === 'error' && status.sttError, status.tts === 'error' && status.ttsError].find(Boolean) || '';
+    if (status.stt !== 'error' && status.tts !== 'error') return '';
+    if (!msg || /fetch|network|internet|ERR_|ENOTFOUND|ECONN|timed? ?out/i.test(msg)) return "I couldn't download them. Check your internet connection, then try again.";
+    return `They didn't load: ${msg}. Try again, or open the log from Settings.`;
+  }
+
   // True once rms has stayed at or above threshold for holdMs without dropping below.
   function createLevelGate(threshold = 0.02, holdMs = 300) {
     let since = null;
@@ -32,7 +41,7 @@
   // Recheck only helps when the Codex step failed or is signed out, never under a step that is fine or busy.
   const showRecheck = status => codexStep(status) === 'problem';
 
-  const api = { codexStep, modelsStep, createLevelGate, doneButton, showRecheck };
+  const api = { codexStep, modelsStep, modelsProblem, createLevelGate, doneButton, showRecheck };
   globalThis.OnboardingSteps = api;
   if (typeof module !== 'undefined') module.exports = api;
 })();

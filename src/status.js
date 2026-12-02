@@ -35,7 +35,7 @@ function hintFor(status, _settings) {
   if (c === 'starting') return 'Starting Codex…';
   if (c === 'restarting') return 'Reconnecting to Codex…';
   if (c === 'error') return 'Codex hit a problem. The log has details.';
-  if (status.stt === 'error' || status.tts === 'error') return 'My speech model failed. See the log.';
+  if (status.stt === 'error' || status.tts === 'error') return "My speech model didn't load. Retry in Setup.";
   if (status.stt !== 'ready') return `${HINTS.waking} ${status.sttPct || 0}%`;
   if (status.tts !== 'ready') return `${HINTS.waking} ${status.ttsPct || 0}%`;
   return '';

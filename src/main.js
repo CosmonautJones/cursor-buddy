@@ -261,16 +261,17 @@ let turnApp = { key: '', name: '' };
 let mode = 'idle', turnSeq = 0, currentScreens = [], clearPointTimer = null, modeHint = '', hintBlocked = false;
 function setMode(m, hint = '', blocked = false) { mode = m; modeHint = hint; hintBlocked = blocked && !!hint; pushState(); if (m === 'idle' && agentNews.length) setTimeout(flushAgentNews, 1500); }
 // What the overlay needs to pick the buddy's face: the turn's mode plus what Buddy is doing besides.
-function buddyState() {
+function buddyState(list) {
+  const board = boardCounts(list);
   return {
     mode, hint: modeHint, blocked: hintBlocked,
     acting: ['executing', 'settling', 'observing'].includes(act.state) || (act.state === 'awaiting' && act.action?.decision !== 'ask'),
     awaiting: act.state === 'awaiting' && act.action?.decision === 'ask',
     teaching: lesson.state !== 'off',
-    agents: boardCounts().running, board: boardCounts(),
+    agents: board.running, board,
   };
 }
-function pushState() { toOverlays('state', buddyState()); }
+function pushState(list) { toOverlays('state', buddyState(list)); }
 function caption(role, text, append = false, hold = 0) { if (text && overlaySettings(store.get()).captions) toOverlays('caption', { role, text, append, ...(hold && { hold }) }); }
 // What the overlays draw from the settings: Focus mode forces captions on (it has no voice).
 const overlaySettings = s => ({ captions: s.captions || s.mode === 'focus', alwaysShow: s.alwaysShow, access: s.access, mode: s.mode, badge: modeFor(s.mode).badge, motion: modeFor(s.mode).motion, buddyStyle: s.buddyStyle, boardVisible: modeFor(s.mode).boardVisible });
@@ -901,7 +902,18 @@ ipcMain.on('engine-ready', (_e, { name, device }) => {
   statusChanged(); maybeSelftest();
 });
 ipcMain.on('engine-voices', (_e, voices) => { status.voices = voices; statusChanged(); });
-ipcMain.on('engine-error', (_e, { name, message }) => { status[name] = 'error'; log(`${name} failed: ${message}`); statusChanged(); });
+ipcMain.on('engine-error', (_e, { name, message }) => { status[name] = 'error'; status[`${name}Error`] = String(message || ''); log(`${name} failed: ${message}`); statusChanged(); });
+// Setup's Try again for the speech models (a first download that failed, e.g. offline): reload the engine window,
+// which loads both models again (from the cache when they are already there). Only while one of them has failed.
+ipcMain.handle('engine:reload', () => {
+  if (!engine || engine.isDestroyed() || (status.stt !== 'error' && status.tts !== 'error')) return { ...status };
+  for (const n of ['stt', 'tts']) Object.assign(status, { [n]: 'loading', [`${n}Pct`]: 0, [`${n}Error`]: '' });
+  for (const k of Object.keys(progress)) delete progress[k];
+  log('engine: reloading the speech models');
+  engine.webContents.reload();
+  statusChanged();
+  return { ...status };
+});
 
 // ---------- computer use ----------
 // One action per answer, said and done as one gesture (SPEC §9.6): as its phrase starts the buddy glides to the
@@ -1629,9 +1641,8 @@ function reofferTask() {
 }
 
 // The board strip and the panel: running and queued now, done and failed since midnight.
-function boardCounts() {
+function boardCounts(list = agents ? agents.list() : []) {
   const c = { running: 0, queued: 0, done: 0, failed: 0, needs: 0 }, today = new Date().setHours(0, 0, 0, 0);
-  const list = agents ? agents.list() : [];
   for (const t of list) {
     if (t.status === 'running' || t.status === 'queued') c[t.status]++;
     else if (AGENT_WAITING.includes(t.status) && !list.some(x => x.parentId === t.id)) c.needs++; // blocked or needs you, not yet followed up
@@ -1678,9 +1689,11 @@ function onAgentUpdate(u) {
     if (u.status !== 'cancelled' || u.startedAt) agentHandoff(u);
     settleAgent(u);
   }
-  broadcast('agents', agents.list());
-  if (agents.list().filter(t => t.status === 'running').length !== trayRunning) refreshTray(); // the header counts them
-  pushState();
+  // One copy of the list per update (agents stream several a second): only the panel shows it.
+  const list = agents.list();
+  if (panel && !panel.isDestroyed()) panel.webContents.send('agents', list);
+  if (list.filter(t => t.status === 'running').length !== trayRunning) refreshTray(); // the header counts them
+  pushState(list);
   if (u.status === 'running' && mode === 'idle' && !listening && Date.now() - agentCaptionAt >= AGENT_CAPTION_MS) {
     agentCaptionAt = Date.now();
     caption('buddy', `agent: ${u.last}`);

@@ -127,15 +127,42 @@ Tests: `test/jsonfile.test.js`, `test/snapshot.test.js`, `test/agent-safety.test
 - `package.json` is at **0.8.0** and `publish.releaseType` is now `draft`, so even a local `npm run release` can't ship without pressing Publish.
 - **Not verified**: the Release workflow has not run yet (actionlint is clean; CI has run green), the installer build was not run (needs Windows), and no installed 0.8.0 has been tried. Only release so far: v0.7.0 (2026-11-06), unsigned.
 
+### 3.8 Performance and UX audit (branch `claude/project-thread-h1dj2w`, 2026-12-02)
+
+Measured on Linux in a cloud container (4 cores, no GPU: Xvfb with software rendering, Electron 45), the speech models unable to download (Hugging Face blocked) and Codex not installed, so onboarding was open. Medians of 5 launches (`scripts/perf-probe.mjs`) and 3 runs (`scripts/board-probe/`).
+
+| | Before | After |
+|---|---|---|
+| Startup, process start to engine / overlay / panel loaded | 416 / 398 / 387 ms | 380 / 386 / 368 ms |
+| Memory, all Electron processes (PSS) | 494 MB | 474 MB |
+| Idle CPU, 15 s after start (sum over processes) | 109% of one core | 9.8% |
+| Idle CPU with 50 saved tasks (20 blocked or needs-you) | 108% | 9.0% |
+| Main process per agent update, 50 tasks | 2.2 ms | 0.7 ms |
+| Panel renderer busy, 12 updates/s, panel shown | 13 to 14% | 7 to 8% |
+| Same, panel hidden | 3.8 to 4.5% | 0.4 to 0.6% |
+| A board message after the next agent update | gone | kept |
+
+What changed and why:
+- **Idle redraws** (`src/overlay/overlay.js` `frameWanted`, `active()` in `marks.js` and `tracer.js`): the overlay redrew its full-screen transparent canvas every frame forever; almost all of the idle cost was the GPU process compositing it. Now anything from main or still animating draws at full rate for a second; after that an idle visible buddy redraws at 15 fps (enough for the breath) and a hidden one stops after one clear frame. Running agents, marks, user ink, the action ghost, flights, captions and teaching keep full rate. The idle CPU numbers are exaggerated by software rendering; on a Windows GPU the saving is real but smaller and has not been measured.
+- **Task list traffic** (`onAgentUpdate`, `buddyState`, `boardCounts` in `src/main.js`): one `agents.list()` per update instead of three, sent only to the panel (the engine and overlays never used it).
+- **Board rendering** (`src/panel/panel.js`, `PanelView.boardList` in `view.js`): at most one render per frame, none while the panel is hidden (it catches up on `visibilitychange`), the 1 s elapsed-time tick only while shown, and more than 12 ended tasks fold behind *Show older*.
+- **UX fixes found driving the panel** (Playwright on the real app, screenshots in `docs/img/audit-2026-12-02/`): board action messages went into the counts line and were wiped by the next update (now `#board-note`); old attempts offered Send back, Retry and Follow up, which could fork a second chain (now only the newest attempt, the rest say "Continued in attempt N", and a followed-up blocked or needs-you attempt sinks with the ended tasks); the status line cut off "followed up (attempt 2)" and the provider (now wraps between parts); needs-you tasks say *Answer* / *Send answer*; the whole Claude Code note turned red when only its first sentence was the problem (`providerProblem`); a speech-model download failure in Setup said only "Failed" with no way forward (now a plain reason and *Try again*, `engine:reload` in main, which reloads only after a failure).
+- **Measurement**: main logs `startup: ready …, engine …, overlay …, panel … ms` once (BUDDY_PERF=1 adds memory and CPU every 10 s), read by `scripts/perf-probe.mjs`.
+
+No security default, permission check or approval path changed. Tests: `test/perf-ux.test.js` (new); `node --test` on Linux: **550 tests, 549 pass, 1 skipped** (the skip is pre-existing).
+
+Not verified: anything on Windows (real GPU, mica, multi-monitor overlays, the tray), the speech models actually loading (and their memory), a real agent run, and how 15 fps idle breathing looks on a real display. Startup is already well under half a second here and was not a target.
+
 ## 4. Next steps, in order
 
-1. **Try the merged build in the Electron app on Windows**: new-install default (Ask once per task), the access help text, adding/switching/removing agent folders, a task that ends blocked or needs-you, Follow up with a note, Retry after removing its folder (should be refused), and a doubtful result being announced as *Needs a check* and sent back.
-2. **Try §3.6 on Windows**: remove a folder while a task runs and while one is queued; run two tasks in one non-git folder (they should take turns); Undo after an agent edits, deletes and creates files, with one file edited by hand afterwards; a folder over 5,000 files ending blocked, then Run without undo; a hand-corrupted `settings.json`.
-3. **Release 0.8.0** now that PRs #5 to #8 are merged: follow `docs/RELEASING.md` (draft release, install it on Windows, then Publish). Travis sets up the `release` environment, `RELEASES_TOKEN` and, if available, a signing certificate first.
-4. **Earlier conflict warnings**: when parallel tasks share a work folder, compare changed-file lists as they arrive and warn on overlap before merge.
-5. **Deeper review automatically for risky tasks**: "review the changes" now judges the diff against the goal on request; consider running it automatically when `reviewTask` says `check` on a large diff, keeping the pattern check as the always-on floor.
-6. **Claude Code on Windows** (built, see §3.4 and §5): run one task with `agentProvider: claude` and check the flags are accepted by the installed CLI, a write outside the folder (also through a junction) is refused, and the card, review and merge work. Optionally let Buddy's check say "Claude Code can't run tests" instead of only "never ran any".
-7. **Local model with a real server** (built, see §3.4): install Ollama (0.13 or newer, for `/v1/responses`) or LM Studio, pull a tool-calling model with at least a 32 K context (for example a Qwen coder model), pick *Local model*, press Check, and run one small task on Windows. Record which models finish the task, whether Codex's large system prompt fits, and how long a turn takes; if `/v1/responses` tool calls fail for a server, say so in the panel note rather than adding a second agent loop.
+1. **Check §3.8 on Windows**: idle CPU and GPU in Task Manager with Buddy idle (compare with 0.8.0), that the buddy still follows the cursor smoothly and breathes, that a hidden buddy (Always show off) reappears at once on a turn, and the Tasks tab with many tasks. `node scripts/perf-probe.mjs` prints the startup line and Electron's own memory and CPU there.
+2. **Try the merged build in the Electron app on Windows**: new-install default (Ask once per task), the access help text, adding/switching/removing agent folders, a task that ends blocked or needs-you, Follow up with a note, Retry after removing its folder (should be refused), and a doubtful result being announced as *Needs a check* and sent back.
+3. **Try §3.6 on Windows**: remove a folder while a task runs and while one is queued; run two tasks in one non-git folder (they should take turns); Undo after an agent edits, deletes and creates files, with one file edited by hand afterwards; a folder over 5,000 files ending blocked, then Run without undo; a hand-corrupted `settings.json`.
+4. **Release 0.8.0** now that PRs #5 to #8 are merged: follow `docs/RELEASING.md` (draft release, install it on Windows, then Publish). Travis sets up the `release` environment, `RELEASES_TOKEN` and, if available, a signing certificate first.
+5. **Earlier conflict warnings**: when parallel tasks share a work folder, compare changed-file lists as they arrive and warn on overlap before merge.
+6. **Deeper review automatically for risky tasks**: "review the changes" now judges the diff against the goal on request; consider running it automatically when `reviewTask` says `check` on a large diff, keeping the pattern check as the always-on floor.
+7. **Claude Code on Windows** (built, see §3.4 and §5): run one task with `agentProvider: claude` and check the flags are accepted by the installed CLI, a write outside the folder (also through a junction) is refused, and the card, review and merge work. Optionally let Buddy's check say "Claude Code can't run tests" instead of only "never ran any".
+8. **Local model with a real server** (built, see §3.4): install Ollama (0.13 or newer, for `/v1/responses`) or LM Studio, pull a tool-calling model with at least a 32 K context (for example a Qwen coder model), pick *Local model*, press Check, and run one small task on Windows. Record which models finish the task, whether Codex's large system prompt fits, and how long a turn takes; if `/v1/responses` tool calls fail for a server, say so in the panel note rather than adding a second agent loop.
 
 ## 5. Claude Code CLI: the second provider (built 2026-12-01)
 

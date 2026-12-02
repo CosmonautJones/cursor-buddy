@@ -33,7 +33,7 @@ function problemLine() {
   if (c === 'not-installed') return 'Codex isn’t installed. Open Setup.';
   if (c === 'signed-out') return 'Sign in to ChatGPT in Setup.';
   if (c === 'error') return 'Codex hit an error. See the log.';
-  if (status.stt === 'error' || status.tts === 'error') return 'A speech model failed. See the log.';
+  if (status.stt === 'error' || status.tts === 'error') return 'A speech model didn’t load. Try again in Setup.';
   if (c !== 'ready') return c === 'restarting' ? 'Reconnecting to Codex…' : 'Starting Codex…';
   if (status.stt !== 'ready') return `Warming up ears${status.sttPct ? ` ${status.sttPct}%` : '…'}`;
   if (status.tts !== 'ready') return `Warming up voice${status.ttsPct ? ` ${status.ttsPct}%` : '…'}`;
@@ -165,12 +165,22 @@ function renderHistory(items) {
 // status, elapsed, tier · model), the last line and plain actions; View summary expands the summary and files.
 const elapsed = t => { const s = Math.max(0, Math.round(((t.endedAt || Date.now()) - (t.startedAt || Date.now())) / 1000)); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`; };
 const folderName = f => String(f || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop();
-// Blocked and needs-you tasks wait on the user, so they sit right under the running ones.
-const ORDER = { running: 0, 'needs-you': 1, blocked: 1, queued: 2, done: 3, failed: 3, cancelled: 3 };
+// Order and folding: PanelView.boardList (blocked and needs-you tasks wait on the user, so they sit under the running ones).
 const STATUS_WORD = { running: 'Running', queued: 'Queued', done: 'Done', failed: 'Failed', blocked: 'Blocked', 'needs-you': 'Needs you', cancelled: 'Cancelled' };
 // Buddy's own review of a finished task (src/agent-review.js): shown beside the status, never hidden in a fold.
 const REVIEW_WORD = { check: 'Needs a check', incomplete: 'Not finished' };
 const expanded = new Set();
+// What the user's last board action did ("Follow-up offered…", a refusal): its own line under the header, so the
+// next agent update (several a second while agents run) can't wipe it. Clears itself after a while.
+let boardNoteTimer = null;
+function boardNote(text) {
+  clearTimeout(boardNoteTimer);
+  $('board-note').textContent = text || ''; $('board-note').hidden = !text;
+  if (text) boardNoteTimer = setTimeout(() => boardNote(''), 12_000);
+}
+// Ended tasks shown before "Show older": a long history stays one click away instead of a very long scroll.
+const BOARD_ENDED = 12;
+let boardLimit = BOARD_ENDED;
 // Follow-up drafts by task id. While one has focus the board doesn't re-render, so typing is never lost.
 const followDrafts = new Map();
 let followRenderDue = false;
@@ -187,7 +197,7 @@ function taskItem(t) {
   const lineage = [t.attempt > 1 ? `attempt ${t.attempt}` : '', next ? `followed up (attempt ${next})` : ''].filter(Boolean).join(', ');
   const doubt = ended && t.review && t.review.verdict !== 'ok' ? REVIEW_WORD[t.review.verdict] : '';
   const words = [STATUS_WORD[t.status] || t.status, doubt, t.startedAt ? elapsed(t) : '', folderName(t.folder), t.filesChanged ? `${t.filesChanged} file${t.filesChanged === 1 ? '' : 's'}` : '', decided, lineage].filter(Boolean);
-  meta.append(el('span', 'dot'), el('span', '', words.join(' · ')));
+  meta.append(el('span', 'dot'), el('span', '', words.map(w => w.replace(/ /g, '\u00a0')).join(' · '))); // wraps between parts, never inside "1m 20s"
   // Which provider ran it, always shown: ChatGPT or Claude Code, then the tier and model.
   const who = PanelView.providerName(t.backend || 'codex');
   const brainTag = [who, t.model ? `${t.tier || 'standard'} · ${PanelView.modelName(t.model)}` : t.tier && t.tier !== 'standard' ? t.tier : ''].filter(Boolean).join(' · ');
@@ -221,20 +231,23 @@ function taskItem(t) {
   if (ended && t.worktree && !t.resolved) {
     const decide = (label, channel) => taskButton(label, async () => {
       const r = await buddy.invoke(channel, t.id).catch(err => ({ error: err.message }));
-      $('board-sum').textContent = r?.error || r?.said || '';
+      boardNote(r?.error || r?.said || '');
     });
     acts.prepend(decide('Merge', 'agents:merge'), decide('Discard', 'agents:discard'));
   }
   // Ran in the folder itself (no git): Keep drops the undo copy, Undo puts back what the agent changed.
-  const said = async (channel, arg) => { const r = await buddy.invoke(channel, arg).catch(err => ({ error: err.message })); $('board-sum').textContent = r?.error || r?.said || ''; };
+  const said = async (channel, arg) => { const r = await buddy.invoke(channel, arg).catch(err => ({ error: err.message })); boardNote(r?.error || r?.said || ''); };
   if (undoable) acts.prepend(taskButton('Keep', () => said('agents:keep', t.id)), taskButton('Undo', () => said('agents:undo', t.id)));
-  if (t.status === 'blocked' && t.snapshot?.skipped) acts.prepend(taskButton('Run without undo', async () => { const r = await buddy.invoke('agents:run-without-undo', t.id).catch(err => ({ error: err.message })); $('board-sum').textContent = r?.error || 'Offered without undo: Buddy asks before it starts'; }));
+  if (t.status === 'blocked' && t.snapshot?.skipped) acts.prepend(taskButton('Run without undo', async () => { const r = await buddy.invoke('agents:run-without-undo', t.id).catch(err => ({ error: err.message })); boardNote(r?.error || 'Offered without undo: Buddy asks before it starts'); }));
   if (ended) {
     acts.append(taskButton(open ? 'Hide summary' : 'View summary', () => { open ? expanded.delete(t.id) : expanded.add(t.id); renderTasks(); }));
-    if (['done', 'failed'].includes(t.status) && t.review && t.review.verdict !== 'ok' && t.resolved !== 'continued') acts.prepend(taskButton('Send back', async () => { const r = await buddy.invoke('agents:followup', t.id).catch(err => ({ error: err.message })); $('board-sum').textContent = r?.error || 'Follow-up offered: press Enter to start'; }));
-    if (t.resolved !== 'continued') { // unmerged work continues in the same worktree; a continued task's newer attempt has it
-      acts.append(taskButton(t.status === 'done' ? 'Run again' : 'Retry', async () => { const r = await buddy.invoke('agents:retry', t.id).catch(err => ({ error: err.message })); $('board-sum').textContent = r?.error || 'Offered again: press Enter to start'; }));
-      acts.append(taskButton(followDrafts.has(t.id) ? 'Close follow-up' : 'Follow up', () => { followDrafts.has(t.id) ? followDrafts.delete(t.id) : followDrafts.set(t.id, { note: '', network: false, provider: t.backend || 'codex' }); renderTasks(); }));
+    // An attempt that was already followed up: Send back, Retry and Follow up live on its newest attempt only, so a
+    // second branch of attempts can't start from an old one by mistake.
+    if (next) acts.append(el('span', 't-caption muted superseded', `Continued in attempt ${next}`));
+    else if (['done', 'failed'].includes(t.status) && t.review && t.review.verdict !== 'ok' && t.resolved !== 'continued') acts.prepend(taskButton('Send back', async () => { const r = await buddy.invoke('agents:followup', t.id).catch(err => ({ error: err.message })); boardNote(r?.error || 'Follow-up offered: press Enter to start'); }));
+    if (!next && t.resolved !== 'continued') { // unmerged work continues in the same worktree; a continued task's newer attempt has it
+      acts.append(taskButton(t.status === 'done' ? 'Run again' : 'Retry', async () => { const r = await buddy.invoke('agents:retry', t.id).catch(err => ({ error: err.message })); boardNote(r?.error || 'Offered again: press Enter to start'); }));
+      acts.append(taskButton(followDrafts.has(t.id) ? 'Close' : t.status === 'needs-you' ? 'Answer' : 'Follow up', () => { followDrafts.has(t.id) ? followDrafts.delete(t.id) : followDrafts.set(t.id, { note: '', network: false, provider: t.backend || 'codex' }); renderTasks(); }));
     }
   }
   card.append(acts);
@@ -262,31 +275,42 @@ function followUpForm(t) {
     label.append(box, document.createTextNode(' Allow internet for this attempt (Buddy will ask first)'));
     form.append(label);
   }
-  const send = taskButton('Start follow-up', async () => {
-    if (!draft.note.trim()) { $('board-sum').textContent = 'Write what the follow-up should do, or use Retry.'; return; }
+  const send = taskButton(t.status === 'needs-you' ? 'Send answer' : 'Start follow-up', async () => {
+    if (!draft.note.trim()) { boardNote(t.status === 'needs-you' ? 'Write your answer first.' : 'Write what the follow-up should do, or use Retry.'); return; }
     const r = await buddy.invoke('agents:follow-up', { id: t.id, note: draft.note, network: !!draft.network, provider: draft.provider || t.backend || 'codex' }).catch(err => ({ error: err.message }));
     if (!r?.error) followDrafts.delete(t.id);
-    $('board-sum').textContent = r?.error || 'Follow-up offered: press Enter to start';
+    boardNote(r?.error || 'Follow-up offered: press Enter to start');
     renderTasks();
   });
   form.append(send);
   return form;
 }
+// Agents send an update per event (several a second each): the board redraws at most once a frame, and not at all
+// while the panel is hidden (most of the time); it catches up when the panel shows.
+let tasksFrame = 0;
+function scheduleTasks() {
+  if (tasksFrame) return;
+  if (document.hidden) { tasksFrame = -1; return; }
+  tasksFrame = requestAnimationFrame(() => { tasksFrame = 0; renderTasks(); });
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && tasksFrame === -1) { tasksFrame = 0; scheduleTasks(); } });
 function renderTasks() {
   if (document.activeElement?.closest?.('.followup')) { followRenderDue = true; return; } // typing a follow-up
-  const list = tasks.slice().reverse().sort((a, b) => (ORDER[a.status] ?? 3) - (ORDER[b.status] ?? 3));
+  const { shown: list, older } = PanelView.boardList(tasks, boardLimit, t => expanded.has(t.id) || followDrafts.has(t.id));
   $('board-sum').textContent = ['running', 'needs-you', 'blocked', 'queued', 'done', 'failed', 'cancelled'].map(s => [s, tasks.filter(t => t.status === s).length]).filter(([, n]) => n).map(([s, n]) => `${n} ${s.replace('-', ' ')}`).join(' · ');
   if (!list.length) {
     const empty = el('div', 'empty');
     empty.append(el('div', 'mascot', '(•‿•)⚙'), el('div', '', 'Ask Buddy for code, file or script work in your folder.'));
     return $('agent-tasks').replaceChildren(empty);
   }
-  $('agent-tasks').replaceChildren(...list.map(taskItem));
+  const cards = list.map(taskItem);
+  if (older) cards.push(taskButton(`Show older (${older})`, () => { boardLimit += 20; renderTasks(); }));
+  $('agent-tasks').replaceChildren(...cards);
 }
 // For main's snapshots: a sample board, and a task shown expanded.
 window.setTasks = list => { tasks = list; renderTasks(); };
 window.expandTask = id => { expanded.add(id); renderTasks(); };
-setInterval(() => { if (tasks.some(t => t.status === 'running')) renderTasks(); }, 1000);
+setInterval(() => { if (!document.hidden && tasks.some(t => t.status === 'running')) scheduleTasks(); }, 1000); // elapsed times
 
 // Upcoming reminders and timers, soonest first, each with Cancel.
 const whenText = at => { const d = new Date(at), today = new Date().toDateString() === d.toDateString(); return `${today ? '' : `${d.toLocaleDateString(undefined, { weekday: 'short' })} `}${d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`; };
@@ -554,8 +578,9 @@ function renderProvider() {
   for (const row of document.querySelectorAll('[data-local]')) row.hidden = p !== 'local';
   if (document.activeElement !== $('localModelUrl')) $('localModelUrl').value = settings.localModelUrl || '';
   if (document.activeElement !== $('localModel')) $('localModel').value = settings.localModel || '';
-  $('agent-provider-note').textContent = PanelView.providerHelp(p, p === 'local' ? localCheck : claudeCheck, settings);
-  $('agent-provider-note').classList.toggle('bad', (p === 'claude' && claudeCheck?.found === false) || (p === 'local' && localCheck?.ok === false));
+  // Only the problem (not installed, server didn't answer) is red; the explanation after it stays plain.
+  const check = p === 'local' ? localCheck : claudeCheck, help = PanelView.providerHelp(p, check, settings), problem = PanelView.providerProblem(p, check);
+  $('agent-provider-note').replaceChildren(...(problem && help.startsWith(problem) ? [el('span', 'bad', problem), document.createTextNode(help.slice(problem.length))] : [document.createTextNode(help)]));
   if (p === 'claude' && !claudeCheck) buddy.invoke('claude:check').then(r => { claudeCheck = r || { found: false }; renderProvider(); }).catch(() => {});
 }
 $('agentProvider').onchange = e => { claudeCheck = null; localCheck = null; save({ agentProvider: e.target.value }); };
@@ -609,7 +634,7 @@ $('quit').onclick = () => buddy.invoke('app:quit');
 buddy.on('status', s => { status = s; renderStatus(); });
 buddy.on('settings', s => { settings = s; renderSettings(); });
 buddy.on('history', renderHistory);
-buddy.on('agents', list => { tasks = list; renderTasks(); });
+buddy.on('agents', list => { tasks = list; scheduleTasks(); });
 buddy.on('lesson', renderLesson);
 buddy.on('reminders', renderReminders);
 buddy.on('learned', list => { if (!$('tab-learned').hidden || learnedRows.length) renderLearned(list); });

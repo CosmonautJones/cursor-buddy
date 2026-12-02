@@ -3,6 +3,30 @@
 Release notes for Cursor Buddy. The release workflow copies the section for the version being built into the
 GitHub release, so keep one `## [x.y.z] - YYYY-MM-DD` heading per version (`Unreleased` until it ships).
 
+## [Unreleased]
+
+### Performance
+- The overlay stops redrawing 60 times a second when nothing is happening: idle, the buddy breathes at 15 fps,
+  and a hidden buddy with nothing on screen doesn't draw at all. Anything that moves (the cursor, a turn, marks,
+  running agents) still draws at full rate. Idle CPU in the Linux probe fell from about 109% to about 9% of one core.
+- The task list is built once per agent update and sent only to the panel, which redraws at most once a frame and
+  not at all while it is hidden. Main-process work per update fell from about 2.2 ms to 0.7 ms with 50 saved tasks.
+- `buddy.log` records startup timings, and `scripts/perf-probe.mjs` and `scripts/board-probe/` measure startup,
+  idle cost and the task board under load.
+
+### Task board
+- A message from a board action ("Follow-up offered…", a refusal) has its own line and no longer disappears
+  with the next agent update.
+- Only an attempt's newest try offers Send back, Retry and Follow up; older attempts say "Continued in attempt N",
+  and a blocked or needs-you attempt that was followed up moves down with the finished tasks.
+- More than 12 finished tasks fold behind **Show older**; tasks still waiting for a merge, undo or answer stay.
+- Needs-you tasks offer **Answer** / **Send answer**, and the status line wraps instead of cutting off the attempt
+  or the provider.
+
+### Setup
+- When the speech models fail to download, Setup says why in plain words and offers **Try again**.
+- Only the problem in the Claude Code and local model notes is red; the explanation after it is plain text.
+
 ## [0.8.0] - 2026-12-02
 
 ### Access and permissions

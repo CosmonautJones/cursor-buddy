@@ -36,6 +36,7 @@
   addEventListener('contextmenu', e => e.preventDefault());
 
   window.buddyTracer = {
+    active: () => on || strokes.length > 0, // overlay.js keeps drawing at full rate while this is true
     draw(g, now) {
       if (!strokes.length) return;
       const a = fadeAt ? 1 - Math.max(0, Math.min(1, (now - fadeAt) / 350)) : 1;

@@ -878,6 +878,7 @@
   window.buddyInk = {
     init(ctx, helpers) { g = ctx; ({ pill, reserve, forget, labelRects, calm, plate, drawParts, shown, demo } = helpers); buddyBox = helpers.box; },
     stepFor: id => steps.get(id),
+    active: () => marks.length > 0, // overlay.js keeps drawing at full rate while marks are up
     obstacles: () => marks.filter(m => m.kind !== 'spotlight').flatMap(markBoxes), // a spotlight frames the marks: labels may sit inside it
     grid: () => space,
     draw,
