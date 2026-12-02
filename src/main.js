@@ -52,6 +52,22 @@ function log(msg) {
   try { fs.appendFileSync(logFile, line + '\n'); } catch {}
 }
 
+// Startup timings, in ms since the process started: one log line once the engine, the overlays and the panel have
+// each loaded, so a slow start shows in buddy.log (scripts/perf-probe.mjs reads it). BUDDY_PERF=1 also logs
+// Electron's memory and CPU every 10 s.
+const startupAt = {}, STARTUP_PARTS = ['ready', 'started', 'engine', 'overlay', 'panel'];
+function startupMark(name) {
+  if (startupAt[name] != null) return;
+  startupAt[name] = Math.round(process.uptime() * 1000);
+  const parts = STARTUP_PARTS.filter(k => startupAt[k] != null);
+  if (parts.length === STARTUP_PARTS.length || (SELFTEST || SNAPSHOT) && name === 'panel') log(`startup: ${parts.map(k => `${k} ${startupAt[k]} ms`).join(', ')}`);
+}
+function logMetrics() {
+  const m = app.getAppMetrics();
+  const mb = Math.round(m.reduce((n, p) => n + (p.memory?.workingSetSize || 0), 0) / 1024), cpu = m.reduce((n, p) => n + (p.cpu?.percentCPUUsage || 0), 0);
+  log(`perf: ${m.length} processes, ${mb} MB working set, ${cpu.toFixed(1)}% CPU`);
+}
+
 // A second instance quits before booting anything; the first one hears about it.
 const primary = SELFTEST || SNAPSHOT || app.requestSingleInstanceLock();
 if (!primary) app.quit();
@@ -89,6 +105,7 @@ function createEngine() {
     show: false, width: 400, height: 300,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), backgroundThrottling: false },
   });
+  engine.webContents.once('did-finish-load', () => startupMark('engine'));
   engine.loadURL('app://buddy/src/engine/engine.html');
   logConsole(engine, 'engine');
 }
@@ -108,7 +125,7 @@ function createOverlays() {
     win.setContentProtection(true); // keep the buddy out of its own screenshots
     win.loadURL('app://buddy/src/overlay/overlay.html');
     logConsole(win, 'overlay');
-    win.webContents.on('did-finish-load', () => { win.webContents.send('settings', overlaySettings(store.get())); win.webContents.send('state', buddyState()); win.webContents.send('lesson', lessonInfo()); });
+    win.webContents.on('did-finish-load', () => { startupMark('overlay'); win.webContents.send('settings', overlaySettings(store.get())); win.webContents.send('state', buddyState()); win.webContents.send('lesson', lessonInfo()); });
     win.once('ready-to-show', () => { win.setBounds(display.bounds); win.showInactive(); });
     overlays.set(display.id, { win, display });
   }
@@ -158,7 +175,7 @@ function createPanel() {
   });
   log(`panel material: ${MATERIAL} (${os.release()})`);
   sendMaterial(panel);
-  panelLoaded = new Promise(r => panel.webContents.once('did-finish-load', r));
+  panelLoaded = new Promise(r => panel.webContents.once('did-finish-load', r)).then(() => startupMark('panel'));
   panel.loadURL('app://buddy/src/panel/panel.html');
   logConsole(panel, 'panel');
   panel.on('blur', () => { if (!SNAPSHOT && !pickingFolder) { panel.hide(); panelHiddenAt = Date.now(); } });
@@ -2483,6 +2500,8 @@ async function maybeSnapshot(force) {
 
 // ---------- boot ----------
 if (primary) app.whenReady().then(async () => {
+  startupMark('ready');
+  if (process.env.BUDDY_PERF) setInterval(logMetrics, 10_000);
   store = createStore(app.getPath('userData'), { log });
   history = createHistory(snapshotHistoryDir() || app.getPath('userData'), Infinity, { log });
   const settings = store.get();
@@ -2547,6 +2566,7 @@ if (primary) app.whenReady().then(async () => {
     for (const ev of ['lock-screen', 'unlock-screen', 'resume']) powerMonitor.on(ev, () => { if (ptt.listening) { cancelled = true; endListening(); } ptt.reset(); setInk(false); abortAct(ev); });
   }
   log('Cursor Buddy started');
+  startupMark('started');
 });
 
 app.on('window-all-closed', e => e.preventDefault());
