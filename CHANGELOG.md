@@ -3,7 +3,7 @@
 Release notes for Cursor Buddy. The release workflow copies the section for the version being built into the
 GitHub release, so keep one `## [x.y.z] - YYYY-MM-DD` heading per version (`Unreleased` until it ships).
 
-## [0.8.0] - Unreleased
+## [0.8.0] - 2026-12-02
 
 ### Access and permissions
 - New installs start at **Ask once per task** instead of Autopilot. A level you already chose is kept.
@@ -21,7 +21,20 @@ GitHub release, so keep one `## [x.y.z] - YYYY-MM-DD` heading per version (`Unre
   files). A result that claims more than it shows reads *Needs a check* or *Not finished* instead of success,
   and **Send back** asks the agent for the missing evidence.
 
+- Send back, Follow up and Retry continue an unmerged agent branch instead of asking you to merge or discard it first.
+- Buddy's review reads results more accurately: it no longer treats descriptions or negations as admissions,
+  recognises test runs by their program and keeps their counts, and flags runs that selected zero tests or hid failures.
+
+### Providers
+- **Claude Code** (optional): agent tasks can run on your own Claude Code sign-in, with file tools only. ChatGPT stays the default.
+- **Local open models** (optional): agent tasks can use a model server on this PC (Ollama, LM Studio) in the same sandbox,
+  with the same folder, network and approval rules.
+
 ### Reliability
+- Removing an agent folder stops and cancels its tasks; a queued task never starts in a folder you took away.
+- In folders that aren't git repositories, tasks take turns, and Buddy keeps a copy first so **Undo** can put back what the
+  agent changed.
+- Settings, history, tasks, reminders and lessons save crash-safely with a backup; a damaged file falls back to the last good copy.
 - Merging an agent's worktree never commits the `node_modules` link into your repository, and the link no
   longer counts as one of the agent's changes.
 
