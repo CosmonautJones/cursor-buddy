@@ -40,6 +40,9 @@ rem ---- (c) Codex CLI ----
 set "CODEX="
 where codex >nul 2>nul && set "CODEX=codex"
 if not defined CODEX if exist "%APPDATA%\npm\codex.cmd" set "CODEX=%APPDATA%\npm\codex.cmd"
+if not defined CODEX if exist "%LOCALAPPDATA%\cursor-buddy\codex\current.json" (
+  for /f "usebackq delims=" %%p in (`node -e "const c=require('./src/codex-setup');console.log(c.localCodex()||'')"`) do if exist "%%p" set "CODEX=%%p"
+)
 if defined CODEX (echo PASS codex: Codex CLI found) else if "%CHECK%"=="1" (
   echo FAIL codex: Codex CLI not found, run npm i -g @openai/codex
   set "FAILED=1"
@@ -72,7 +75,7 @@ if "%CHECK%"=="1" exit /b %FAILED%
 rem ---- (e) Launch detached so this console can close ----
 if not exist "node_modules\electron\dist\electron.exe" (echo Electron is missing, run npm install and try again. & pause & exit /b 1)
 start "" "node_modules\electron\dist\electron.exe" .
-echo Buddy is starting, look for the blue triangle by your cursor and the tray icon.
+echo Buddy is starting — look for Buddy by your cursor (hold Ctrl+Alt to talk) and the tray icon.
 exit /b 0
 
 :nonode

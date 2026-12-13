@@ -18,8 +18,10 @@ const DEFAULTS = {
   thinkModel: '', thinkDeeper: true, agentQuickModel: '', agentStandardModel: '', agentDeepModel: '',
   sounds: true, // soft earcons (SPEC §9.6); off in Focus mode
   learning: true, learnShots: true, // Buddy learns you (SPEC §11): capture and injection; self-check screenshots
+  micKeep: 'always', // 'always' | '15m' | '2m'
 };
 const HOTKEYS = ['ctrl-alt', 'right-alt', 'ctrl-space'];
+const MIC_KEEP = ['always', '15m', '2m'];
 const PROVIDERS = ['codex', 'claude', 'local']; // src/agents.js BACKENDS
 const ACCESS = ['look', 'ask', 'plan', 'auto'], MODES = ['buddy', 'learner', 'dev', 'focus'], STYLES = ['cursor', 'ascii'];
 const BOOLS = ['fast', 'captions', 'alwaysShow', 'launchAtLogin', 'onboardingDone', 'agentNetwork', 'vaultMemory', 'thinkDeeper', 'sounds', 'learning', 'learnShots', 'localModelAllowLan'];
@@ -67,6 +69,8 @@ function normalize(obj) {
   out.localModel = typeof out.localModel === 'string' ? out.localModel.trim().slice(0, 120) : '';
   if (!MODES.includes(out.mode)) out.mode = DEFAULTS.mode;
   if (!STYLES.includes(out.buddyStyle)) out.buddyStyle = DEFAULTS.buddyStyle;
+  if (!('micKeep' in src) && src.micReady === false) out.micKeep = '2m';
+  if (!MIC_KEEP.includes(out.micKeep)) out.micKeep = DEFAULTS.micKeep;
   return out;
 }
 

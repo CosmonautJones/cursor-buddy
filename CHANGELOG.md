@@ -3,7 +3,17 @@
 Release notes for Cursor Buddy. The release workflow copies the section for the version being built into the
 GitHub release, so keep one `## [x.y.z] - YYYY-MM-DD` heading per version (`Unreleased` until it ships).
 
-## [0.8.0] - 2026-12-02
+## [0.8.0] - 2026-12-11
+
+### Open-source launch and one-line install
+- Cursor Buddy is now open-source under the MIT license at `CosmonautJones/cursor-buddy`.
+- Added `install.ps1` for one-line Windows installation (`irm https://raw.githubusercontent.com/CosmonautJones/cursor-buddy/main/install.ps1 | iex`) with SHA-512 checksum verification against `latest.yml`.
+- Expanded Codex CLI discovery to support Windows ARM64, hoisted npm/pnpm installs, and standalone downloads in `Start-Buddy.cmd`.
+
+### Overlay and microphone hardening
+- **Keep mic open** (`Always` by default, `15 min` or `2 min`) with a 300 ms pre-roll so words spoken right as you press the hotkey are never clipped, plus a `"Mic waking up…"` cue on cold devices.
+- Overlays periodically re-assert `alwaysOnTop` and raise on every hotkey press so Windows never strands Buddy behind ordinary windows.
+- Added Content-Security-Policy headers across UI windows, renderer crash revival, `buddy.log` rotation at 5 MB, and stream listener cleanup during Codex downloads.
 
 ### Access and permissions
 - New installs start at **Ask once per task** instead of Autopilot. A level you already chose is kept.

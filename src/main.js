@@ -52,10 +52,25 @@ function log(msg) {
   try { fs.appendFileSync(logFile, line + '\n'); } catch {}
 }
 
+// A bug in one handler must not take Buddy down, or leave it holding the mouse, Enter or Esc: log it and let go.
+process.on('uncaughtException', err => {
+  log(`uncaught exception: ${err?.stack || err}`);
+  try { setInk(false); abortAct('error'); } catch {}
+});
+process.on('unhandledRejection', err => log(`unhandled rejection: ${err?.stack || err}`));
+
 // A second instance quits before booting anything; the first one hears about it.
 const primary = SELFTEST || SNAPSHOT || app.requestSingleInstanceLock();
 if (!primary) app.quit();
 else {
+  // buddy.log starts over past 5 MB; the one before it is kept as buddy.log.1.
+  try { if (fs.statSync(logFile).size > 5 * 1024 * 1024) fs.renameSync(logFile, `${logFile}.1`); } catch {}
+  // Every window shows Buddy's own pages only: no navigating away, no new windows, no webviews.
+  app.on('web-contents-created', (_e, wc) => {
+    wc.on('will-navigate', (e, url) => { if (!url.startsWith('app://buddy/')) { e.preventDefault(); log('navigation blocked'); } });
+    wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+    wc.on('will-attach-webview', e => e.preventDefault());
+  });
   protocol.registerSchemesAsPrivileged([{ scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
   app.commandLine.appendSwitch('enable-unsafe-webgpu');
   app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
@@ -79,9 +94,18 @@ function buildVersion() {
 const status = { version: buildVersion(), codex: 'starting', codexDetail: '', stt: 'loading', tts: 'loading', sttPct: 0, ttsPct: 0, device: '', models: [], voices: [], usage: '', vault: '' };
 
 // ---------- windows ----------
-function logConsole(win, name) {
+// revive: brings a window whose renderer died back (at most 3 times a minute, so a crash loop ends).
+const revivals = {};
+function logConsole(win, name, revive) {
   win.webContents.on('console-message', e => { if (e.level === 'error' && !/onnxruntime/.test(e.message)) log(`[${name} console] ${e.message}`); });
-  win.webContents.on('render-process-gone', (_e, d) => log(`[${name}] renderer gone: ${d.reason}`));
+  win.webContents.on('render-process-gone', (_e, d) => {
+    log(`[${name}] renderer gone: ${d.reason}`);
+    if (quitting || d.reason === 'clean-exit') return;
+    const now = Date.now(), recent = (revivals[name] || []).filter(t => now - t < 60_000);
+    revivals[name] = [...recent, now];
+    if (recent.length >= 3) return log(`[${name}] died ${recent.length + 1} times in a minute, not restarting it`);
+    setTimeout(() => { if (!quitting) { log(`[${name}] restarting`); revive(); } }, 500);
+  });
 }
 
 function createEngine() {
@@ -90,7 +114,15 @@ function createEngine() {
     webPreferences: { preload: path.join(__dirname, 'preload.js'), backgroundThrottling: false },
   });
   engine.loadURL('app://buddy/src/engine/engine.html');
-  logConsole(engine, 'engine');
+  logConsole(engine, 'engine', reviveEngine);
+}
+// The speech models load again; until then the hotkey says so instead of listening into nothing.
+function reviveEngine() {
+  if (engine && !engine.isDestroyed()) engine.destroy();
+  engineHello = false; status.stt = 'loading'; status.tts = 'loading';
+  if (listening) { cancelled = true; endListening(); }
+  statusChanged();
+  createEngine();
 }
 
 function createOverlays() {
@@ -107,12 +139,18 @@ function createOverlays() {
     win.setIgnoreMouseEvents(true);
     win.setContentProtection(true); // keep the buddy out of its own screenshots
     win.loadURL('app://buddy/src/overlay/overlay.html');
-    logConsole(win, 'overlay');
+    logConsole(win, 'overlay', createOverlays);
     win.webContents.on('did-finish-load', () => { win.webContents.send('settings', overlaySettings(store.get())); win.webContents.send('state', buddyState()); win.webContents.send('lesson', lessonInfo()); });
     win.once('ready-to-show', () => { win.setBounds(display.bounds); win.showInactive(); });
     overlays.set(display.id, { win, display });
   }
   setInk(false); // new windows start click-through
+}
+
+// Windows can leave a topmost window under ordinary ones with its topmost flag still set (seen live: the overlay
+// at z-rank 31 behind every app, back on top after one SetWindowPos). Ask again on a slow timer and at every press.
+function raiseOverlays() {
+  for (const { win } of overlays.values()) if (!win.isDestroyed()) { win.setAlwaysOnTop(false); win.setAlwaysOnTop(true, 'screen-saver'); }
 }
 
 // Tracer: while listening the overlays take the mouse so a left-drag draws user ink instead of
@@ -160,7 +198,7 @@ function createPanel() {
   sendMaterial(panel);
   panelLoaded = new Promise(r => panel.webContents.once('did-finish-load', r));
   panel.loadURL('app://buddy/src/panel/panel.html');
-  logConsole(panel, 'panel');
+  logConsole(panel, 'panel', () => panel.webContents.reload());
   panel.on('blur', () => { if (!SNAPSHOT && !pickingFolder) { panel.hide(); panelHiddenAt = Date.now(); } });
   panel.on('close', e => { if (!quitting) { e.preventDefault(); panel.hide(); } });
 }
@@ -175,7 +213,7 @@ function openOnboarding() {
   });
   onboarding.loaded = new Promise(r => onboarding.webContents.once('did-finish-load', r));
   onboarding.loadURL('app://buddy/src/onboarding/onboarding.html');
-  logConsole(onboarding, 'onboarding');
+  logConsole(onboarding, 'onboarding', () => onboarding?.webContents.reload());
   onboarding.once('ready-to-show', () => onboarding?.show());
   onboarding.on('closed', () => { onboarding = null; clearInterval(loginPoll); loginPoll = null; });
   // While signed out, keep rechecking so a sign-in from any terminal is picked up.
@@ -414,6 +452,7 @@ let takeOverTimer = null, thinkingTimer = null, ducked = false;
 async function beginListening() {
   const hint = hintFor(status, store.get());
   if (hint) { log(`not ready: ${hint}`); setInk(false); showHint(hint, 2500, !waitingHint(hint)); return; }
+  raiseOverlays();
   setInk(act.state !== 'executing'); // never ink while Buddy drives the mouse
   currentInk = []; // from the press itself, so a quick stroke before takeOver still counts
   listening = true; cancelled = false; tookOver = false; listenStartedAt = Date.now();
@@ -467,12 +506,12 @@ function endListening() {
   }, THINKING_LIMIT_MS);
 }
 
-ipcMain.on('transcript', async (_e, { text, ms, error, micError, turn }) => {
+ipcMain.on('transcript', async (_e, { text, ms, error, micError, silent, turn }) => {
   if (error) log(`stt: ${error}`);
   if (micError) { listening = false; clearTimeout(takeOverTimer); if (ducked) { ducked = false; toEngine('unduck'); } setInk(false); toOverlays('ink-clear'); unholdMarks(); return showHint(micHint(micError) || HINTS.noMic, 2500, true); }
   if (turn !== turnSeq) return; // a recording from before the latest press
   let movedOn = false; // the user went past a proposed action: that is the correction already
-  if (!text) { toOverlays('ink-clear'); unholdMarks(); return mode === 'thinking' ? showHint(error ? HINTS.waking : HINTS.missed, 2500, !!error) : null; }
+  if (!text) { toOverlays('ink-clear'); unholdMarks(); return mode === 'thinking' ? showHint(error ? HINTS.waking : silent ? HINTS.micSilent : HINTS.missed, 2500, !!error) : null; }
   recordRequest(turn, text);
   log(`heard (${ms}ms): ${text}`);
   voiceStat = { turn, transcriptMs: ms, start: releasedAt || Date.now() - (ms || 0), category: categorize(text) };
@@ -867,7 +906,8 @@ ipcMain.on('speech-done', (_e, { turn } = {}) => {
 });
 ipcMain.on('level', (_e, v) => toOverlays('level', v));
 ipcMain.on('log', (_e, m) => log(`[engine] ${m}`));
-ipcMain.on('engine-hello', e => { e.sender.send('init', { ...store.get(), mute: !modeFor(store.get().mode).voice }); engineHello = true; setTimeout(flushAgentNews, 500); });
+ipcMain.on('mic-live', (_e, { live } = {}) => { if (listening && mode === 'listening') setMode('listening', live ? '' : HINTS.micWaking); });
+ipcMain.on('engine-hello', e => { e.sender.send('init', { ...store.get(), micKeep: SNAPSHOT || SELFTEST ? '2m' : store.get().micKeep, mute: !modeFor(store.get().mode).voice }); engineHello = true; setTimeout(flushAgentNews, 500); });
 const progress = {};
 ipcMain.on('engine-progress', (_e, { name, file, pct }) => {
   if (status[name] === 'ready') return;
@@ -2203,6 +2243,7 @@ function onSettingsChange(keys, s) {
     statusChanged();
   }
   if (has('voice') || has('speed')) toEngine('settings', { voice: s.voice, speed: s.speed });
+  if (has('micKeep')) toEngine('settings', { micKeep: s.micKeep });
   if (has('hotkey')) ptt.setCombo(s.hotkey);
   if (has('learning') && !s.learning && pendingLesson) { clearTimeout(pendingLesson.timer); pendingLesson = null; } // off: nothing is captured
   if (has('learnShots') && !s.learnShots) pruneShots(true);
@@ -2491,9 +2532,9 @@ if (primary) app.whenReady().then(async () => {
   log(`Cursor Buddy ${status.version}`);
   log(`access: ${settings.access}, mode: ${settings.mode}`);
   protocol.handle('app', req => {
-    const { pathname } = new URL(req.url);
-    const file = path.normalize(path.join(ROOT, decodeURIComponent(pathname)));
-    if (!file.startsWith(ROOT)) return new Response('forbidden', { status: 403 });
+    let file = '';
+    try { file = path.normalize(path.join(ROOT, decodeURIComponent(new URL(req.url).pathname))); } catch {}
+    if (!file.startsWith(ROOT + path.sep)) return new Response('forbidden', { status: 403 });
     return net.fetch(pathToFileURL(file).toString());
   });
   session.defaultSession.setPermissionRequestHandler((_wc, perm, cb) => cb(perm === 'media'));
@@ -2535,6 +2576,7 @@ if (primary) app.whenReady().then(async () => {
     screen.on('display-removed', createOverlays);
     screen.on('display-metrics-changed', updateOverlayBounds);
     setInterval(trackCursor, 16);
+    setInterval(raiseOverlays, 3000);
     tray = new Tray(nativeImage.createFromPath(path.join(ROOT, 'assets', 'icon.png')));
     refreshTray();
     tray.on('click', togglePanel);
@@ -2547,6 +2589,10 @@ if (primary) app.whenReady().then(async () => {
     for (const ev of ['lock-screen', 'unlock-screen', 'resume']) powerMonitor.on(ev, () => { if (ptt.listening) { cancelled = true; endListening(); } ptt.reset(); setInk(false); abortAct(ev); });
   }
   log('Cursor Buddy started');
+}).catch(err => {
+  log(`boot failed: ${err?.stack || err}`);
+  if (!SELFTEST && !SNAPSHOT) dialog.showErrorBox('Cursor Buddy could not start', `${err?.message || err}\n\nDetails are in ${logFile}`);
+  app.exit(1);
 });
 
 app.on('window-all-closed', e => e.preventDefault());

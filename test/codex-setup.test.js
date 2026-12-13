@@ -56,3 +56,27 @@ test('findCodex: falls back to the copy Buddy downloaded', { skip: process.arch 
   assert.strictEqual(findCodex({ PATH: '', LOCALAPPDATA: local }), r.exe);
   assert.throws(() => findCodex({ PATH: '', LOCALAPPDATA: tmp() }), { code: 'NOT_INSTALLED' });
 });
+
+
+test('installCodex: cleans up drain/error listeners across many chunks without MaxListenersExceededWarning', async () => {
+  const chunks = Array.from({ length: 40 }, () => Buffer.alloc(65536, 0x61));
+  const full = Buffer.concat(chunks);
+  const integrity = `sha512-${createHash('sha512').update(full).digest('base64')}`;
+  let warned = false;
+  const onWarn = w => { if (w?.name === 'MaxListenersExceededWarning') warned = true; };
+  process.on('warning', onWarn);
+  try {
+    const fetch = async url => {
+      if (url.endsWith('/latest')) return { ok: true, json: async () => ({ version: '1.2.4' }) };
+      if (url.endsWith('/1.2.4-win32-x64')) return { ok: true, json: async () => ({ dist: { tarball: 'https://example/big.tgz', integrity } }) };
+      if (url === 'https://example/big.tgz') return { ok: true, headers: { get: () => String(full.length) }, body: chunks };
+      return { ok: false, status: 404 };
+    };
+    const root = tmp();
+    const r = await installCodex({ root, arch: 'x64', fetch, extract: fakeExtract });
+    assert.strictEqual(r.version, '1.2.4');
+    assert.strictEqual(warned, false, 'should not emit MaxListenersExceededWarning');
+  } finally {
+    process.off('warning', onWarn);
+  }
+});

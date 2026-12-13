@@ -9,6 +9,8 @@ const HINTS = {
   stopped: 'Okay, I stopped.',
   cancelled: 'Okay, cancelled.',
   noMic: "I can't hear your mic.",
+  micSilent: 'Your mic sent no sound. Try again.',
+  micWaking: 'Mic waking up…',
   waking: 'Still waking up…',
   password: "I don't type into password fields.",
   secret: "I don't type passwords or codes.",

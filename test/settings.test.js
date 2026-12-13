@@ -249,3 +249,12 @@ test('agentFolders: set emits a change only when the list differs, and get retur
   s.get().agentFolders.push('C:\\Windows');
   assert.deepStrictEqual(s.get().agentFolders, ['D:\\a']);
 });
+
+
+test('micKeep: always by default, validated, and 0.7.1 micReady off becomes 2 min', () => {
+  const { normalize } = require('../src/settings');
+  assert.strictEqual(normalize({}).micKeep, 'always');
+  assert.strictEqual(normalize({ micKeep: '15m' }).micKeep, '15m');
+  assert.strictEqual(normalize({ micKeep: 'forever' }).micKeep, 'always');
+  assert.strictEqual(normalize({ micReady: false }).micKeep, '2m');
+});

@@ -115,3 +115,23 @@ test('streamed replies survive empty completion messages and multiple response i
   line('turn/completed', { turn: { status: 'completed' } });
   assert.equal(result.text, 'The full prompt.\n Ready to use.');
 });
+
+
+test('findCodex: discovers hoisted npm/pnpm packages and arm64 binaries (with x64 fallback on arm64)', () => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'buddy-find-'));
+  try {
+    const hoistedX64 = path.join(root, 'x64bin', 'node_modules', '@openai', 'codex-win32-x64', 'vendor', 'x86_64-pc-windows-msvc', 'bin', 'codex.exe');
+    fs.mkdirSync(path.dirname(hoistedX64), { recursive: true });
+    fs.writeFileSync(hoistedX64, 'exe');
+    assert.strictEqual(findCodex({ PATH: path.join(root, 'x64bin') }, 'x64'), hoistedX64);
+    assert.strictEqual(findCodex({ PATH: path.join(root, 'x64bin') }, 'arm64'), hoistedX64);
+
+    const hoistedArm = path.join(root, 'armbin', 'node_modules', '@openai', 'codex-win32-arm64', 'vendor', 'aarch64-pc-windows-msvc', 'bin', 'codex.exe');
+    fs.mkdirSync(path.dirname(hoistedArm), { recursive: true });
+    fs.writeFileSync(hoistedArm, 'exe');
+    assert.strictEqual(findCodex({ PATH: `${path.join(root, 'x64bin')};${path.join(root, 'armbin')}` }, 'arm64'), hoistedArm);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

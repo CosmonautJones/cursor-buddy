@@ -22,7 +22,7 @@
     return out;
   }
 
-  // 'C:\Users\Travis\Documents\Agent Collaboration Vault' -> 'C:\Users\…\Agent Collaboration Vault': the end of
+  // 'C:\Users\Alex\Documents\Agent Collaboration Vault' -> 'C:\Users\…\Agent Collaboration Vault': the end of
   // a path says the most, so the last folder stays whole when it fits.
   function middleTruncate(text, max = 34) {
     const s = String(text ?? '');

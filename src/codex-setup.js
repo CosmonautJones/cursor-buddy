@@ -44,15 +44,22 @@ async function installCodex({ root = codexRoot(), arch = process.arch, fetch = g
   const res = await fetch(meta.dist.tarball);
   if (!res.ok || !res.body) throw new Error(`download failed: HTTP ${res.status}`);
   const total = Number(res.headers.get('content-length')) || 0, hash = createHash('sha512'), out = fs.createWriteStream(tgz);
-  let got = 0, shown = -1;
+  let got = 0, shown = -1, writeError = null;
+  out.on('error', err => { writeError = err; }); // disk full or a locked file: fail the install, never an uncaught error
   try {
     for await (const chunk of res.body) {
+      if (writeError) throw writeError;
       hash.update(chunk); got += chunk.length;
-      if (!out.write(chunk)) await new Promise(r => out.once('drain', r));
+      if (!out.write(chunk)) await new Promise(r => {
+        const done = () => { out.off('drain', done); out.off('error', done); r(); };
+        out.on('drain', done); out.on('error', done);
+      });
       const step = total ? Math.min(99, Math.floor((got / total) * 100)) : Math.floor(got / 5e6); // % or every 5 MB
       if (step !== shown) { shown = step; onProgress(total ? `${step}%` : `${Math.round(got / 1e6)} MB`); }
     }
-  } finally { await new Promise(r => out.end(r)); }
+    if (!out.destroyed) await new Promise(r => out.end(r));
+    if (writeError) throw writeError;
+  } catch (err) { out.destroy(); fs.rmSync(tgz, { force: true }); throw err; } // no half download left behind
   if (hash.digest('base64') !== want) { fs.rmSync(tgz, { force: true }); throw new Error('the Codex download did not match npm\'s checksum'); }
 
   fs.rmSync(tmp, { recursive: true, force: true }); fs.mkdirSync(tmp);
@@ -65,11 +72,11 @@ async function installCodex({ root = codexRoot(), arch = process.arch, fetch = g
   } catch (err) { fs.rmSync(tmp, { recursive: true, force: true }); throw err; } finally { fs.rmSync(tgz, { force: true }); }
   fs.writeFileSync(join(root, 'current.json'), JSON.stringify({ version }));
   for (const name of fs.readdirSync(root)) { // older copies
-    if (name !== version && name !== 'current.json') fs.rmSync(join(root, name), { recursive: true, force: true });
+    if (name !== version && name !== 'current.json') try { fs.rmSync(join(root, name), { recursive: true, force: true }); } catch {}
   }
   onProgress('done');
   log(`codex setup: ${version} ready`);
   return { version, exe: exeIn(dir, arch) };
 }
 
-module.exports = { codexRoot, localCodex, installCodex, exeIn };
+module.exports = { TARGETS, codexRoot, localCodex, installCodex, exeIn };

@@ -2,21 +2,30 @@
 
 # 🔷 Cursor Buddy
 
-**A voice + vision AI companion that lives next to your cursor.**
-Hold a key, ask out loud, let go. Buddy looks at your screen, talks back, and points at or draws on the thing it's talking about.
+**A voice + vision AI companion that lives next to your cursor on Windows.**  
+Hold `Ctrl + Alt`, ask out loud, let go. Buddy sees your screen, talks back immediately, and points at or draws directly on what it's explaining.
 
-![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?logo=windows&logoColor=white)
-![Electron 45](https://img.shields.io/badge/Electron-45-47848F?logo=electron&logoColor=white)
-![Runs on your ChatGPT plan](https://img.shields.io/badge/brain-your%20ChatGPT%20plan-10A37F?logo=openai&logoColor=white)
-![Local speech](https://img.shields.io/badge/speech-100%25%20local%20(WebGPU)-7C3AED)
+[![Download for Windows](https://img.shields.io/badge/Download%20for%20Windows-v0.8.0%20(.exe)-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/CosmonautJones/cursor-buddy/releases/latest)
+
+![Windows 10/11](https://img.shields.io/badge/Windows-10%20%7C%2011%20(x64%20%26%20ARM64)-0078D6?logo=windows&logoColor=white)
+![Runs on your ChatGPT plan](https://img.shields.io/badge/brain-your%20ChatGPT%20plan%20(%240%20API%20bill)-10A37F?logo=openai&logoColor=white)
+![Local speech](https://img.shields.io/badge/speech-100%25%20local%20WebGPU-7C3AED)
+![Agents](https://img.shields.io/badge/agents-Codex%20%7C%20Claude%20Code%20%7C%20Ollama-f59e0b)
+![Tests](https://img.shields.io/badge/tests-543%20passing-2ea043)
 ![MIT](https://img.shields.io/badge/license-MIT-blue)
 
 </div>
 
-<p align="center"><img src="docs/img/marks-preview.png" alt="The dark cursor-style buddy pointing at a work order while it circles, boxes, highlights and sketches the flow" width="820"></p>
+<p align="center"><img src="docs/img/hero-showcase.png" alt="Cursor Buddy pointing at a TypeScript retry bug in a dark code editor, highlighting the missing return, bracing the catch block, and sketching the retry flow diagram while speaking" width="860"></p>
 
-> **You:** *"How do I make a rocket in this?"* (Tinkercad open)
-> **Buddy:** *"Drag this cylinder onto the workplane for the body…"* → flies to the Cylinder shape, then the Cone, then sketches *Body → Nose · Fins · Flame* next to your cursor.
+```powershell
+# One-line Windows install (no admin rights · verifies SHA-512 checksum):
+irm https://raw.githubusercontent.com/CosmonautJones/cursor-buddy/main/install.ps1 | iex
+```
+
+| 🖍️ Draws on your screen | 🔒 100% local ears & voice | ⚡ $0 API key bill + worktree agents |
+|---|---|---|
+| Flies to buttons and draws cased-ink highlights, arrows, spotlights, magnifiers, and flow diagrams timed to each spoken clause—plus draw in **orange ink** while holding `Ctrl + Alt`. | **Whisper** (`small.en`) and **Kokoro-82M** run locally on your GPU via WebGPU, with a 300 ms pre-roll so your first word is never clipped. Mic audio never leaves your PC. | Authenticates with the **ChatGPT plan you already pay for** via OpenAI's Codex CLI—and delegates coding or file jobs to sandboxed **git-worktree agents** (ChatGPT, Claude Code, or local Ollama/LM Studio) with independent result verification. |
 
 ---
 
@@ -42,15 +51,25 @@ Hold a key, ask out loud, let go. Buddy looks at your screen, talks back, and po
 - 💸 **No API key, no per-token bill.** It runs on the ChatGPT plan you already pay for.
 - 🔒 **Local ears and voice.** Whisper and Kokoro run on your GPU, so your audio never leaves the machine.
 
-## 🚀 Quick start
+## 🚀 Install in 60 seconds
 
-You need Windows 10/11 and a ChatGPT plan (Plus, Pro, Business, etc). No Node, no admin rights.
+You need **Windows 10 or 11** and an existing **ChatGPT plan** (Plus, Pro, Business, Team, etc.). **No Node.js, no Python, no API keys, and no admin rights required.**
 
-1. Download **`Cursor-Buddy-Setup-<version>.exe`** from the [latest release](https://github.com/CosmonautJones/cursor-buddy-releases/releases/latest) and run it. It installs for your user, adds Start menu and Desktop shortcuts and starts Buddy. (The installer isn't code-signed yet, so Windows may say "Windows protected your PC": **More info → Run anyway**.)
-2. The Setup window downloads OpenAI's Codex CLI if you don't have it (**Download Codex**, about 180 MB, once, checked against npm's sha512), signs you in with ChatGPT, checks your mic, downloads the speech models (~600 MB, once), and has you try your first question.
-3. **Hold `Ctrl + Alt`, ask, and let go.**
+### Option A — One-line PowerShell install *(Recommended)*
+Open PowerShell or Windows Terminal and paste:
 
-Buddy **updates itself**: it checks the releases repo at launch and every 6 hours, downloads in the background and installs when you quit (or right away from the tray's **Restart to update**). Uninstall it from Windows Settings → Apps. Settings, history and models stay in `%APPDATA%\cursor-buddy`.
+```powershell
+irm https://raw.githubusercontent.com/CosmonautJones/cursor-buddy/main/install.ps1 | iex
+```
+
+This fetches the latest GitHub Release, verifies the installer's **SHA-512 checksum** against `latest.yml`, clears Mark-of-the-Web, and launches per-user Setup.
+
+### Option B — Direct `.exe` installer
+1. Download **`Cursor-Buddy-Setup-0.8.0.exe`** from [**Releases**](https://github.com/CosmonautJones/cursor-buddy/releases/latest) and run it. It installs for your user, adds Start menu and Desktop shortcuts, and starts Buddy. *(If Windows SmartScreen shows "Windows protected your PC" because the binary isn't EV code-signed yet, click **More info → Run anyway**—or use Option A.)*
+2. On first launch, the **Welcome** window downloads OpenAI's official Codex CLI if you don't already have it (**Download Codex**, ~180 MB once, verified against npm's SHA-512), signs you in with ChatGPT, checks your mic, downloads the local WebGPU speech models (~600 MB once), and walks you through your first question.
+3. **Hold `Ctrl + Alt`, ask about anything on your screen, and let go.**
+
+Buddy **updates itself** automatically in the background (checking GitHub Releases at launch and every 6 hours) and installs updates on quit or via the tray's **Restart to update**. Uninstall anytime from **Windows Settings → Apps**. Settings, history, and cached models live in `%APPDATA%\cursor-buddy`.
 
 ### From source
 
@@ -79,7 +98,7 @@ npm start
 <details>
 <summary>Building and publishing the installer</summary>
 
-`npm run dist` writes `dist\Cursor-Buddy-Setup-<version>.exe` (a per-user NSIS installer) and `latest.yml`. Releases are built by the **Release** GitHub workflow and go to [CosmonautJones/cursor-buddy-releases](https://github.com/CosmonautJones/cursor-buddy-releases) (public; the source repo stays private) as a **draft** that ships only when published by hand; installed copies pick it up within 6 hours. See [docs/RELEASING.md](docs/RELEASING.md) for the steps, code signing and the one-time setup, and [CHANGELOG.md](CHANGELOG.md) for what changed. The dev build and the installed app share settings, history, logs and the model cache in `%APPDATA%\cursor-buddy`. `node scripts/codex-setup-probe.mjs` runs the Codex download for real into a temp folder.
+`npm run dist` writes `dist\Cursor-Buddy-Setup-<version>.exe` (a per-user NSIS installer) and `latest.yml`. Releases are built by the **Release** GitHub workflow and published to [Releases](https://github.com/CosmonautJones/cursor-buddy/releases) and [CosmonautJones/cursor-buddy-releases](https://github.com/CosmonautJones/cursor-buddy-releases); installed copies pick up updates within 6 hours. See [docs/RELEASING.md](docs/RELEASING.md) for the steps, code signing and setup, and [CHANGELOG.md](CHANGELOG.md) for what changed. The dev build and the installed app share settings, history, logs and the model cache in `%APPDATA%\cursor-buddy`. `node scripts/codex-setup-probe.mjs` runs the Codex download for real into a temp folder.
 </details>
 
 ## 💳 How it uses your ChatGPT plan

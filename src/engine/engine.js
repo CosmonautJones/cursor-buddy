@@ -31,12 +31,14 @@ function workerStatus(name, w, model) {
 }
 
 // ---------- microphone ----------
-let ctx, stream, node, recording = false, chunks = [], closeTimer, levelAt = 0, micReady = null;
+let ctx, stream, node, recording = false, chunks = [], closeTimer, levelAt = 0, micReady = null, keepMic = '2m', openedAt = 0, live = false;
+const PREROLL = 16000 * 0.3; // 300 ms at 16 kHz
+let preroll = [], prerollLen = 0;
 
 // One open at a time: a second press while getUserMedia is pending waits for the same one.
 function ensureMic() {
   clearTimeout(closeTimer);
-  micReady ||= openMic().catch(err => { micReady = null; throw err; });
+  micReady ||= openMic().catch(err => { micReady = null; ctx?.close().catch(() => {}); ctx = null; throw err; }); // no context left open per failed press
   return micReady;
 }
 
@@ -46,8 +48,16 @@ async function openMic() {
   stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
   const src = ctx.createMediaStreamSource(stream);
   node = new AudioWorkletNode(ctx, 'recorder');
+  openedAt = performance.now(); live = false;
   node.port.onmessage = ({ data }) => {
-    if (!recording) return;
+    // Live: the device has started sending real sound (past the first half second, which holds an opening transient).
+    if (!live && performance.now() - openedAt > 500 && data.some(v => Math.abs(v) > 1e-5)) {
+      live = true; log(`mic: live ${Math.round(performance.now() - openedAt)}ms after opening`);
+      if (recording) buddy.send('mic-live', { live: true });
+    }
+    // Pre-roll: while the stream is open between presses, only the last PREROLL samples are held (in memory, dropped
+    // continuously), so a word started just before the key goes down is not clipped. Nothing else is kept.
+    if (!recording) { if (live) { preroll.push(data); prerollLen += data.length; while (prerollLen - preroll[0].length >= PREROLL) prerollLen -= preroll.shift().length; } return; }
     chunks.push(data);
     const now = performance.now();
     if (now - levelAt > 33) {
@@ -57,16 +67,34 @@ async function openMic() {
     }
   };
   src.connect(node);
+  // Unplugged or the default device changed: forget this stream, and open the new one now when the mic is kept ready.
+  const mine = stream;
+  stream.getAudioTracks()[0].onended = () => { if (stream !== mine) return; log('mic: device went away'); closeMic(); if (keepMic === 'always') ensureMic().catch(() => {}); };
 }
+
+function closeMic() { clearTimeout(closeTimer); stream?.getTracks().forEach(t => t.stop()); ctx?.close().catch(() => {}); stream = ctx = node = null; micReady = null; live = false; preroll = []; prerollLen = 0; }
 
 function scheduleMicClose() {
   clearTimeout(closeTimer);
-  closeTimer = setTimeout(() => { stream?.getTracks().forEach(t => t.stop()); ctx?.close(); stream = ctx = node = null; micReady = null; }, 120_000);
+  if (keepMic === 'always') return;
+  closeTimer = setTimeout(() => { log('mic: closed after idle'); closeMic(); }, keepMic === '15m' ? 15 * 60_000 : 120_000);
+}
+// Keep mic open (Settings): 'always' opens it at start and never closes it; '15m' and '2m' close it that long after
+// the last press. Sound is only ever kept while the key is held.
+function setKeepMic(v) {
+  v = ['always', '15m', '2m'].includes(v) ? v : '2m';
+  if (keepMic === v) return;
+  keepMic = v;
+  if (keepMic === 'always') ensureMic().then(() => log('mic: kept open'), err => log(`mic: could not open (${err.message})`));
+  else if (stream && !recording) scheduleMicClose();
 }
 
 buddy.on('rec-start', async () => {
-  chunks = []; recording = true;
-  try { await ensureMic(); if (ctx.state === 'suspended') await ctx.resume(); }
+  chunks = preroll; preroll = []; prerollLen = 0; recording = true; // a press starts with the last 300 ms (empty when the mic was closed)
+  try {
+    await ensureMic(); if (ctx.state === 'suspended') await ctx.resume();
+    if (recording && !live) { log('mic: cold, waiting for sound'); buddy.send('mic-live', { live: false }); } // main shows "Mic waking up…" until sound arrives
+  }
   catch (err) { recording = false; buddy.send('transcript', { text: '', error: `Microphone unavailable: ${err.message}`, micError: err.name || 'Error' }); }
 });
 
@@ -97,6 +125,10 @@ buddy.on('rec-stop', async ({ cancel, turn } = {}) => {
   const audio = new Float32Array(len); let o = 0;
   for (const c of chunks) { audio.set(c, o); o += c.length; }
   chunks = [];
+  // Flat zero is not a quiet room (a live mic has a noise floor): the device had not started sending yet. The first
+  // half second is left out, since opening the stream leaves a decaying filter transient there.
+  let peak = 0; for (let i = len > 12000 ? 8000 : 0; i < len; i++) peak = Math.max(peak, Math.abs(audio[i]));
+  if (peak < 1e-4) { log(`mic: ${(len / 16000).toFixed(1)}s recorded, all silence (the device was not sending yet)`); buddy.send('transcript', { text: '', silent: true, turn }); return; }
   if (!readiness.stt) { buddy.send('transcript', { text: '', error: 'Speech model is still loading.', turn }); return; }
   const r = await transcribe(audio);
   buddy.send('transcript', { text: cleanTranscript(r.text || ''), ms: r.ms, error: r.message, turn });
@@ -152,7 +184,7 @@ buddy.on('earcon', name => {
   }
   const src = out.createBufferSource(); src.buffer = earcons.get(name); src.connect(earconGain); src.start();
 });
-buddy.on('settings', s => { settings = { ...settings, ...s }; });
+buddy.on('settings', s => { settings = { ...settings, ...s }; if ('micKeep' in s) setKeepMic(s.micKeep); });
 
 tts.addEventListener('message', ({ data }) => {
   if ((data.type !== 'audio' && data.type !== 'error') || data.id < 0) return; // negative ids: selftest / preview
@@ -253,6 +285,7 @@ buddy.on('selftest', async () => {
 
 (async () => {
   settings = { ...settings, ...(await new Promise(r => { buddy.on('init', r); buddy.send('engine-hello'); })) };
+  setKeepMic(settings.micKeep);
   await Promise.all([
     workerStatus('stt', stt, settings.sttModel || 'onnx-community/whisper-small.en'),
     workerStatus('tts', tts, 'onnx-community/Kokoro-82M-v1.0-ONNX'),

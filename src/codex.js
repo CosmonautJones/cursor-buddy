@@ -8,7 +8,8 @@ const { tmpdir, homedir } = require('node:os');
 const { createInterface } = require('node:readline');
 const { EventEmitter } = require('node:events');
 const { normCatalog, pick } = require('./brains');
-const { codexRoot, localCodex } = require('./codex-setup');
+const { TARGETS, codexRoot, localCodex } = require('./codex-setup');
+const PKG_VERSION = require('../package.json').version;
 
 // Errors carry a code: NOT_INSTALLED, NOT_SIGNED_IN, EXITED or TIMEOUT.
 function codexError(code, message) { return Object.assign(new Error(message), { code }); }
@@ -16,21 +17,32 @@ function codexError(code, message) { return Object.assign(new Error(message), { 
 // Exponential restart delay: 1, 2, 4, 8, 16 s, then 30 s.
 function backoffMs(attempt) { return attempt < 5 ? 1000 * 2 ** attempt : 30_000; }
 
-function findCodex(env = process.env) {
+function candidateExes(dir, arch) {
+  const target = TARGETS[arch];
+  if (!target) return [join(dir, 'codex.exe')];
+  return [
+    join(dir, 'node_modules', '@openai', 'codex', 'node_modules', '@openai', `codex-win32-${arch}`, 'vendor', target, 'bin', 'codex.exe'),
+    join(dir, 'node_modules', '@openai', `codex-win32-${arch}`, 'vendor', target, 'bin', 'codex.exe'),
+    join(dir, 'node_modules', '@openai', 'codex', 'vendor', target, 'bin', 'codex.exe'),
+    join(dir, 'codex.exe'),
+  ];
+}
+
+function findCodex(env = process.env, arch = process.arch) {
   if (env.BUDDY_CODEX_EXE) {
     if (existsSync(env.BUDDY_CODEX_EXE)) return env.BUDDY_CODEX_EXE;
     throw codexError('NOT_INSTALLED', `BUDDY_CODEX_EXE points to a missing file: ${env.BUDDY_CODEX_EXE}`);
   }
-  const dirs = (env.PATH || env.Path || '').split(';');
+  const dirs = (env.PATH || env.Path || '').split(';').filter(Boolean);
   if (env.APPDATA) dirs.push(join(env.APPDATA, 'npm'));
-  for (const dir of dirs) {
-    const vendor = join(dir, 'node_modules', '@openai', 'codex', 'node_modules', '@openai', 'codex-win32-x64', 'vendor', 'x86_64-pc-windows-msvc', 'bin', 'codex.exe');
-    if (existsSync(vendor)) return vendor;
-    const direct = join(dir, 'codex.exe');
-    if (existsSync(direct)) return direct;
+  const arches = arch === 'arm64' ? ['arm64', 'x64'] : [arch];
+  for (const a of arches) {
+    for (const dir of dirs) {
+      for (const exe of candidateExes(dir, a)) if (existsSync(exe)) return exe;
+    }
+    const own = localCodex(codexRoot(env), a); // downloaded by Buddy's Setup window
+    if (own) return own;
   }
-  const own = localCodex(codexRoot(env)); // downloaded by Buddy's Setup window
-  if (own) return own;
   throw codexError('NOT_INSTALLED', 'Codex CLI not found. Download it from Setup, install it (npm i -g @openai/codex), or set BUDDY_CODEX_EXE.');
 }
 
@@ -102,7 +114,7 @@ class CodexBrain extends EventEmitter {
     child.on('error', err => this._dead(Object.assign(err, { code: 'EXITED' }), child));
     createInterface({ input: child.stdout }).on('line', line => this._onLine(line));
 
-    await this.request('initialize', { clientInfo: { name: 'cursor_buddy', title: 'Cursor Buddy', version: '0.1.0' }, capabilities: { experimentalApi: true } }, 90_000);
+    await this.request('initialize', { clientInfo: { name: 'cursor_buddy', title: 'Cursor Buddy', version: PKG_VERSION }, capabilities: { experimentalApi: true } }, 90_000);
     this.send({ method: 'initialized' });
     const acct = await this.request('account/read', { refreshToken: false });
     if (acct.account?.type !== 'chatgpt') throw codexError('NOT_SIGNED_IN', 'Codex is not signed in with ChatGPT. Run `codex login` and pick "Sign in with ChatGPT".');

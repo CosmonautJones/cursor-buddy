@@ -92,6 +92,7 @@ function renderSettings() {
   $('mode-note').textContent = MODE_NOTES[settings.mode] || '';
   checkRadio('buddyStyle', settings.buddyStyle);
   checkRadio('hotkey', settings.hotkey);
+  checkRadio('micKeep', settings.micKeep);
   checkRadio('agentMaxRunning', settings.agentMaxRunning || 2);
   renderProvider();
   renderFolders();
@@ -541,7 +542,7 @@ $('speed').oninput = e => showSpeed(Number(e.target.value));
 $('speed').onchange = e => save({ speed: Number(e.target.value) });
 for (const k of TOGGLES) $(k).onchange = e => save({ [k]: e.target.checked });
 for (const k of Object.keys(BRAIN_SELECTS)) $(k).onchange = e => save({ [k]: e.target.value });
-for (const name of ['access', 'mode', 'buddyStyle', 'hotkey']) {
+for (const name of ['access', 'mode', 'buddyStyle', 'hotkey', 'micKeep']) {
   for (const r of document.querySelectorAll(`input[name=${name}]`)) r.onchange = e => save({ [name]: e.target.value });
 }
 for (const r of document.querySelectorAll('input[name=agentMaxRunning]')) r.onchange = e => save({ agentMaxRunning: Number(e.target.value) });

@@ -1,7 +1,31 @@
 {
   "name": "cursor-buddy",
   "version": "0.8.0",
-  "description": "A voice + vision AI buddy that lives next to your cursor on Windows. Hold Ctrl+Alt, ask, and it talks back and points at things on your screen. Powered by your Codex / ChatGPT sign-in.",
+  "description": "Voice + vision AI companion that lives next to your cursor on Windows. Hold Ctrl+Alt, ask out loud, and it talks back while pointing and drawing on your screen — powered by your existing ChatGPT sign-in and local WebGPU speech.",
+  "homepage": "https://github.com/CosmonautJones/cursor-buddy",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/CosmonautJones/cursor-buddy.git"
+  },
+  "bugs": {
+    "url": "https://github.com/CosmonautJones/cursor-buddy/issues"
+  },
+  "keywords": [
+    "ai-companion",
+    "cursor",
+    "desktop-assistant",
+    "electron",
+    "windows",
+    "voice-assistant",
+    "whisper",
+    "kokoro",
+    "webgpu",
+    "codex",
+    "chatgpt",
+    "claude-code",
+    "ollama",
+    "computer-use"
+  ],
   "main": "src/main.js",
   "type": "commonjs",
   "scripts": {
